@@ -84,6 +84,7 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
         target.write_text(recorder)
         target.chmod(0o755)
     env = dict(os.environ, HOME=str(home), PATH=str(sandbox) + os.pathsep + os.environ['PATH'],
+               XDG_CONFIG_HOME=str(home / '.config'), CODEX_HOME=str(home / 'codex account'),
                MERGECRAFT_CALL_LOG=str(log), MERGECRAFT_COMMAND_LOG=str(command_log), GIT_CONFIG_NOSYSTEM='1',
                GIT_CONFIG_GLOBAL=str(sandbox / 'global.gitconfig'))   # machine level, isolated
 
@@ -219,6 +220,40 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
     git('config', '--worktree', 'mergecraft.builder', 'codex/org/m-wt/e-wt', cwd=linked)   # a model may hold a slash
     assert opened(linked) == ('claude', 'codex -m org/m-wt -c model_reasoning_effort=e-wt',
                               claude_lead(['--model', 'm-wt', '--effort', 'e-wt']))
+    builder_bin = home / '.config/mergecraft/builder-bin'
+    builder_bin.mkdir(parents=True)
+    (builder_bin / 'node').symlink_to(sandbox / 'codex')
+    (sandbox / 'node').symlink_to(sandbox / 'codex')
+    profile = Path(env['CODEX_HOME']) / 'mergecraft-builder.config.toml'
+    profile.parent.mkdir()
+    profile.touch()
+    # Observe both the CLI argv and the node that its child processes would find.
+    codex = sandbox / 'codex'
+    codex.write_text('''#!/usr/bin/env python3
+import json, os, shutil, sys
+with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f:
+    print(json.dumps([shutil.which('node'), *sys.argv[1:]]), file=f)
+''')
+    result, calls = run('layout.sh', [str(linked)])
+    assert result.returncode == 0, result.stderr
+    args = execute_commands(calls)[1]
+    wt_flags = ['-m', 'org/m-wt', '-c', 'model_reasoning_effort=e-wt']
+    assert args == [str(builder_bin / 'node'), *wt_flags, '-p', 'mergecraft-builder'], args
+    # The account is selected by the pane at launch. Exercise the same command without the profile.
+    profile.unlink()
+    command_log.unlink()
+    assert execute_commands(calls)[1] == [str(sandbox / 'node'), *wt_flags]
+    profile.touch()
+    git('config', '--worktree', 'mergecraft.builder', 'claude/m-wt/e-wt', cwd=linked)
+    git('config', '--worktree', 'mergecraft.lead', 'codex/m-lead/e-lead', cwd=linked)
+    _, calls = run('layout.sh', [str(linked)])
+    assert value(calls[1], '--command') == 'claude --model m-wt --effort e-wt'
+    lead_args, builder_args, _ = execute_commands(calls)
+    assert lead_args[:-1] == [str(sandbox / 'node'), '-m', 'm-lead', '-c', 'model_reasoning_effort=e-lead']
+    assert builder_args == ['--model', 'm-wt', '--effort', 'e-wt']
+    codex.write_text(recorder)
+    (builder_bin / 'node').unlink()
+    print('PASS: only the Codex Builder pane with a configured Node and account profile selects both')
     assert model_in(fresh, 'builder')[:2] == (0, ['claude', '--model', 'm-repo', '--effort', 'e-repo'])   # other worktree: repo level
     assert model_in(fresh, 'reviewer')[:2] == (0, ['claude', *claude_flags('REVIEWER')])                  # unset role: models.conf
     for bad in ['claude/m', 'claude//e', '/m/e', 'claude/m/', 'vim/m/e', '']:

@@ -86,6 +86,8 @@ When your installed launcher includes this change, `mergecraft new` and `mergecr
 
 `git config --unset` with the same level flag goes back. `mergecraft model <role>`, run in a worktree, prints what it resolves to; a value without three parts or an agent without an adapter is refused. The Lead and the Builder pane take their command when the layout opens (the Lead adopts that pane with `worker-start --terminal`, which cannot take `--model` or `--effort`), so a change reaches them only after `mergecraft open` again; a role started with `mergecraft start` picks it up at once. A Claude Lead loads `lead.md` as its system prompt; a Codex Lead gets a first prompt to read it.
 
+To use an existing `mergecraft-builder` Codex profile in the Builder pane, link a compatible Node executable at `${XDG_CONFIG_HOME:-$HOME/.config}/mergecraft/builder-bin/node`. Keep that directory dedicated to Node. On the next `mergecraft open` or `mergecraft new`, a Codex Builder will use that Node and `-p mergecraft-builder` if its Orca account contains `mergecraft-builder.config.toml`. Removing the Node link restores the default launch.
+
 ## Test
 `python3 tests/verify_mergecraft.py` (stubs the Orca boundary; does not run real AI sessions).
 

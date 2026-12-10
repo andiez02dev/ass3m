@@ -86,6 +86,8 @@ Phần kiểm tra thay Orca bằng stub, không chạy phiên AI thật hay mở
 
 Muốn quay về thì chạy `git config --unset` với cùng cờ mức. Chạy `mergecraft model <role>` trong một worktree để xem vai trò đó đang dùng gì; giá trị không đủ ba phần hoặc agent chưa có adapter sẽ bị từ chối. Lead và pane Builder nhận lệnh lúc mở layout (Lead nhận pane đó bằng `worker-start --terminal`, lệnh này không đi kèm được `--model` hay `--effort`), nên thay đổi chỉ tới hai pane này sau khi chạy lại `mergecraft open`; vai trò mở bằng `mergecraft start` dùng giá trị mới ngay. Lead chạy Claude nạp `lead.md` làm system prompt; Lead chạy Codex nhận lời nhắc đầu tiên bảo đọc file đó.
 
+Để dùng profile Codex `mergecraft-builder` đã có cho pane Builder, tạo liên kết `${XDG_CONFIG_HOME:-$HOME/.config}/mergecraft/builder-bin/node` trỏ tới tệp thực thi Node tương thích. Chỉ dùng thư mục này cho Node. Từ lần chạy `mergecraft open` hoặc `mergecraft new` tiếp theo, Builder chạy Codex sẽ dùng Node đó và `-p mergecraft-builder` nếu tài khoản Orca của pane có tệp `mergecraft-builder.config.toml`. Xóa liên kết Node để khôi phục cách chạy mặc định.
+
 ## Khôi phục
 
 `./install.sh` chuyển mọi file hoặc thư mục thật (không phải link) mà nó thay thế vào `~/.mergecraft-backups/<thời điểm>/`; link cũ thì chỉ bị xóa. Muốn lấy lại bản cũ, chép từ đó về chỗ cũ.

@@ -17,6 +17,13 @@ FLOW="$HOME/.orca/mergecraft"
 # Agents come from the target worktree's git config (mergecraft.<role>), else models.conf.
 LEAD_CMD=$(cd -- "$WT" && mergecraft model lead)
 BUILDER_CMD=$(cd -- "$WT" && mergecraft model builder)
+BUILDER_START=$BUILDER_CMD
+BUILDER_BIN="${XDG_CONFIG_HOME:-$HOME/.config}/mergecraft/builder-bin"
+if [[ $BUILDER_CMD == 'codex '* && -x $BUILDER_BIN/node ]]; then
+  # Orca supplies the account's CODEX_HOME in the new pane, which can differ from this shell.
+  profile='"${CODEX_HOME:-$HOME/.codex}/mergecraft-builder.config.toml"'
+  BUILDER_START="if [ -f $profile ]; then PATH=${(q)BUILDER_BIN}:\"\$PATH\" $BUILDER_CMD -p mergecraft-builder; else $BUILDER_CMD; fi"
+fi
 GUIDE="$HOME/.agents/mergecraft/lead.md"
 # A Claude Lead loads its role file as the system prompt; a Codex Lead gets a first prompt to read it.
 case $LEAD_CMD in
@@ -53,7 +60,7 @@ except (ValueError, TypeError) as e:
 LEAD=$(orca terminal create --worktree "path:$WT" --title "$TITLE" \
   --command "$LEAD_START" --json | h)
 B1=$(orca terminal split --terminal "$LEAD" --direction vertical \
-  --command "$BUILDER_CMD" --json | h)
+  --command "$BUILDER_START" --json | h)
 # Orca can open a panel when its plugin is running or idle. A failed probe keeps the terminal tracker.
 TR=''
 if orca plugin list --json 2>/dev/null | python3 -c '
