@@ -3,6 +3,10 @@
 - Never claim work is done, fixed, or passing until you have run the relevant check (tests, typecheck, build, or exercising the real feature) in this session and seen it succeed.
 - Report the command you ran and its result. If a check fails or could not be run, say so plainly instead of claiming success.
 
+# Git push
+
+- Before any `git push`, tell the user in chat what you will push (repository, branch, remote and commits) and wait for their explicit confirmation there. Push only after they confirm; never treat silence as consent.
+
 # Skills
 
 - Bug, crash, failing test, or slowdown: use the `diagnosing-bugs` skill before proposing a fix.
