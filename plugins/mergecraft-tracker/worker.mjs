@@ -1,13 +1,16 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
-import { lstat, open } from 'node:fs/promises'
+import { lstat, open, realpath } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
+import { classify } from './checkout.mjs'
+import { registerActions, safePlan } from './actions.mjs'
 
 const phases = new Set(['planned', 'building', 'built', 'review-pass', 'changes'])
 const phaseLabel = {
   planned: 'Planned', building: 'Building', built: 'Built', changes: 'Changes requested',
-  'review-pass': 'Review passed', 'no plan': 'No plan', unavailable: 'Unavailable', unknown: 'Unknown'
+  'review-pass': 'Review passed', 'review-outdated': 'Review outdated', 'review-unverified': 'Review unverified',
+  'no plan': 'No plan', unavailable: 'Unavailable', unknown: 'Unknown'
 }
 const run = promisify(execFile)
 let timer
@@ -49,43 +52,25 @@ async function progress(path, selected) {
   }
 }
 
-async function stamp(path) {
-  const stat = await lstat(path, { bigint: true }).catch(() => null)
-  if (!stat || !(stat.isFile() || stat.isDirectory())) return null
-  return `${stat.dev}:${stat.ino}:${stat.ctimeNs}`
-}
-
-async function classify(path, cache, now) {
-  const marker = await stamp(join(path, '.git'))
-  const cached = cache.get(path)
-  if (cached && cached.marker === marker && now < cached.expires &&
-      cached.headStamp === await stamp(cached.head)) return cached
-  cache.delete(path)
+async function reviewPhase(root) {
   try {
-    const { stdout } = await run('git', ['-C', path, 'rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir',
-      '--symbolic-full-name', '--revs-only', 'HEAD'],
-      { timeout: 2000 })
-    const [dir, common, refName] = stdout.trimEnd().split('\n')
-    if (!dir || !common) return null
+    const flow = join(root, '.flow')
+    if (await realpath(flow) !== flow) return 'review-unverified'
+    const review = (await header(join(flow, 'review.md'))).split(/^Blocking findings:[ \t]*\r?$/m, 1)[0]
+    const verdicts = [...review.matchAll(/^Verdict:[ \t]*(.*)$/gm)]
+    const shas = [...review.matchAll(/^Reviewed SHA:[ \t]*(.*)$/gm)]
+    const reviewed = shas.length === 1 ? shas[0][1].trim().toLowerCase() : ''
+    if (verdicts.length !== 1 || verdicts[0][1].trim() !== 'PASS' ||
+        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(reviewed)) return 'review-unverified'
 
-    const linked = dir !== common
-    const head = join(dir, 'HEAD')
-    const headStamp = await stamp(head)
-    let branch = refName?.startsWith('refs/heads/') ? refName.slice('refs/heads/'.length) : ''
-    if (!refName) { // An unborn branch has a symbolic HEAD but no revision yet.
-      try {
-        const ref = await run('git', ['-C', path, 'symbolic-ref', '--quiet', 'HEAD'], { timeout: 2000 })
-        branch = ref.stdout.trimEnd().replace(/^refs\/heads\//, '')
-      } catch (error) {
-        if (error.code !== 1) throw error // symbolic-ref exits 1 for detached HEAD.
-      }
-    }
-    // Recheck occasionally even if only Git's shared administrative files changed.
-    const result = { marker, linked, branch, head, headStamp, expires: now + 60000 }
-    if (marker && headStamp) cache.set(path, result)
-    return result
+    // A commit or amend can move a branch without changing its symbolic HEAD file.
+    const { stdout } = await run('git', ['rev-parse', '--show-toplevel', '--revs-only',
+      'HEAD^{commit}', reviewed + '^{commit}'], { cwd: root, timeout: 2000 })
+    const [top, head, verified] = stdout.trimEnd().split('\n')
+    if (top !== root || verified !== reviewed) return 'review-unverified'
+    return head === reviewed ? 'review-pass' : 'review-outdated'
   } catch {
-    return null
+    return 'review-unverified'
   }
 }
 
@@ -120,17 +105,25 @@ export default async function activate(orca) {
       const now = Date.now()
       const rows = []
       let selectedBase
+      let selection
       for (const [path, ws] of worktrees) {
         const selected = path === selectedPath
         const plan = await progress(path, selected)
-        if (!plan) {
+        if (!plan && (!selected || ws.hostId !== 'local' || !projectId)) {
           classifications.delete(path)
           continue
         }
         const checkout = await classify(path, classifications, now)
-        if (!checkout || (!checkout.linked && !checkout.branch.startsWith('feature/'))) continue
+        if (selected && ws.hostId === 'local' && projectId && checkout &&
+            checkout.root === await realpath(path).catch(() => null)) {
+          const eligible = plan && (checkout.linked || checkout.branch.startsWith('feature/'))
+          selection = { workspaceId: ws.id, projectId, project: ws.project?.trim() || null,
+            linked: checkout.linked, plan: Boolean(eligible && await safePlan(checkout.root)) }
+        }
+        if (!plan || !checkout || (!checkout.linked && !checkout.branch.startsWith('feature/'))) continue
         const name = checkout.linked ? ws.name || basename(path) : checkout.branch
-        const row = { id: ws.id, name, branch: checkout.branch, phase: plan.phase, label: phaseLabel[plan.phase],
+        const phase = plan.phase === 'review-pass' ? await reviewPhase(checkout.root) : plan.phase
+        const row = { id: ws.id, name, branch: checkout.branch, phase, label: phaseLabel[phase],
           project: ws.project?.trim() || null, projectId: ws.projectId ?? null, selected }
         if (selected) {
           selectedBase = plan.base
@@ -141,7 +134,7 @@ export default async function activate(orca) {
         const matches = rows.filter(row => row.projectId === projectId && row.branch === selectedBase)
         if (matches.length === 1 && !matches[0].selected) matches[0].base = true
       }
-      next = { projectId, project: worktrees.get(selectedPath)?.project ?? null, rows,
+      next = { selection: selection ?? null, projectId, project: worktrees.get(selectedPath)?.project ?? null, rows,
         note: list.truncated ? 'Orca returned a partial workspace list.' : '' }
     } catch {
       next = { rows: [], note: 'Orca workspace list unavailable.' }
@@ -177,6 +170,7 @@ export default async function activate(orca) {
     return running
   }
 
+  registerActions(orca)
   orca.panels.handle('tracker.get', () => snapshot)
   orca.commands.register('tracker.open', async () => {
     // Orca 1.4.311 exposes opening a named plugin panel through its CLI.

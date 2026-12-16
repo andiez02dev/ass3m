@@ -1,0 +1,198 @@
+import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { lstat, realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { basename, dirname, isAbsolute, join } from 'node:path'
+import { promisify } from 'node:util'
+import { classify } from './checkout.mjs'
+
+const run = promisify(execFile)
+const planPath = '.flow/plan.md'
+const namePattern = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/
+
+function runInstalledMergecraft(args, cwd) {
+  const env = { ...process.env, ORCA_ENVIRONMENT: 'local' }
+  delete env.ORCA_PAIRING_CODE
+  // A desktop-launched Orca may not inherit the login shell's PATH.
+  const bin = join(homedir(), '.local/bin')
+  const cli = process.env.ORCA_CLI_COMMAND || (process.platform === 'darwin' && process.resourcesPath
+    ? join(process.resourcesPath, 'bin', 'orca') : '')
+  env.PATH = [bin, isAbsolute(cli) && dirname(cli), env.PATH || '/usr/bin:/bin'].filter(Boolean).join(':')
+  return run(join(bin, 'mergecraft'), args, { cwd, env, timeout: 90000 })
+}
+
+export async function safePlan(root) {
+  try {
+    const file = join(root, planPath)
+    if (!(await lstat(join(root, '.flow'))).isDirectory()) return false
+    const stat = await lstat(file)
+    return stat.isFile() && stat.nlink === 1 && await realpath(file) === file
+  } catch {
+    return false
+  }
+}
+
+async function localRoot(path) {
+  if (typeof path !== 'string' || !isAbsolute(path) || /^[\\/]{2}|[\x00-\x1f]/.test(path)) return null
+  return realpath(path).catch(() => null)
+}
+
+async function actionTarget(host, expected) {
+  const [list, projects, context] = await Promise.all([
+    host.call('workspace.list'), host.call('project.list'), host.call('workspace.readContext')
+  ])
+  if (context?.workspaceId !== expected.workspaceId) return null
+  const workspace = list.workspaces.find(ws => ws.id === expected.workspaceId)
+  if (workspace?.kind !== 'worktree' || workspace.hostId !== 'local' ||
+      workspace.projectId !== expected.projectId) return null
+  const project = projects.projects.find(p => p.id === workspace.projectId && p.hostId === 'local')
+  if (project?.kind !== 'git') return null
+  const [path, repo] = await Promise.all([localRoot(workspace.path), localRoot(project.path)])
+  const checkout = path && repo && await classify(path, new Map(), Date.now())
+  if (!checkout || checkout.root !== path || dirname(checkout.common) !== repo) return null
+  return { ...checkout, path, repo, list }
+}
+
+function refused(message, tone = 'danger') {
+  return { ok: false, message, tone }
+}
+
+async function creationArgs(target, input) {
+  const name = input.name?.trim()
+  const base = input.base?.trim()
+  if (!name || name.length > 100 || !namePattern.test(name)) {
+    return refused('Use a worktree name with letters, numbers and hyphens.')
+  }
+  if (base) {
+    try {
+      if (base.startsWith('-') || base.length > 255) throw new Error('Invalid base')
+      await run('git', ['check-ref-format', 'refs/heads/' + base], { cwd: target.repo, timeout: 2000 })
+      await run('git', ['rev-parse', '--verify', '--end-of-options', base + '^{commit}'],
+        { cwd: target.repo, timeout: 2000 })
+    } catch {
+      return refused('Choose an existing base branch in this repository.')
+    }
+  }
+  if (target.list.truncated) return refused('Orca returned a partial worktree list. Try again when the full list is available.')
+  const lowerName = name.toLowerCase()
+  const { stdout } = await run('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: target.repo, timeout: 2000 })
+  const known = stdout.split('\0').some(field =>
+    /^(worktree|branch) /.test(field) && basename(field.slice(field.indexOf(' ') + 1)).toLowerCase() === lowerName)
+  const listed = target.list.workspaces.some(ws => ws.projectId === input.projectId &&
+    ws.hostId === 'local' && ws.name?.toLowerCase() === lowerName)
+  if (known || listed) return refused('A worktree with that name already exists in this repository.')
+  const args = ['new', name, '-r', target.repo]
+  if (base) args.push('-b', base)
+  return { args, lowerName }
+}
+
+function reservationKey(kind, ...identity) {
+  const digest = createHash('sha256').update(JSON.stringify([kind, ...identity])).digest('hex')
+  return 'tracker-action-' + digest
+}
+
+function createdWorktree(output) {
+  // The launcher prints this receipt before it starts creating terminal panes.
+  return /^worktree: ([^\r\n]+)(?:\r?\n|$)/.exec(output || '')?.[1]
+}
+
+export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
+  const { host } = orca
+  let busy = false
+  // Native terminal listings can lag the result of a successful launcher command.
+  let lastLayout
+  orca.panels.handle('tracker.action', async (input, { signal } = {}) => {
+    const kind = input?.kind
+    const fields = kind === 'new' ? ['kind', 'workspaceId', 'projectId', 'name', 'base'] : ['kind', 'workspaceId', 'projectId']
+    if (!['new', 'layout', 'plan'].includes(kind) ||
+        !input.workspaceId || !input.projectId ||
+        Object.entries(input).some(([key, value]) => !fields.includes(key) || typeof value !== 'string')) {
+      return refused('Invalid Tracker action.')
+    }
+    if (busy) return refused('A Tracker action is already in progress.', 'neutral')
+    busy = true
+    try {
+      const target = await actionTarget(host, input)
+      const stale = 'Select the original local worktree and try again.'
+      if (!target) return refused(stale)
+      const stillSelected = async () => {
+        const current = await host.call('workspace.readContext')
+        return !signal?.aborted && current?.workspaceId === input.workspaceId
+      }
+      if (kind === 'plan') {
+        if ((!target.linked && !target.branch.startsWith('feature/')) || !await safePlan(target.path)) {
+          return refused('Plan unavailable for this worktree.')
+        }
+        if (!await stillSelected() || !await safePlan(target.path)) return refused('Plan unavailable or selection changed.')
+        const opened = await host.call('editor.open', { workspaceId: input.workspaceId, path: planPath })
+        return opened?.opened ? { ok: true } : refused('Orca could not open this plan.')
+      }
+
+      let args, cwd, identity, terminals
+      if (kind === 'new') {
+        const creation = await creationArgs(target, input)
+        if (!creation.args) return creation
+        args = creation.args
+        cwd = target.repo
+        identity = [target.repo, creation.lowerName]
+      } else {
+        if (!target.linked) return refused('Open layout requires a linked worktree.')
+        const current = await host.call('terminal.list', { workspaceId: input.workspaceId })
+        if (current.truncated) return refused('Orca returned a partial terminal list. Check the worktree before opening a layout.')
+        terminals = current.terminals
+        if (terminals.some(t => /^(Mergecraft · |lead · |builder · )/.test(t.title || '')) ||
+            (lastLayout?.path === target.path && Date.now() - lastLayout.at < 5000)) {
+          return refused('A Mergecraft layout is already open or starting.', 'neutral')
+        }
+        args = ['open', target.path]
+        cwd = target.path
+        identity = [target.path]
+      }
+
+      // Keep uncertain attempts across worker restarts. A lost reply does not prove the CLI made no changes.
+      const key = reservationKey(kind, ...identity)
+      const { value } = await host.call('storage.get', { key })
+      if (kind === 'layout' && Array.isArray(value)) {
+        if (terminals.some(t => value.includes(t.id))) return refused('A Mergecraft layout is already open.', 'neutral')
+      } else if (value !== null) {
+        return refused('A previous attempt may have started. Check Orca before continuing from a terminal.')
+      }
+      if (!await stillSelected()) return refused(stale)
+      const reservation = await host.call('storage.set', { key, value: true })
+      if (!reservation?.ok) return refused('Could not reserve this action safely.')
+      if (!await stillSelected()) {
+        await host.call('storage.delete', { key })
+        return refused(stale)
+      }
+      let receipt
+      try {
+        receipt = await runMergecraft(args, cwd)
+      } catch (error) {
+        if (error.syscall?.startsWith('spawn ') && ['ENOENT', 'EACCES'].includes(error.code)) {
+          await host.call('storage.delete', { key })
+          return refused('The installed Mergecraft command could not start.')
+        }
+        const created = kind === 'new' && createdWorktree(error.stdout)
+        if (created) {
+          const path = await localRoot(created)
+          if (path) await host.call('storage.set', { key: reservationKey('layout', path), value: true })
+          return refused('The worktree was created, but the layout may be incomplete. Check it in Orca before continuing.', 'warning')
+        }
+        return refused('Mergecraft could not confirm completion. Check the worktree and any open terminals before continuing.')
+      }
+      const layoutPath = kind === 'layout' ? target.path : await localRoot(createdWorktree(receipt?.stdout))
+      if (layoutPath) {
+        lastLayout = { path: layoutPath, at: Date.now() }
+        const panes = /^lead=(\S+) builder=(\S+) tracker=(\S+)[ \t]*$/m.exec(receipt?.stdout || '')
+        const handles = panes?.slice(1).filter(handle => handle !== 'plugin')
+        await host.call('storage.set', { key: reservationKey('layout', layoutPath), value: handles || true })
+      }
+      if (kind === 'new') await host.call('storage.delete', { key })
+      return { ok: true, message: kind === 'new' ? 'Worktree created and layout opened.' : 'Layout opened.' }
+    } catch {
+      return refused('Tracker could not complete the action. Check Orca before trying again.')
+    } finally {
+      busy = false
+    }
+  })
+}

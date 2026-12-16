@@ -1,8 +1,66 @@
-import { atom, Badge, Box, Button, Heading, List, ListItem, plugin, read, Row, Separator, set, Stack, Text } from 'orca'
+import { atom, Badge, Box, Button, Callout, Heading, Input, List, ListItem, plugin, read, Row, Separator, set, Stack, Text } from 'orca'
 
 const state = atom({ rows: [], note: 'Loading worktrees…' })
 
 const allWorktrees = atom(false)
+const draft = atom(null)
+const pending = atom('')
+const feedback = atom(null)
+
+function sameSelection(a, b) {
+  return a && b && a.workspaceId === b.workspaceId && a.projectId === b.projectId
+}
+
+async function invoke(kind, selection, values = {}) {
+  if (read(pending) || !sameSelection(selection, read(state).selection)) return
+  set(pending, kind)
+  try {
+    const { workspaceId, projectId } = selection
+    const result = await plugin.request('tracker.action', { kind, workspaceId, projectId, ...values }, { timeoutMs: 120000 })
+    if (kind === 'new' && result.ok) set(draft, null)
+    if (kind !== 'plan' || !result.ok) set(feedback, result)
+  } catch {
+    set(feedback, { ok: false, message: 'Orca could not confirm the action. Check the worktree and open terminals before continuing.' })
+  } finally {
+    set(pending, '')
+  }
+}
+
+function TrackerActions({ selection }) {
+  const form = read(draft)
+  const open = sameSelection(form, selection)
+  const running = Boolean(read(pending))
+  const result = running ? { ok: true, message: 'Running Tracker action…' } : read(feedback)
+  return <Stack gap="xs">
+    <Row gap="xs" wrap>
+      <Button size="xs" disabled={running || !selection}
+        onPress={() => set(draft, open ? null : { ...selection, name: '', base: '' })}>New worktree</Button>
+      <Button size="xs" disabled={running || !selection?.linked}
+        tooltip={selection && !selection.linked ? 'Requires a linked worktree' : undefined}
+        onPress={() => invoke('layout', selection)}>Open layout</Button>
+      <Button size="xs" disabled={running || !selection?.plan}
+        onPress={() => invoke('plan', selection)}>Open plan</Button>
+    </Row>
+    {result && <Callout tone={result.tone || (result.ok ? 'neutral' : 'danger')}>
+      <Text size="xs">{result.message}</Text>
+    </Callout>}
+    {!selection && <Text size="xs" muted>Select a local Git worktree to use Tracker actions.</Text>}
+    {selection && !selection.plan && <Text size="xs" muted>Plan unavailable.</Text>}
+    {open && <Box padding="sm" gap="sm" border radius="md" background="muted">
+      <Text size="xs">{selection.project || 'Current repository'}</Text>
+      <Input label="Task name" value={form.name} disabled={running}
+        onChange={name => set(draft, { ...read(draft), name })} />
+      <Input label="Base branch (optional)" value={form.base} disabled={running}
+        onChange={base => set(draft, { ...read(draft), base })} />
+      <Row gap="xs" wrap>
+        <Button size="sm" variant="solid" disabled={running || !form.name.trim()}
+          onPress={() => invoke('new', selection, { name: form.name, base: form.base })}>Create and open layout</Button>
+        <Button size="sm" variant="ghost" disabled={running}
+          onPress={() => set(draft, null)}>Cancel</Button>
+      </Row>
+    </Box>}
+  </Stack>
+}
 
 export function setup(ctx) {
   let latest = 0
@@ -10,9 +68,15 @@ export function setup(ctx) {
     const request = ++latest
     try {
       const result = await plugin.request('tracker.get')
-      if (request === latest) set(state, result)
+      if (request === latest) {
+        if (!sameSelection(read(state).selection, result.selection)) set(draft, null)
+        set(state, result)
+      }
     } catch {
-      if (request === latest) set(state, { rows: [], note: 'Mergecraft tracker unavailable.' })
+      if (request === latest) {
+        set(draft, null)
+        set(state, { rows: [], note: 'Mergecraft tracker unavailable.' })
+      }
     }
   }
   ctx.subscriptions.push(plugin.on('tracker.changed', refresh))
@@ -72,7 +136,7 @@ function repositoryGroups(rows, currentId) {
 }
 
 export default function Panel() {
-  const { rows, projectId, project, note } = read(state)
+  const { rows, projectId, project, note, selection } = read(state)
   const all = read(allWorktrees)
   const visible = all ? rows : rows.filter(row => projectId && row.projectId === projectId)
   let empty = 'No Mergecraft worktrees in this repository.'
@@ -85,6 +149,7 @@ export default function Panel() {
         {all ? 'Current repository' : 'All worktrees'}
       </Button>
     </Row>
+    <TrackerActions selection={selection} />
     {note && <Text muted>{note}</Text>}
     {!note && !visible.length && <Text muted>{empty}</Text>}
     {visible.length > 0 && (all ? repositoryGroups(visible, projectId) : <RepositoryRows rows={visible} />)}

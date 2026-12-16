@@ -1,18 +1,22 @@
 {
   "manifestVersion": 2,
   "id": "mergecraft-tracker",
-  "name": "Mergecraft Tracker",
+  "name": "Mergecraft",
   "description": "Mergecraft phases for linked worktrees in the active repository or across repositories.",
   "version": "0.1.0",
   "engines": { "orca": ">=1.4.311" },
   "execution": "trusted-worker",
   "pluginApi": 1,
   "main": "worker.mjs",
-  "capabilities": [{ "kind": "workspace:read" }],
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "workspace:write" },
+    { "kind": "storage:own" }
+  ],
   "contributes": {
     "events": [{ "on": "workspace.changed" }],
-    "panels": [{ "id": "tracker", "title": "Mergecraft", "icon": "branch", "entry": "panel.jsx", "ui": "components" }],
+    "panels": [{ "id": "tracker", "title": "Mergecraft", "icon": "hammer", "entry": "panel.jsx", "ui": "components" }],
     "commands": [{ "id": "tracker.open", "title": "Open Mergecraft Tracker" }],
-    "statusBarItems": [{ "id": "phase", "text": "Mergecraft", "icon": "branch", "tooltip": "Open Mergecraft Tracker", "command": "tracker.open" }]
+    "statusBarItems": [{ "id": "phase", "text": "Mergecraft", "icon": "hammer", "tooltip": "Mergecraft", "command": "tracker.open" }]
   }
 }

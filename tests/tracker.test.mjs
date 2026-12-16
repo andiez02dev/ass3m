@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import activate, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
@@ -55,6 +55,9 @@ test('one phase per local worktree, including selection from a second layout', a
     panels: { handle(name, fn) { snapshot = fn }, post() {} }
   })
   assert.equal(status, 'Mergecraft · Planned')
+  assert.deepEqual(snapshot().selection, {
+    workspaceId: 'a', projectId: 'r1', project: 'same repo name', linked: true, plan: true
+  })
   assert.deepEqual(snapshot().rows.map(row => row.name), ['a', 'c', 'b'])
   async function select(id, projectId, first) {
     selected = id
@@ -136,7 +139,7 @@ test('one phase per local worktree, including selection from a second layout', a
   await writeFile(join(root, 'b/.flow/new'), 'Status: review-pass\n')
   await rename(join(root, 'b/.flow/new'), join(root, 'b/.flow/plan.md'))
   await tick()
-  assert.equal(status, 'Mergecraft · Review passed')
+  assert.equal(status, 'Mergecraft · Review unverified')
   selected = 'missing'
   await refresh({ context: { workspaceId: selected } })
   assert.equal(status, 'Mergecraft')
@@ -173,7 +176,7 @@ test('one phase per local worktree, including selection from a second layout', a
   rows.push(removed)
   await tick()
   assert.match(await readFile(trace, 'utf8'), /rev-parse/)
-  assert.equal(status, 'Mergecraft · Review passed')
+  assert.equal(status, 'Mergecraft · Review unverified')
 
   const marker = join(removed.path, '.git')
   await rename(marker, marker + '.saved')
@@ -184,13 +187,13 @@ test('one phase per local worktree, including selection from a second layout', a
   await rename(marker + '.saved', marker)
   const gitdir = (await readFile(marker, 'utf8')).trim().slice('gitdir: '.length)
   await tick()
-  assert.equal(status, 'Mergecraft · Review passed')
+  assert.equal(status, 'Mergecraft · Review unverified')
   await rename(gitdir, gitdir + '.offline')
   await tick()
   assert.ok(!snapshot().rows.some(row => row.id === 'b'))
   await rename(gitdir + '.offline', gitdir)
   await tick()
-  assert.equal(status, 'Mergecraft · Review passed', 'transient Git failure must be retried')
+  assert.equal(status, 'Mergecraft · Review unverified', 'transient Git failure must be retried')
 
   const cli = join(root, 'test-orca')
   const original = process.env.ORCA_CLI_COMMAND
@@ -204,4 +207,227 @@ test('one phase per local worktree, including selection from a second layout', a
     if (original === undefined) delete process.env.ORCA_CLI_COMMAND
     else process.env.ORCA_CLI_COMMAND = original
   }
+})
+
+test('panel actions validate the selected local repository and stop unsafe or duplicate launches', async t => {
+  const { registerActions } = await import('../plugins/mergecraft-tracker/actions.mjs')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-actions-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const repo = join(root, 'repo')
+  const task = join(root, 'task')
+  const git = (...args) => execFileSync('git', args, { stdio: 'pipe' })
+  git('init', '-q', '-b', 'main', repo)
+  git('-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init', '--allow-empty')
+  git('-C', repo, 'worktree', 'add', '-qb', 'task', task)
+  await mkdir(join(task, '.flow'))
+  const plan = join(task, '.flow/plan.md')
+  const rows = [
+    { id: 'repo', kind: 'worktree', hostId: 'local', projectId: 'project', path: repo, name: 'Repo' },
+    { id: 'task', kind: 'worktree', hostId: 'local', projectId: 'project', path: task, name: 'task' }
+  ]
+  let selected = 'task'
+  let terminals = []
+  let editorAvailable = true
+  let switchAfterReservation = false
+  let finish, started
+  const calls = []
+  const opened = []
+  const storage = new Map()
+  const handlers = {}
+  const host = { call: async (method, params) => {
+    switch (method) {
+      case 'workspace.list': return { workspaces: rows }
+      case 'workspace.readContext': return selected ? { workspaceId: selected } : null
+      case 'project.list': return { projects: [{ id: 'project', kind: 'git', hostId: 'local', path: repo }] }
+      case 'terminal.list': return { terminals, truncated: false }
+      case 'editor.open':
+        opened.push(params)
+        return { opened: editorAvailable }
+      case 'storage.get': return { value: storage.get(params.key) ?? null }
+      case 'storage.set':
+        storage.set(params.key, params.value)
+        if (switchAfterReservation) selected = 'repo'
+        return { ok: true }
+      case 'storage.delete': storage.delete(params.key); return { ok: true }
+      default: assert.fail(method)
+    }
+  } }
+  const orca = { host, panels: { handle: (name, fn) => { handlers[name] = fn } } }
+  const runMergecraft = (args, cwd) => new Promise(resolve => {
+    calls.push({ args, cwd })
+    finish = resolve
+    started?.()
+  })
+  registerActions(orca, runMergecraft)
+  const request = (kind, fields) => handlers['tracker.action']({ kind, workspaceId: 'task', projectId: 'project', ...fields })
+
+  assert.match((await request('plan')).message, /plan.*unavailable/i)
+  await symlink(join(repo, '.git/config'), plan)
+  assert.equal((await request('plan')).ok, false)
+  await rm(plan)
+  await writeFile(plan, 'Status: built\n')
+  assert.deepEqual(await request('plan'), { ok: true })
+  assert.deepEqual(opened, [{ workspaceId: 'task', path: '.flow/plan.md' }])
+  editorAvailable = false
+  assert.match((await request('plan')).message, /could not open/)
+  assert.equal((await request('plan', { projectId: 'other' })).ok, false)
+  selected = 'repo'
+  assert.equal((await request('layout')).ok, false)
+  assert.equal((await request('layout', { workspaceId: 'repo' })).ok, false)
+  selected = null
+  assert.equal((await request('new', { name: 'FNX-27-fix-panel' })).ok, false)
+  selected = 'task'
+  rows[1].hostId = 'ssh:host'
+  assert.equal((await request('layout')).ok, false)
+  rows[1].hostId = 'local'
+  for (const fields of [
+    { name: '--base' }, { name: 'task' }, { name: 'test-name', base: '--help' },
+    { name: 'test-name', base: 'missing' }, { name: 'test-name', path: '/tmp' }
+  ]) assert.equal((await request('new', fields)).ok, false)
+  assert.deepEqual(calls, [])
+
+  terminals = [{ title: 'Mergecraft · task' }]
+  assert.deepEqual(await request('layout'), {
+    ok: false, tone: 'neutral', message: 'A Mergecraft layout is already open or starting.'
+  })
+  terminals = []
+  switchAfterReservation = true
+  assert.equal((await request('layout')).ok, false)
+  assert.equal(calls.length, 0)
+  assert.equal(storage.size, 0)
+  switchAfterReservation = false
+  selected = 'task'
+  let waiting = new Promise(resolve => { started = resolve })
+  const layout = request('layout')
+  await waiting
+  assert.deepEqual(calls[0], { args: ['open', task], cwd: task })
+  assert.match((await request('layout')).message, /in progress/i)
+  finish({ stdout: 'lead=term_1 builder=term_2 tracker=plugin\n' })
+  assert.equal((await layout).ok, true)
+  terminals = [{ id: 'term_2', title: 'Renamed pane' }]
+  registerActions(orca, runMergecraft)
+  assert.match((await request('layout')).message, /already open/)
+  terminals = []
+
+  waiting = new Promise(resolve => { started = resolve })
+  const creation = request('new', { name: 'FNX-27-fix-panel', base: 'main' })
+  await waiting
+  assert.deepEqual(calls[1], {
+    args: ['new', 'FNX-27-fix-panel', '-r', repo, '-b', 'main'], cwd: repo
+  })
+  const newTask = join(root, 'new-task')
+  git('-C', repo, 'worktree', 'add', '-qb', 'new-task', newTask)
+  finish(Promise.reject(Object.assign(new Error('layout failed'), { stdout: 'worktree: ' + newTask + '\n' })))
+  const partial = await creation
+  assert.match(partial.message, /worktree was created/i)
+  assert.equal(partial.tone, 'warning')
+  registerActions(orca, runMergecraft)
+  assert.match((await request('new', { name: 'FNX-27-fix-panel' })).message, /previous attempt/i)
+  rows.push({ ...rows[1], id: 'partial', name: 'new-task', path: newTask })
+  selected = 'partial'
+  assert.match((await request('layout', { workspaceId: 'partial' })).message, /previous attempt/i)
+  assert.equal(calls.length, 2)
+})
+
+test('Review passed requires this checkout’s exact reviewed HEAD, including a warm Current/Base pair', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-review-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const repo = join(root, 'base')
+  const task = join(root, 'current')
+  const baseBranch = 'feature/base'
+  const git = (...args) => execFileSync('git', args, { stdio: 'pipe' }).toString().trim()
+  const commit = (cwd, ...args) => git('-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', ...args)
+  const head = cwd => git('-C', cwd, 'rev-parse', 'HEAD')
+  git('init', '-q', '-b', baseBranch, repo)
+  commit(repo, '--allow-empty', '-m', 'old Base review')
+  const oldBase = head(repo)
+  commit(repo, '--allow-empty', '-m', 'new Base commit')
+  git('-C', repo, 'worktree', 'add', '-qb', 'feature/current', task)
+  for (const path of [repo, task]) await mkdir(join(path, '.flow'))
+  const basePlan = join(repo, '.flow/plan.md')
+  const review = join(task, '.flow/review.md')
+  await writeFile(basePlan, 'Status: review-pass\n')
+  await writeFile(join(task, '.flow/plan.md'), 'Status: review-pass\nBase branch: ' + baseBranch + '\n')
+  const evidence = (sha, verdict = 'PASS') =>
+    '# Review — task — round 1\n\nReview type: Lead\nReviewed SHA: ' + sha + '\nDiff base: none\nVerdict: ' + verdict + '\n\nBlocking findings:\n- None\n'
+  await writeFile(join(repo, '.flow/review.md'), evidence(oldBase))
+  await writeFile(review, evidence(head(task)))
+  const ws = (id, path) => ({ id, path, name: id, projectId: 'project', project: 'Repo', hostId: 'local', kind: 'worktree' })
+  let tick, snapshot, status
+  t.mock.method(globalThis, 'setInterval', fn => {
+    tick = fn
+    return { unref() {} }
+  })
+  t.after(deactivate)
+  await activate({
+    host: { call: async (method, params) => {
+      if (method === 'workspace.list') return { workspaces: [ws('base', repo), ws('current', task)] }
+      if (method === 'workspace.readContext') return { workspaceId: 'current' }
+      assert.equal(method, 'statusBar.update')
+      status = params.text
+    } },
+    events: { on() {} }, commands: { register() {} }, log() {},
+    panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() {} }
+  })
+
+  assert.deepEqual(snapshot().rows.map(({ id, selected, base, label }) => [id, selected, Boolean(base), label]), [
+    ['current', true, false, 'Review passed'], ['base', false, true, 'Review outdated']
+  ])
+  assert.equal(status, 'Mergecraft · Review passed')
+
+  // A symbolic HEAD stays unchanged when a commit is made or amended on its branch.
+  for (const change of [['--allow-empty', '-m', 'warm HEAD advanced'], ['--amend', '--allow-empty', '-m', 'warm HEAD amended']]) {
+    const previous = head(task)
+    commit(task, ...change)
+    assert.notEqual(head(task), previous)
+    await tick()
+    assert.equal(snapshot().rows[0].label, 'Review outdated')
+    assert.equal(status, 'Mergecraft · Review outdated')
+    await writeFile(review, evidence(head(task)))
+    await tick()
+    assert.equal(snapshot().rows[0].label, 'Review passed')
+  }
+
+  const sha = head(task)
+  for (const content of [
+    evidence(sha, 'CHANGES'),
+    evidence(sha + ' + working tree (uncommitted files)'),
+    evidence(sha.slice(0, 9)),
+    evidence('1'.repeat(sha.length)),
+    evidence(sha).replace('Verdict: PASS', 'Verdict: PASS\nVerdict: CHANGES'),
+    'Blocking findings:\nReviewed SHA: ' + sha + '\nVerdict: PASS\n'
+  ]) {
+    await writeFile(review, content)
+    await tick()
+    assert.equal(snapshot().rows[0].label, 'Review unverified')
+    assert.equal(status, 'Mergecraft · Review unverified')
+  }
+  await rm(review)
+  await tick()
+  assert.equal(snapshot().rows[0].label, 'Review unverified')
+  await symlink(join(repo, '.flow/review.md'), review)
+  await tick()
+  assert.equal(snapshot().rows[0].label, 'Review unverified')
+  await rm(review)
+
+  const trace = join(root, 'git-trace')
+  const oldTrace = process.env.GIT_TRACE
+  t.after(() => {
+    if (oldTrace === undefined) delete process.env.GIT_TRACE
+    else process.env.GIT_TRACE = oldTrace
+  })
+  await writeFile(review, evidence(sha))
+  await writeFile(trace, '')
+  process.env.GIT_TRACE = trace
+  await tick()
+  const reviewCommands = (await readFile(trace, 'utf8')).split('\n').filter(line => line.includes('rev-parse'))
+  assert.equal(reviewCommands.length, 2, 'one Git lookup per warm checkout with usable PASS evidence')
+  assert.ok(reviewCommands.every(line => line.includes('HEAD^{commit}')))
+
+  await writeFile(basePlan, 'Status: built\n')
+  await writeFile(review, evidence(sha, 'CHANGES'))
+  await writeFile(trace, '')
+  await tick()
+  assert.equal(snapshot().rows[1].label, 'Built')
+  assert.equal(await readFile(trace, 'utf8'), '', 'warm non-review and unusable review rows should not invoke Git')
 })

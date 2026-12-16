@@ -71,14 +71,87 @@ test('All worktrees groups by identity and puts the current repository first', a
   assert.deepEqual(view.findAll({ type: 'Text' }).map(element => element.text).filter(t => ['A','B','C','D'].includes(t)),
     ['B', 'A', 'D', 'C'])
   assert.equal(view.find({ type: 'Badge', text: 'Changes requested' })?.props.tone, 'warning')
+  for (const [phase, label] of [['review-outdated', 'Review outdated'], ['review-unverified', 'Review unverified']]) {
+    Object.assign(rows[2], { phase, label })
+    await view.post('tracker.changed')
+    assert.equal(view.find({ type: 'Badge', text: label })?.props.tone, 'neutral')
+    assert.equal(view.findAll({ text: 'Base' }).length, 1)
+  }
   rows[2].base = false
   await view.post('tracker.changed')
-  assert.match(cards()[0], /Current B Built Sibling task Planned Parent task Built/)
+  assert.match(cards()[0], /Current B Built Sibling task Planned Parent task Review unverified/)
   rows[3].selected = false
   snapshot.projectId = 'one'
   await view.post('tracker.changed')
   assert.ok(!view.find({ text: 'Base' }))
   assert.equal(cards().length, 3)
   assert.deepEqual(headings(), ['All worktrees', 'Repo · one', 'Repo · two', 'Repository · three'])
+  await view.unmount()
+})
+
+test('Tracker actions put persistent feedback immediately below the controls', async () => {
+  const selection = { workspaceId: 'task', projectId: 'repo', project: 'Example', linked: true, plan: false }
+  let snapshot = { rows: [], note: '', selection: null }
+  let reply
+  const requests = []
+  const host = mockHost({ requests: {
+    'tracker.get': () => snapshot,
+    'tracker.action': input => {
+      requests.push(input)
+      return reply
+    }
+  } })
+  const view = await mount(panel, { host })
+  const button = text => ({ type: 'Button', text })
+  const actionNodes = () => view.tree().children.find(node =>
+    node.type === 'Stack' && node.children?.[0]?.type === 'Row').children.filter(node => typeof node !== 'string')
+  const expectFeedback = (tone, message) => {
+    assert.equal(actionNodes()[1]?.type, 'Callout')
+    assert.equal(actionNodes()[1].props.tone, tone)
+    assert.ok(view.find({ text: message }))
+  }
+  assert.equal(view.find(button('New worktree'))?.props.disabled, true)
+  snapshot = { ...snapshot, selection }
+  await view.post('tracker.changed')
+  assert.equal(view.find(button('Open plan'))?.props.disabled, true)
+  assert.ok(view.find({ text: 'Plan unavailable.' }))
+
+  snapshot = { ...snapshot, selection: { ...selection, plan: true } }
+  await view.post('tracker.changed')
+  reply = { ok: true, message: 'Plan opened.' }
+  await view.press(button('Open plan'))
+  assert.equal(view.find({ text: 'Plan opened.' }), null)
+  assert.equal(actionNodes().some(node => node.type === 'Callout'), false)
+  assert.deepEqual(requests.at(-1), { kind: 'plan', workspaceId: 'task', projectId: 'repo' })
+
+  reply = { ok: false, message: 'Orca could not open this plan.' }
+  await view.press(button('Open plan'))
+  expectFeedback('danger', reply.message)
+
+  reply = { ok: false, tone: 'neutral', message: 'A Mergecraft layout is already open or starting.' }
+  await view.press(button('Open layout'))
+  expectFeedback('neutral', reply.message)
+  assert.deepEqual(requests.at(-1), { kind: 'layout', workspaceId: 'task', projectId: 'repo' })
+
+  await view.press(button('New worktree'))
+  assert.equal(requests.length, 3)
+  await view.type({ label: 'Task name' }, 'FNX-28-add-actions')
+  await view.type({ label: 'Base branch (optional)' }, 'develop')
+  reply = { ok: false, tone: 'warning', message: 'The worktree was created, but the layout may be incomplete.' }
+  await view.press(button('Create and open layout'))
+  assert.deepEqual(requests.at(-1), { kind: 'new', workspaceId: 'task', projectId: 'repo', name: 'FNX-28-add-actions', base: 'develop' })
+  expectFeedback('warning', reply.message)
+  assert.equal(actionNodes()[2].type, 'Box')
+  assert.equal(view.valueOf({ label: 'Task name' }), 'FNX-28-add-actions')
+  snapshot = { ...snapshot, selection: { ...selection, workspaceId: 'primary', linked: false, plan: true } }
+  await view.post('tracker.changed')
+  assert.equal(view.find({ label: 'Task name' }), null)
+  assert.equal(view.find(button('Open layout'))?.props.disabled, true)
+  expectFeedback('warning', reply.message)
+  reply = { ok: true }
+  await view.press(button('Open plan'))
+  expectFeedback('warning', 'The worktree was created, but the layout may be incomplete.')
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
   await view.unmount()
 })
