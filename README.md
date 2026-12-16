@@ -26,7 +26,7 @@ Small, low-risk changes may be reviewed by the Lead instead of a separate Review
 
 ## Install
 ```zsh
-./install.sh                      # links targets to this repo; backs up anything it replaces
+./install.sh                      # links to this repo; backs up replaced files, directories and links to other targets
 ./install.sh --status             # show where each target points
 ./install.sh --copy               # copy instead of linking
 ```
@@ -43,6 +43,8 @@ mergecraft set-status <status> [worktree]             # change the plan's Status
 mergecraft model <role> [--for cli|worker-start]      # a role's agent command or worker-start flags for this worktree (see Models)
 mergecraft status                                     # install links
 ```
+`mergecraft set-status review-pass` requires a PASS in `.flow/review.md` with the full SHA of the worktree's current HEAD.
+
 For a task without a ticket, use a name such as `mergecraft new explain-model-selection`. Supply the complete name. Mergecraft passes it to Orca, which applies its configured Git branch prefix. See the [naming policy](agents/mergecraft/commit-policy.md#naming) for commit and PR examples.
 
 `mergecraft open` refuses a repo's main checkout: every task runs in its own linked worktree (`mergecraft new <name>`), so its `.flow/` goes away when the worktree is removed.

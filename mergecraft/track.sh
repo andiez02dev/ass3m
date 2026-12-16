@@ -1,6 +1,7 @@
 #!/bin/zsh
 # Tracker: worktrees, branch state, plan.md presence. Refresh every 15s.
 REPO="${1:-$PWD}"
+source "${0:A:h}/review.sh"
 
 bold='' dim='' green='' yellow='' cyan='' red='' reset=''
 if [[ -t 1 && -z ${NO_COLOR:-} ]]; then
@@ -21,12 +22,23 @@ while true; do
       [ -n "$base" ] || base=$(git -C "$wt" symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')
       base=${base:-main}
       ahead=$(git -C "$wt" rev-list --count "origin/$base..HEAD" 2>/dev/null)
-      plan=$(awk -F': *' '/^## /{exit} /^Status:/{print $2;exit}' "$wt/.flow/plan.md" 2>/dev/null)
+      plan=$(awk '/^## /{exit} /^Status:/{sub(/^Status:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit}' "$wt/.flow/plan.md" 2>/dev/null)
       plan=${plan:-no plan}
-      review=$(awk -F': *' '/^Verdict:/{print $2;exit}' "$wt/.flow/review.md" 2>/dev/null)
+      report="$wt/.flow/review.md"
+      review=''
+      if [[ -f $report && ! -L $report && ! -L $wt/.flow ]]; then
+        review=$(awk '/^Verdict:/{sub(/^Verdict:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit}' "$report" 2>/dev/null)
+      fi
+      evidence=''
+      if [[ "$plan" == review-pass || "$review" == PASS ]]; then
+        evidence=$(review_evidence "$wt")
+      fi
       tone=$cyan
       case "$plan" in
-        review-pass|built) tone=$green ;;
+        review-pass)
+          if [[ "$evidence" == pass ]]; then tone=$green
+          else plan="review-${evidence:-unverified}"; tone=$yellow; fi ;;
+        built) tone=$green ;;
         changes) tone=$red ;;
         'no plan') tone=$dim ;;
       esac
@@ -39,8 +51,12 @@ while true; do
       printf '  %s%s%s' "$tone" "$plan" "$reset"
       if [[ -n "$review" ]]; then
         tone=$yellow
-        [[ "$review" == PASS ]] && tone=$green
-        [[ "$review" == CHANGES ]] && tone=$red
+        case "$review" in
+          PASS)
+            if [[ "$evidence" == pass ]]; then tone=$green
+            else review="PASS (${evidence:-unverified})"; fi ;;
+          CHANGES) tone=$red ;;
+        esac
         printf ' · Review %s%s%s' "$tone" "$review" "$reset"
       fi
       printf ' · %s commits' "${ahead:-unavailable}"

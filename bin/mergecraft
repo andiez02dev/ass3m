@@ -17,11 +17,12 @@ Usage: mergecraft <command> [args]
                                    --keep-open keeps it open after it reports (a second Builder)
   ls [-r repo]                     list worktrees (current repo, or all repos outside one)
   set-status <status> [worktree]   change the Status line of .flow/plan.md (no status: show allowed moves)
+                                   review-pass requires a PASS report for the current HEAD in .flow/review.md
   model <role> [--for cli|worker-start]   print a role's agent command (cli, default) or
                                    worker-start flags for this worktree: git config mergecraft.<role>, else models.conf
   status                           check the Mergecraft install links
 
-<worktree> is a path, or a worktree name from `mergecraft ls`; omitted = current directory.
+<worktree> is a path or a name from `mergecraft ls`; omitted = current worktree (current directory outside Git).
 <repo> is an Orca repo name (`orca repo list`) or a path; omitted = repo of the current directory.
 EOF
 }
@@ -92,8 +93,15 @@ repo_selector() {
 # Resolve a worktree argument (path, name or empty) to an absolute path.
 resolve_wt() {
   local arg=${1:-}
-  [[ -z $arg ]] && { print -r -- "$PWD"; return; }
-  [[ -d $arg ]] && { print -r -- "${arg:A}"; return; }
+  if [[ -z $arg || -d $arg ]]; then
+    local dir=$PWD root
+    [[ -z $arg ]] || dir=${arg:A}
+    if root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) && [[ $root != "${dir:A}" ]]; then
+      dir=$root
+    fi
+    print -r -- "$dir"
+    return
+  fi
   local here; here=$(main_repo "$PWD" 2>/dev/null || true)
   orca worktree list --limit 1000 --json | python3 -c '
 import json, os, sys
@@ -150,7 +158,7 @@ print(w["path"])')
       current) wt=$PWD ;;
       *)
         if [[ -d $sel ]]; then
-          wt=${sel:A}; sel="path:$wt"
+          wt=$(resolve_wt "$sel"); sel="path:$wt"
         else
           wt=$(orca worktree show --worktree "$sel" --json | python3 -c '
 import json, sys
@@ -188,9 +196,18 @@ for w in json.load(sys.stdin)["result"]["worktrees"]:
     hdr=$(awk '/^## /{exit} /^Status:/{v=$0; sub(/^Status:[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); print NR " " v; exit}' "$plan")
     [[ -n $hdr ]] || die "no Status: line before the first ## heading in $plan"
     ln=${hdr%% *}; cur=${hdr#* }
-    [[ $cur == $new ]] && { print -r -- "Status already $new"; exit 0; }
     (( ${+NEXT[$cur]} )) || die "unknown current status '$cur' in $plan; fix it by hand"
-    (( ${${=NEXT[$cur]}[(Ie)$new]} )) || die "refused: $cur -> $new (allowed from $cur: ${NEXT[$cur]// / | })"
+    [[ $cur == $new ]] || (( ${${=NEXT[$cur]}[(Ie)$new]} )) || die "refused: $cur -> $new (allowed from $cur: ${NEXT[$cur]// / | })"
+    if [[ $new == review-pass ]]; then
+      source "$FLOW/review.sh"
+      evidence=$(review_evidence "$wt")
+      case $evidence in
+        pass) ;;
+        outdated) die "refused: .flow/review.md is outdated (PASS is for a different commit)" ;;
+        *) die "refused: .flow/review.md is unverified (need one PASS and the full SHA of HEAD)" ;;
+      esac
+    fi
+    [[ $cur == $new ]] && { print -r -- "Status already $new"; exit 0; }
     tmp=$(mktemp "$plan.XXXXXX") && cp -p "$plan" "$tmp"   # cp -p keeps the plan's mode
     awk -v n="$ln" -v s="$new" 'NR == n { print "Status: " s; next } { print }' "$plan" > "$tmp" \
       && mv "$tmp" "$plan" || { rm -f "$tmp"; die "could not write $plan"; }

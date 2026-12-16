@@ -62,6 +62,7 @@ with tempfile.TemporaryDirectory(prefix='mergecraft-check-') as tmp:
     home = sandbox / "home ' $quote `tick`"
     flow = home / '.orca/mergecraft'
     flow.mkdir(parents=True)
+    shutil.copy(ROOT / 'review.sh', flow / 'review.sh')
     # Distinct per-role values: launchers must pass what the file says, not a hard-coded model.
     MODELS = {'LEAD': ('t-lead', 'e-lead'), 'REVIEWER': ('t-rev', 'e-rev'), 'BUILDER': ('t-build', 'e-build')}
     AGENTS = {'LEAD': 'claude', 'REVIEWER': 'claude', 'BUILDER': 'codex'}
@@ -117,6 +118,8 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
         assert result.returncode == 0, result.stderr
         assert value(calls[0], '--title') == title
         assert value(calls[0], '--worktree') == 'path:' + str(worktree)
+        assert calls[1] == ['terminal', 'set-pane-title', '--terminal', 'term_1',
+                            '--title', 'lead · claude ' + ' '.join(claude_flags('LEAD'))], calls
         splits = [c for c in calls if c[:2] == ['terminal', 'split']]
         assert len(splits) == 2, splits
         assert value(splits[0], '--terminal') == 'term_1'
@@ -127,7 +130,7 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
         commands = execute_commands(calls)
         assert commands[0] == [*claude_flags('LEAD'), '--append-system-prompt-file', str(home / '.agents/mergecraft/lead.md')], commands
         assert commands[1:] == [codex_flags('BUILDER'), [str(worktree)]], commands
-        assert 'builder=term_2' in result.stdout, result.stdout
+        assert 'builder=term_3' in result.stdout, result.stdout
         assert not (worktree / 'INJECTED').exists()
     print('PASS: Lead left, Builder right, tracker below Lead; default/custom/cwd, models.conf flags, guide, safe arguments')
 
@@ -186,7 +189,7 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
     print('PASS: launchers follow <ROLE>_AGENT; an unknown agent stops before any Orca call')
 
     for stage in [1, 2, 3, 4, 5, 6]:
-        for mode in ['exit', 'bad-json', 'no-handle', 'refused'] if stage < 4 else ['exit']:
+        for mode in ['exit', 'bad-json', 'no-handle', 'refused'] if stage in (1, 3, 4) else ['exit']:
             result, calls = run('layout.sh', [str(worktree)], mode=mode, fail_at=stage)
             assert result.returncode != 0, (stage, mode, result)
             assert len(calls) == stage, (stage, mode, calls)
@@ -201,7 +204,7 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
     def opened(wt):   # (Lead command, Builder command) as layout.sh passes them, and the Lead's argv
         r, calls = run('layout.sh', [str(wt)], cwd=sandbox)
         assert r.returncode == 0, r.stderr
-        return value(calls[0], '--command').split()[0], value(calls[1], '--command'), execute_commands(calls)[0]
+        return value(calls[0], '--command').split()[0], value(calls[2], '--command'), execute_commands(calls)[0]
     claude_lead = lambda flags: [*flags, '--append-system-prompt-file', str(home / '.agents/mergecraft/lead.md')]
     def codex_lead(args, flags):
         assert args[:-1] == flags and str(home / '.agents/mergecraft/lead.md') in args[-1] and 'No task is assigned' in args[-1], args
@@ -247,7 +250,7 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f:
     git('config', '--worktree', 'mergecraft.builder', 'claude/m-wt/e-wt', cwd=linked)
     git('config', '--worktree', 'mergecraft.lead', 'codex/m-lead/e-lead', cwd=linked)
     _, calls = run('layout.sh', [str(linked)])
-    assert value(calls[1], '--command') == 'claude --model m-wt --effort e-wt'
+    assert value(calls[2], '--command') == 'claude --model m-wt --effort e-wt'
     lead_args, builder_args, _ = execute_commands(calls)
     assert lead_args[:-1] == [str(sandbox / 'node'), '-m', 'm-lead', '-c', 'model_reasoning_effort=e-lead']
     assert builder_args == ['--model', 'm-wt', '--effort', 'e-wt']
@@ -298,7 +301,7 @@ else: sys.exit(9)
     def mergecraft_cmd(args, cwd, repo=REPO, home=home):
         log.unlink(missing_ok=True)
         command_log.unlink(missing_ok=True)
-        r = subprocess.run(['zsh', str(repo / 'bin/mergecraft'), *args], cwd=cwd, env=dict(fenv, HOME=str(home)),
+        r = subprocess.run(['zsh', str(repo / 'bin/mergecraft'), *args], cwd=cwd, env=dict(fenv, HOME=str(home), PWD=str(cwd)),
                            capture_output=True, text=True)
         calls = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
         ran = [json.loads(l) for l in command_log.read_text().splitlines()] if command_log.exists() else []
@@ -327,11 +330,14 @@ else: sys.exit(9)
     # with no terminal call; a linked worktree, a folder outside git and `new` still open.
     shutil.copy(ROOT / 'layout.sh', flow / 'layout.sh')
     (repo / 'sub').mkdir()
-    for args, cwd in [([], repo), ([], repo / 'sub'), ([str(repo)], sandbox), (['main'], sandbox)]:
+    (linked / 'sub').mkdir()
+    for args, cwd in [([], repo), ([], repo / 'sub'), ([str(repo)], sandbox),
+                      ([str(repo / 'sub')], sandbox), (['main'], sandbox)]:
         r, calls, _ = mergecraft_cmd(['open', *args], cwd)
         assert r.returncode != 0 and not [c for c in calls if c[0] != 'worktree'] and not r.stdout, (args, r.stderr, calls)
         assert 'mergecraft new <name>' in r.stderr, r.stderr
-    for args, cwd, wt in [([], linked, linked), ([str(linked)], sandbox, linked), ([str(wt_path)], sandbox, wt_path)]:
+    for args, cwd, wt in [([], linked, linked), ([str(linked)], sandbox, linked), ([str(wt_path)], sandbox, wt_path),
+                          ([], linked / 'sub', linked), ([str(linked / 'sub')], sandbox, linked)]:
         r, calls, _ = mergecraft_cmd(['open', *args], cwd)
         assert r.returncode == 0 and calls[0][:2] == ['terminal', 'create'] and value(calls[0], '--worktree') == 'path:' + str(wt), (args, r.stderr, calls)
     fenv['MERGECRAFT_NEW_PATH'] = str(linked)
@@ -348,8 +354,14 @@ else: sys.exit(9)
             assert not any('--focus' in c for c in calls)
             if state in ('running', 'idle'):
                 assert (linked / '.flow').is_dir()
-    r, calls, ran = mergecraft_cmd(['track', str(linked)], repo)
-    assert r.returncode == 0 and not calls and ran == [[str(linked)]]
+    logical_root, logical_nongit = sandbox / 'linked-alias', sandbox / 'nongit-alias'
+    logical_root.symlink_to(linked)
+    logical_nongit.symlink_to(wt_path)
+    for args, cwd, wt in [([str(linked)], repo, linked), ([], linked / 'sub', linked),
+                          ([], logical_root, logical_root), ([], logical_nongit, logical_nongit),
+                          ([str(logical_root)], repo, linked), ([str(logical_nongit)], repo, wt_path)]:
+        r, calls, ran = mergecraft_cmd(['track', *args], cwd)
+        assert r.returncode == 0 and not calls and ran == [[str(wt)]], (args, cwd, r, ran)
     print('PASS: new/open use two panes for the enabled tracker, fall back otherwise; manual track works')
     fenv['MERGECRAFT_NEW_PATH'] = str(wt_path)
     (flow / 'layout.sh').write_text(recorder)
@@ -360,10 +372,49 @@ else: sys.exit(9)
     plan.parent.mkdir()
     header = '# FNX-1 — t\n\nStatus: {}\nRound: 1\n\n## Build log\n'
     log_lines = 'Status: built\nabc123 → make check → 0, pass\nStatus: planned\n'
-    plan.write_text(header.format('built') + log_lines)
-    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(wt_path)], sandbox)
+    linked_plan = linked / '.flow/plan.md'
+    review = linked / '.flow/review.md'
+    old_head = git('rev-parse', 'HEAD', cwd=linked).strip()
+    commit(linked)
+    current_head = git('rev-parse', 'HEAD', cwd=linked).strip()
+    evidence = f'Verdict: PASS\nReviewed SHA: {current_head}\n'
+    linked_plan.write_text(header.format('built') + log_lines)
+    before = linked_plan.read_bytes()
+    for report, reason in [
+        (None, 'unverified'),
+        (evidence.replace('PASS', 'CHANGES'), 'unverified'),
+        ('Verdict: PASS\n' + evidence, 'unverified'),
+        (f'Reviewed SHA: {current_head}\n' + evidence, 'unverified'),
+        (evidence.replace(current_head, current_head[:7]), 'unverified'),
+        (evidence.replace(current_head, 'f' * len(current_head)), 'unverified'),
+        (evidence.replace(current_head, old_head), 'outdated'),
+    ]:
+        if report is not None:
+            review.write_text(report)
+        r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], sandbox)
+        assert r.returncode != 0 and not calls and reason in r.stderr, (report, r)
+        assert linked_plan.read_bytes() == before
+    review.write_text(evidence)
+    linked_flow = linked_plan.parent
+    real_flow = linked / 'real-flow'
+    linked_flow.rename(real_flow)
+    linked_flow.symlink_to(real_flow, target_is_directory=True)
+    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], linked)
+    assert r.returncode != 0 and not calls and 'unverified' in r.stderr and linked_plan.read_bytes() == before, r
+    linked_flow.unlink()
+    real_flow.rename(linked_flow)
+
+    shadow = linked / 'subprocess.py'
+    shadow.touch()
+    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], linked)
     assert r.returncode == 0 and not calls, r.stderr
-    assert plan.read_text() == header.format('review-pass') + log_lines, plan.read_text()
+    shadow.unlink()
+    linked_plan.write_bytes(before)
+    review.write_bytes((evidence.replace(current_head, current_head.upper())
+                        + 'Blocking findings:\nVerdict: CHANGES\n').replace('\n', '\r\n').encode())
+    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass'], linked / 'sub')
+    assert r.returncode == 0 and not calls, r.stderr
+    assert linked_plan.read_text() == header.format('review-pass') + log_lines
     for start, bad in [('planned', 'review-pass'), ('planned', 'built'), ('building', 'review-pass'),
                        ('review-pass', 'built'), ('built', 'nonsense')]:
         before = header.format(start) + log_lines
@@ -380,6 +431,31 @@ else: sys.exit(9)
     r, _, _ = mergecraft_cmd(['set-status', 'review-pass', str(wt_path)], sandbox)
     assert r.returncode != 0 and plan.read_text().endswith('Status: built\n'), r.stderr
     print('PASS: set-status edits only the header Status line and refuses transitions outside its table')
+
+    def tracker_frame():
+        frame = subprocess.run(
+            ['zsh', '-c', 'sleep() { exit; }; source "$1" "$2"', 'tracker',
+             str(ROOT / 'track.sh'), str(linked)], env=env, capture_output=True, text=True, timeout=10)
+        assert frame.returncode == 0, frame.stderr
+        return frame.stdout
+
+    review.write_text(evidence)
+    assert 'review-pass · Review PASS ·' in tracker_frame()
+    commit(linked)
+    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], linked)
+    assert r.returncode != 0 and not calls and 'outdated' in r.stderr and linked_plan.read_text() == header.format('review-pass') + log_lines, r
+    frame = tracker_frame()
+    assert 'review-outdated · Review PASS (outdated) ·' in frame, frame
+    review.write_text('Verdict: PASS\n')
+    frame = tracker_frame()
+    assert 'review-unverified · Review PASS (unverified) ·' in frame, frame
+    review.write_text('Verdict: CHANGES\n')
+    frame = tracker_frame()
+    assert 'review-unverified · Review CHANGES ·' in frame, frame
+    review.unlink()
+    frame = tracker_frame()
+    assert 'review-unverified ·' in frame and 'Review PASS' not in frame, frame
+    print('PASS: tracker marks current, outdated, and unverified review evidence')
 
     # mergecraft model: the role's agent through its adapter, for a terminal (cli) or worker-start.
     def model(*args):
@@ -457,13 +533,68 @@ else: sys.exit(9)
     assert not (wt_path / 'INJECTED').exists() and not (sandbox / 'INJECTED').exists()
     print('PASS: mergecraft start passes the role flags, the request and --keep-open only when asked, refuses unknown roles and requests not opening with the role file')
 
+    def fresh_install_home():
+        return Path(tempfile.mkdtemp(prefix='install-', dir=sandbox))
+
+    def run_install(install_home, *args):
+        return subprocess.run(['zsh', str(REPO / 'install.sh'), *args], cwd=sandbox,
+                              env=dict(env, HOME=str(install_home)), capture_output=True, text=True)
+
+    date_stub = sandbox / 'date'
+    date_stub.write_text('#!/bin/sh\necho 20261216120000\n')
+    date_stub.chmod(0o755)
+
+    installed_home = fresh_install_home()
+    (sandbox / 'foreign.md').touch()
+    foreign_links = {'.claude/CLAUDE.md': '../../foreign.md', '.codex/AGENTS.md': 'missing.md'}
+    for name, target in foreign_links.items():
+        dst = installed_home / name
+        dst.parent.mkdir()
+        dst.symlink_to(target)
+    r = run_install(installed_home)
+    assert r.returncode == 0, r.stderr
+    backups = list((installed_home / '.mergecraft-backups').glob('*'))
+    assert len(backups) == 1, (r.stdout, backups)
+    for name, target in foreign_links.items():
+        assert os.readlink(backups[0] / name) == target
+        assert (installed_home / name).resolve() == (REPO / 'agents/AGENTS.md').resolve()
+
+    for args in [(), ('--status',)]:
+        r = run_install(installed_home, *args)
+        assert r.returncode == 0, (args, r.stdout, r.stderr)
+        assert list((installed_home / '.mergecraft-backups').glob('*')) == backups
+    print('PASS: installer backs up foreign and dangling links, keeps repeat installs free of backups, and reports the install')
+
+    original = 'Original user instructions\n'
+    saved = {}
+    for second in [('--copy',), ()]:
+        install_home = fresh_install_home()
+        user_file = install_home / '.agents/AGENTS.md'
+        user_file.parent.mkdir()
+        user_file.write_text(original)
+        for args in [('--copy',), second]:
+            r = run_install(install_home, *args)
+            assert r.returncode == 0, (args, r.stdout, r.stderr)
+        saved[second] = [p.read_text() == original for p in
+                         (install_home / '.mergecraft-backups').glob('*/.agents/AGENTS.md')]
+    assert all(len(matches) == 2 and any(matches) for matches in saved.values()), saved
+    print('PASS: copy then copy or link in the same second keeps both backups and preserves the original')
+
+    for args, want in [(('--help',), 0), (('-h',), 0), (('--stauts',), 1), (('--copy', 'extra'), 1), (('',), 1)]:
+        install_home = fresh_install_home()
+        r = run_install(install_home, *args)
+        assert (r.returncode != 0) == (want != 0) and 'Usage:' in r.stdout + r.stderr, (args, r)
+        assert not list(install_home.iterdir()), args
+    print('PASS: installer help and invalid arguments leave HOME empty')
+
     # mergecraft start resolves the override in its target worktree: the cwd, a path or an Orca selector.
     git('config', '--local', 'mergecraft.reviewer', 'codex/m-rev/e-rev', cwd=fresh)
     git('config', '--local', 'mergecraft.builder', 'claude/m-b/e-b', cwd=fresh)
     fenv['MERGECRAFT_NEW_PATH'] = str(linked)   # what `orca worktree show` answers
     for role, want in [('reviewer', ['codex', '--model', 'm-rev', '--effort', 'e-rev']), ('builder', ['claude', '--model', 'm-b', '--effort', 'e-b'])]:
         req.write_text(head(role))
-        for cwd, extra, sel in [(linked, [], 'current'), (sandbox, [str(linked)], 'path:' + str(linked)), (sandbox, ['id:wt-2'], 'id:wt-2')]:
+        for cwd, extra, sel in [(linked, [], 'current'), (sandbox, [str(linked)], 'path:' + str(linked)),
+                                (sandbox, [str(linked / 'sub')], 'path:' + str(linked)), (sandbox, ['id:wt-2'], 'id:wt-2')]:
             r, calls, _ = mergecraft_cmd(['start', role, str(req), *extra], cwd)
             assert r.returncode == 0 and calls[-1][2:8] == ['--agent', *want] and value(calls[-1], '--worktree') == sel, (role, extra, r.stderr, calls)
         r, calls, _ = mergecraft_cmd(['start', role, str(req)], sandbox)   # another target: models.conf
@@ -563,6 +694,7 @@ for heading in ['## Environment', '## Verify', '## Scoped checks', '## Pitfalls'
     assert heading in texts['agents/mergecraft/repo-profile.template.md'], heading
 for role in ['agents/mergecraft/reviewer.md', 'agents/mergecraft/lead.md']:
     assert '~/.agents/mergecraft/review.template.md' in texts[role], role
+assert 'Write `.flow/review.md` from ' in texts['agents/mergecraft/reviewer.md'], 'reviewers must use the path checked by the gate'
 for role in ['agents/mergecraft/builder.md', 'agents/mergecraft/reviewer.md', 'agents/mergecraft/lead.md']:
     assert 'mergecraft set-status' in texts[role], role
 hand_set = [n for n, t in texts.items() if re.search(r'Status: (building|built|review-pass|changes)', t)]

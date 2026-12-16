@@ -227,6 +227,8 @@ test('panel actions validate the selected local repository and stop unsafe or du
   ]
   let selected = 'task'
   let terminals = []
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
   let editorAvailable = true
   let switchAfterReservation = false
   let finish, started
@@ -304,7 +306,9 @@ test('panel actions validate the selected local repository and stop unsafe or du
   assert.match((await request('layout')).message, /in progress/i)
   finish({ stdout: 'lead=term_1 builder=term_2 tracker=plugin\n' })
   assert.equal((await layout).ok, true)
+  assert.match((await request('layout')).message, /already open or starting/)
   terminals = [{ id: 'term_2', title: 'Renamed pane' }]
+  now += 600_000
   registerActions(orca, runMergecraft)
   assert.match((await request('layout')).message, /already open/)
   terminals = []
@@ -327,6 +331,35 @@ test('panel actions validate the selected local repository and stop unsafe or du
   selected = 'partial'
   assert.match((await request('layout', { workspaceId: 'partial' })).message, /previous attempt/i)
   assert.equal(calls.length, 2)
+
+  selected = 'task'
+  let attempts = 0
+  let fail = true
+  const retryLayout = async () => {
+    attempts++
+    if (fail) throw new Error('layout failed')
+    return { stdout: 'lead=term_3 builder=term_4 tracker=plugin\n' }
+  }
+  registerActions(orca, retryLayout)
+  assert.match((await request('layout')).message, /could not confirm/i)
+  assert.match((await request('layout')).message, /previous attempt/i)
+  now += 299_999
+  assert.match((await request('layout')).message, /previous attempt/i)
+  assert.equal(attempts, 1)
+  now++
+  assert.match((await request('layout')).message, /could not confirm/i)
+  registerActions(orca, retryLayout)
+  assert.match((await request('layout')).message, /previous attempt/i)
+  now += 300_000
+  fail = false
+  assert.equal((await request('layout')).ok, true)
+  assert.equal(attempts, 3)
+
+  const legacyHost = { call: (method, params) => method === 'storage.get'
+    ? { value: true } : host.call(method, params) }
+  registerActions({ ...orca, host: legacyHost }, retryLayout)
+  assert.equal((await request('layout')).ok, true)
+  assert.equal(attempts, 4)
 })
 
 test('Review passed requires this checkout’s exact reviewed HEAD, including a warm Current/Base pair', async t => {
