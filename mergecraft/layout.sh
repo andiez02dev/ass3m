@@ -59,6 +59,7 @@ except (ValueError, TypeError) as e:
     sys.exit(str(e))'; }
 LEAD=$(orca terminal create --worktree "path:$WT" --title "$TITLE" \
   --command "$LEAD_START" --json | h)
+orca terminal set-pane-title --terminal "$LEAD" --title "lead · $LEAD_CMD" >/dev/null
 B1=$(orca terminal split --terminal "$LEAD" --direction vertical \
   --command "$BUILDER_START" --json | h)
 # Orca can open a panel when its plugin is running or idle. A failed probe keeps the terminal tracker.
@@ -81,7 +82,6 @@ else
   TR=$(orca terminal split --terminal "$LEAD" --direction horizontal \
     --command "${(q)FLOW}/track.sh ${(q)WT}" --json | h)
 fi
-orca terminal set-pane-title --terminal "$LEAD" --title "lead · $LEAD_CMD" >/dev/null
 orca terminal set-pane-title --terminal "$B1" --title "builder · ${${(z)BUILDER_CMD}[1]} (main)" >/dev/null
 [[ -z $TR ]] || orca terminal set-pane-title --terminal "$TR" --title tracker >/dev/null
 print -r -- "lead=$LEAD builder=$B1 tracker=${TR:-plugin}"

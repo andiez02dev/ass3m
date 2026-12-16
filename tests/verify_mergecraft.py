@@ -118,6 +118,8 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
         assert result.returncode == 0, result.stderr
         assert value(calls[0], '--title') == title
         assert value(calls[0], '--worktree') == 'path:' + str(worktree)
+        assert calls[1] == ['terminal', 'set-pane-title', '--terminal', 'term_1',
+                            '--title', 'lead · claude ' + ' '.join(claude_flags('LEAD'))], calls
         splits = [c for c in calls if c[:2] == ['terminal', 'split']]
         assert len(splits) == 2, splits
         assert value(splits[0], '--terminal') == 'term_1'
@@ -128,7 +130,7 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
         commands = execute_commands(calls)
         assert commands[0] == [*claude_flags('LEAD'), '--append-system-prompt-file', str(home / '.agents/mergecraft/lead.md')], commands
         assert commands[1:] == [codex_flags('BUILDER'), [str(worktree)]], commands
-        assert 'builder=term_2' in result.stdout, result.stdout
+        assert 'builder=term_3' in result.stdout, result.stdout
         assert not (worktree / 'INJECTED').exists()
     print('PASS: Lead left, Builder right, tracker below Lead; default/custom/cwd, models.conf flags, guide, safe arguments')
 
@@ -187,7 +189,7 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
     print('PASS: launchers follow <ROLE>_AGENT; an unknown agent stops before any Orca call')
 
     for stage in [1, 2, 3, 4, 5, 6]:
-        for mode in ['exit', 'bad-json', 'no-handle', 'refused'] if stage < 4 else ['exit']:
+        for mode in ['exit', 'bad-json', 'no-handle', 'refused'] if stage in (1, 3, 4) else ['exit']:
             result, calls = run('layout.sh', [str(worktree)], mode=mode, fail_at=stage)
             assert result.returncode != 0, (stage, mode, result)
             assert len(calls) == stage, (stage, mode, calls)
@@ -202,7 +204,7 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
     def opened(wt):   # (Lead command, Builder command) as layout.sh passes them, and the Lead's argv
         r, calls = run('layout.sh', [str(wt)], cwd=sandbox)
         assert r.returncode == 0, r.stderr
-        return value(calls[0], '--command').split()[0], value(calls[1], '--command'), execute_commands(calls)[0]
+        return value(calls[0], '--command').split()[0], value(calls[2], '--command'), execute_commands(calls)[0]
     claude_lead = lambda flags: [*flags, '--append-system-prompt-file', str(home / '.agents/mergecraft/lead.md')]
     def codex_lead(args, flags):
         assert args[:-1] == flags and str(home / '.agents/mergecraft/lead.md') in args[-1] and 'No task is assigned' in args[-1], args
@@ -248,7 +250,7 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f:
     git('config', '--worktree', 'mergecraft.builder', 'claude/m-wt/e-wt', cwd=linked)
     git('config', '--worktree', 'mergecraft.lead', 'codex/m-lead/e-lead', cwd=linked)
     _, calls = run('layout.sh', [str(linked)])
-    assert value(calls[1], '--command') == 'claude --model m-wt --effort e-wt'
+    assert value(calls[2], '--command') == 'claude --model m-wt --effort e-wt'
     lead_args, builder_args, _ = execute_commands(calls)
     assert lead_args[:-1] == [str(sandbox / 'node'), '-m', 'm-lead', '-c', 'model_reasoning_effort=e-lead']
     assert builder_args == ['--model', 'm-wt', '--effort', 'e-wt']

@@ -149,16 +149,17 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
         identity = [target.path]
       }
 
-      // Keep uncertain attempts across worker restarts. A lost reply does not prove the CLI made no changes.
+      // shortcut: hold uncertain attempts for 5 minutes, revisit if Orca can confirm launch completion.
       const key = reservationKey(kind, ...identity)
       const { value } = await host.call('storage.get', { key })
       if (kind === 'layout' && Array.isArray(value)) {
         if (terminals.some(t => value.includes(t.id))) return refused('A Mergecraft layout is already open.', 'neutral')
-      } else if (value !== null) {
+      } else if (value !== null && value !== true &&
+                 (typeof value !== 'number' || Date.now() - value < 5 * 60_000)) {
         return refused('A previous attempt may have started. Check Orca before continuing from a terminal.')
       }
       if (!await stillSelected()) return refused(stale)
-      const reservation = await host.call('storage.set', { key, value: true })
+      const reservation = await host.call('storage.set', { key, value: Date.now() })
       if (!reservation?.ok) return refused('Could not reserve this action safely.')
       if (!await stillSelected()) {
         await host.call('storage.delete', { key })
@@ -175,7 +176,7 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
         const created = kind === 'new' && createdWorktree(error.stdout)
         if (created) {
           const path = await localRoot(created)
-          if (path) await host.call('storage.set', { key: reservationKey('layout', path), value: true })
+          if (path) await host.call('storage.set', { key: reservationKey('layout', path), value: Date.now() })
           return refused('The worktree was created, but the layout may be incomplete. Check it in Orca before continuing.', 'warning')
         }
         return refused('Mergecraft could not confirm completion. Check the worktree and any open terminals before continuing.')
@@ -185,7 +186,7 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
         lastLayout = { path: layoutPath, at: Date.now() }
         const panes = /^lead=(\S+) builder=(\S+) tracker=(\S+)[ \t]*$/m.exec(receipt?.stdout || '')
         const handles = panes?.slice(1).filter(handle => handle !== 'plugin')
-        await host.call('storage.set', { key: reservationKey('layout', layoutPath), value: handles || true })
+        await host.call('storage.set', { key: reservationKey('layout', layoutPath), value: handles || lastLayout.at })
       }
       if (kind === 'new') await host.call('storage.delete', { key })
       return { ok: true, message: kind === 'new' ? 'Worktree created and layout opened.' : 'Layout opened.' }
