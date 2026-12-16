@@ -301,7 +301,7 @@ else: sys.exit(9)
     def mergecraft_cmd(args, cwd, repo=REPO, home=home):
         log.unlink(missing_ok=True)
         command_log.unlink(missing_ok=True)
-        r = subprocess.run(['zsh', str(repo / 'bin/mergecraft'), *args], cwd=cwd, env=dict(fenv, HOME=str(home)),
+        r = subprocess.run(['zsh', str(repo / 'bin/mergecraft'), *args], cwd=cwd, env=dict(fenv, HOME=str(home), PWD=str(cwd)),
                            capture_output=True, text=True)
         calls = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
         ran = [json.loads(l) for l in command_log.read_text().splitlines()] if command_log.exists() else []
@@ -330,11 +330,14 @@ else: sys.exit(9)
     # with no terminal call; a linked worktree, a folder outside git and `new` still open.
     shutil.copy(ROOT / 'layout.sh', flow / 'layout.sh')
     (repo / 'sub').mkdir()
-    for args, cwd in [([], repo), ([], repo / 'sub'), ([str(repo)], sandbox), (['main'], sandbox)]:
+    (linked / 'sub').mkdir()
+    for args, cwd in [([], repo), ([], repo / 'sub'), ([str(repo)], sandbox),
+                      ([str(repo / 'sub')], sandbox), (['main'], sandbox)]:
         r, calls, _ = mergecraft_cmd(['open', *args], cwd)
         assert r.returncode != 0 and not [c for c in calls if c[0] != 'worktree'] and not r.stdout, (args, r.stderr, calls)
         assert 'mergecraft new <name>' in r.stderr, r.stderr
-    for args, cwd, wt in [([], linked, linked), ([str(linked)], sandbox, linked), ([str(wt_path)], sandbox, wt_path)]:
+    for args, cwd, wt in [([], linked, linked), ([str(linked)], sandbox, linked), ([str(wt_path)], sandbox, wt_path),
+                          ([], linked / 'sub', linked), ([str(linked / 'sub')], sandbox, linked)]:
         r, calls, _ = mergecraft_cmd(['open', *args], cwd)
         assert r.returncode == 0 and calls[0][:2] == ['terminal', 'create'] and value(calls[0], '--worktree') == 'path:' + str(wt), (args, r.stderr, calls)
     fenv['MERGECRAFT_NEW_PATH'] = str(linked)
@@ -351,8 +354,14 @@ else: sys.exit(9)
             assert not any('--focus' in c for c in calls)
             if state in ('running', 'idle'):
                 assert (linked / '.flow').is_dir()
-    r, calls, ran = mergecraft_cmd(['track', str(linked)], repo)
-    assert r.returncode == 0 and not calls and ran == [[str(linked)]]
+    logical_root, logical_nongit = sandbox / 'linked-alias', sandbox / 'nongit-alias'
+    logical_root.symlink_to(linked)
+    logical_nongit.symlink_to(wt_path)
+    for args, cwd, wt in [([str(linked)], repo, linked), ([], linked / 'sub', linked),
+                          ([], logical_root, logical_root), ([], logical_nongit, logical_nongit),
+                          ([str(logical_root)], repo, linked), ([str(logical_nongit)], repo, wt_path)]:
+        r, calls, ran = mergecraft_cmd(['track', *args], cwd)
+        assert r.returncode == 0 and not calls and ran == [[str(wt)]], (args, cwd, r, ran)
     print('PASS: new/open use two panes for the enabled tracker, fall back otherwise; manual track works')
     fenv['MERGECRAFT_NEW_PATH'] = str(wt_path)
     (flow / 'layout.sh').write_text(recorder)
@@ -403,7 +412,7 @@ else: sys.exit(9)
     linked_plan.write_bytes(before)
     review.write_bytes((evidence.replace(current_head, current_head.upper())
                         + 'Blocking findings:\nVerdict: CHANGES\n').replace('\n', '\r\n').encode())
-    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], sandbox)
+    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass'], linked / 'sub')
     assert r.returncode == 0 and not calls, r.stderr
     assert linked_plan.read_text() == header.format('review-pass') + log_lines
     for start, bad in [('planned', 'review-pass'), ('planned', 'built'), ('building', 'review-pass'),
@@ -584,7 +593,8 @@ else: sys.exit(9)
     fenv['MERGECRAFT_NEW_PATH'] = str(linked)   # what `orca worktree show` answers
     for role, want in [('reviewer', ['codex', '--model', 'm-rev', '--effort', 'e-rev']), ('builder', ['claude', '--model', 'm-b', '--effort', 'e-b'])]:
         req.write_text(head(role))
-        for cwd, extra, sel in [(linked, [], 'current'), (sandbox, [str(linked)], 'path:' + str(linked)), (sandbox, ['id:wt-2'], 'id:wt-2')]:
+        for cwd, extra, sel in [(linked, [], 'current'), (sandbox, [str(linked)], 'path:' + str(linked)),
+                                (sandbox, [str(linked / 'sub')], 'path:' + str(linked)), (sandbox, ['id:wt-2'], 'id:wt-2')]:
             r, calls, _ = mergecraft_cmd(['start', role, str(req), *extra], cwd)
             assert r.returncode == 0 and calls[-1][2:8] == ['--agent', *want] and value(calls[-1], '--worktree') == sel, (role, extra, r.stderr, calls)
         r, calls, _ = mergecraft_cmd(['start', role, str(req)], sandbox)   # another target: models.conf

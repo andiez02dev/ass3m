@@ -22,7 +22,7 @@ Usage: mergecraft <command> [args]
                                    worker-start flags for this worktree: git config mergecraft.<role>, else models.conf
   status                           check the Mergecraft install links
 
-<worktree> is a path, or a worktree name from `mergecraft ls`; omitted = current directory.
+<worktree> is a path or a name from `mergecraft ls`; omitted = current worktree (current directory outside Git).
 <repo> is an Orca repo name (`orca repo list`) or a path; omitted = repo of the current directory.
 EOF
 }
@@ -93,8 +93,15 @@ repo_selector() {
 # Resolve a worktree argument (path, name or empty) to an absolute path.
 resolve_wt() {
   local arg=${1:-}
-  [[ -z $arg ]] && { print -r -- "$PWD"; return; }
-  [[ -d $arg ]] && { print -r -- "${arg:A}"; return; }
+  if [[ -z $arg || -d $arg ]]; then
+    local dir=$PWD root
+    [[ -z $arg ]] || dir=${arg:A}
+    if root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) && [[ $root != "${dir:A}" ]]; then
+      dir=$root
+    fi
+    print -r -- "$dir"
+    return
+  fi
   local here; here=$(main_repo "$PWD" 2>/dev/null || true)
   orca worktree list --limit 1000 --json | python3 -c '
 import json, os, sys
@@ -151,7 +158,7 @@ print(w["path"])')
       current) wt=$PWD ;;
       *)
         if [[ -d $sel ]]; then
-          wt=${sel:A}; sel="path:$wt"
+          wt=$(resolve_wt "$sel"); sel="path:$wt"
         else
           wt=$(orca worktree show --worktree "$sel" --json | python3 -c '
 import json, sys
