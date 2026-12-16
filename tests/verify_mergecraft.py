@@ -62,6 +62,7 @@ with tempfile.TemporaryDirectory(prefix='mergecraft-check-') as tmp:
     home = sandbox / "home ' $quote `tick`"
     flow = home / '.orca/mergecraft'
     flow.mkdir(parents=True)
+    shutil.copy(ROOT / 'review.sh', flow / 'review.sh')
     # Distinct per-role values: launchers must pass what the file says, not a hard-coded model.
     MODELS = {'LEAD': ('t-lead', 'e-lead'), 'REVIEWER': ('t-rev', 'e-rev'), 'BUILDER': ('t-build', 'e-build')}
     AGENTS = {'LEAD': 'claude', 'REVIEWER': 'claude', 'BUILDER': 'codex'}
@@ -360,10 +361,49 @@ else: sys.exit(9)
     plan.parent.mkdir()
     header = '# FNX-1 — t\n\nStatus: {}\nRound: 1\n\n## Build log\n'
     log_lines = 'Status: built\nabc123 → make check → 0, pass\nStatus: planned\n'
-    plan.write_text(header.format('built') + log_lines)
-    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(wt_path)], sandbox)
+    linked_plan = linked / '.flow/plan.md'
+    review = linked / '.flow/review.md'
+    old_head = git('rev-parse', 'HEAD', cwd=linked).strip()
+    commit(linked)
+    current_head = git('rev-parse', 'HEAD', cwd=linked).strip()
+    evidence = f'Verdict: PASS\nReviewed SHA: {current_head}\n'
+    linked_plan.write_text(header.format('built') + log_lines)
+    before = linked_plan.read_bytes()
+    for report, reason in [
+        (None, 'unverified'),
+        (evidence.replace('PASS', 'CHANGES'), 'unverified'),
+        ('Verdict: PASS\n' + evidence, 'unverified'),
+        (f'Reviewed SHA: {current_head}\n' + evidence, 'unverified'),
+        (evidence.replace(current_head, current_head[:7]), 'unverified'),
+        (evidence.replace(current_head, 'f' * len(current_head)), 'unverified'),
+        (evidence.replace(current_head, old_head), 'outdated'),
+    ]:
+        if report is not None:
+            review.write_text(report)
+        r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], sandbox)
+        assert r.returncode != 0 and not calls and reason in r.stderr, (report, r)
+        assert linked_plan.read_bytes() == before
+    review.write_text(evidence)
+    linked_flow = linked_plan.parent
+    real_flow = linked / 'real-flow'
+    linked_flow.rename(real_flow)
+    linked_flow.symlink_to(real_flow, target_is_directory=True)
+    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], linked)
+    assert r.returncode != 0 and not calls and 'unverified' in r.stderr and linked_plan.read_bytes() == before, r
+    linked_flow.unlink()
+    real_flow.rename(linked_flow)
+
+    shadow = linked / 'subprocess.py'
+    shadow.touch()
+    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], linked)
     assert r.returncode == 0 and not calls, r.stderr
-    assert plan.read_text() == header.format('review-pass') + log_lines, plan.read_text()
+    shadow.unlink()
+    linked_plan.write_bytes(before)
+    review.write_bytes((evidence.replace(current_head, current_head.upper())
+                        + 'Blocking findings:\nVerdict: CHANGES\n').replace('\n', '\r\n').encode())
+    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], sandbox)
+    assert r.returncode == 0 and not calls, r.stderr
+    assert linked_plan.read_text() == header.format('review-pass') + log_lines
     for start, bad in [('planned', 'review-pass'), ('planned', 'built'), ('building', 'review-pass'),
                        ('review-pass', 'built'), ('built', 'nonsense')]:
         before = header.format(start) + log_lines
@@ -380,6 +420,31 @@ else: sys.exit(9)
     r, _, _ = mergecraft_cmd(['set-status', 'review-pass', str(wt_path)], sandbox)
     assert r.returncode != 0 and plan.read_text().endswith('Status: built\n'), r.stderr
     print('PASS: set-status edits only the header Status line and refuses transitions outside its table')
+
+    def tracker_frame():
+        frame = subprocess.run(
+            ['zsh', '-c', 'sleep() { exit; }; source "$1" "$2"', 'tracker',
+             str(ROOT / 'track.sh'), str(linked)], env=env, capture_output=True, text=True, timeout=10)
+        assert frame.returncode == 0, frame.stderr
+        return frame.stdout
+
+    review.write_text(evidence)
+    assert 'review-pass · Review PASS ·' in tracker_frame()
+    commit(linked)
+    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], linked)
+    assert r.returncode != 0 and not calls and 'outdated' in r.stderr and linked_plan.read_text() == header.format('review-pass') + log_lines, r
+    frame = tracker_frame()
+    assert 'review-outdated · Review PASS (outdated) ·' in frame, frame
+    review.write_text('Verdict: PASS\n')
+    frame = tracker_frame()
+    assert 'review-unverified · Review PASS (unverified) ·' in frame, frame
+    review.write_text('Verdict: CHANGES\n')
+    frame = tracker_frame()
+    assert 'review-unverified · Review CHANGES ·' in frame, frame
+    review.unlink()
+    frame = tracker_frame()
+    assert 'review-unverified ·' in frame and 'Review PASS' not in frame, frame
+    print('PASS: tracker marks current, outdated, and unverified review evidence')
 
     # mergecraft model: the role's agent through its adapter, for a terminal (cli) or worker-start.
     def model(*args):
@@ -563,6 +628,7 @@ for heading in ['## Environment', '## Verify', '## Scoped checks', '## Pitfalls'
     assert heading in texts['agents/mergecraft/repo-profile.template.md'], heading
 for role in ['agents/mergecraft/reviewer.md', 'agents/mergecraft/lead.md']:
     assert '~/.agents/mergecraft/review.template.md' in texts[role], role
+assert 'Write `.flow/review.md` from ' in texts['agents/mergecraft/reviewer.md'], 'reviewers must use the path checked by the gate'
 for role in ['agents/mergecraft/builder.md', 'agents/mergecraft/reviewer.md', 'agents/mergecraft/lead.md']:
     assert 'mergecraft set-status' in texts[role], role
 hand_set = [n for n, t in texts.items() if re.search(r'Status: (building|built|review-pass|changes)', t)]
