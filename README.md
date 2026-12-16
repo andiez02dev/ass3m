@@ -51,6 +51,21 @@ The default opens one terminal tab: Lead on the left, an idle Builder on the rig
 
 Bundled skills: `scoped-verify`, `verification-before-completion`, `tdd`, `diagnosing-bugs`. `orchestration`/`orca-cli` come with Orca. Codex/Claude accounts are chosen by you in Orca; the flow never picks accounts. Repo rules always win over this flow.
 
+## Optional Orca tracker
+
+Click **Mergecraft** in the status bar to see the selected worktree’s phase and open the right-sidebar tracker. The panel lists linked Mergecraft worktrees for the selected repository, with the selected worktree first. Selecting a primary checkout shows its repository’s linked worktrees. Choose **All worktrees** for the cross-repository list, including from Home. Each row shows the worktree name and plan phase. Selection changes refresh immediately. Edits made outside Orca appear on the next 15-second refresh. The tracker reads the first 16 KiB of each plan. Git identifies linked worktrees by their separate Git and common directories.
+
+From the checkout you intend to keep, with Orca 1.4.311 or newer:
+
+```sh
+orca plugin inspect plugins/mergecraft-tracker --json
+orca plugin dev load plugins/mergecraft-tracker --json
+```
+
+If plugins are off, turn them on in Orca Settings → Plugins first. Inspect the access request. The only Orca capability is `workspace:read`, which grants project and workspace metadata, terminal information and workspace change events. The `trusted-worker` profile runs Node.js with your account’s access on the host. The worker reads local flow files and invokes the Orca CLI to open its own panel. To activate, run the approval command printed by Orca with the fingerprint it supplies.
+
+When your installed launcher includes this change, `mergecraft new` and `mergecraft open` use two panes while Orca reports the tracker running or idle. An absent, disabled or unavailable tracker gets the usual terminal pane. Use `mergecraft track` at any time. To remove the local plugin, run `orca plugin dev unload local.mergecraft-tracker --json`.
+
 ## Extend
 - **Skill**: add `skills/<name>/` with `SKILL.md` (frontmatter `name: <name>` and a `description`) and `agents/openai.yaml` with its Codex policy (`allow_implicit_invocation: true` so Codex may load it whenever it fits, which every bundled skill uses; `false` only for a skill that must be invoked as `$name`). `./install.sh` links every skill folder.
 - **Role**: add `agents/mergecraft/<role>.md` opening with `# Mergecraft — <Role>`; for a role started from a request (every role but the Lead), `agents/mergecraft/<role>-request.template.md` whose first line is `Read ~/.agents/mergecraft/<role>.md before anything else.`; three lines `<ROLE>_AGENT/_MODEL/_EFFORT` in `mergecraft/models.conf`, and the sentences in `lead.md` that say when the Lead calls it with `mergecraft start <role> <request>`.

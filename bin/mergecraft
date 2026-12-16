@@ -8,7 +8,7 @@ usage() { cat <<'EOF'
 Usage: mergecraft <command> [args]
 
   new <name> [-r repo] [-b base]   create an Orca worktree and open Mergecraft in it
-  open [worktree]                  open Mergecraft (Lead left, Builder right, tracker) in a task
+  open [worktree]                  open Mergecraft (Lead left, Builder right, tracker in plugin or pane) in a task
                                    worktree; refuses a repo's main checkout (use new)
   track [worktree]                 run the tracker in this terminal
   start [--keep-open] <role> <request> [worktree]

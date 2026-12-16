@@ -54,9 +54,27 @@ LEAD=$(orca terminal create --worktree "path:$WT" --title "$TITLE" \
   --command "$LEAD_START" --json | h)
 B1=$(orca terminal split --terminal "$LEAD" --direction vertical \
   --command "$BUILDER_CMD" --json | h)
-TR=$(orca terminal split --terminal "$LEAD" --direction horizontal \
-  --command "${(q)FLOW}/track.sh ${(q)WT}" --json | h)
+# Orca can open a panel when its plugin is running or idle. A failed probe keeps the terminal tracker.
+TR=''
+if orca plugin list --json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    reply = json.load(sys.stdin)
+    active = reply.get("ok") is True and any(
+        p.get("pluginKey") == "local.mergecraft-tracker" and p.get("status") in ("running", "idle")
+        and p.get("needsReconsent") is False for p in reply["result"]["plugins"])
+except (AttributeError, KeyError, TypeError, ValueError):
+    active = False
+sys.exit(0 if active else 1)'; then
+  # The plugin can show a newly opened worktree even before its first plan is written.
+  if root=$(git -C "$WT" rev-parse --show-toplevel 2>/dev/null); then
+    mkdir -p "$root/.flow"
+  fi
+else
+  TR=$(orca terminal split --terminal "$LEAD" --direction horizontal \
+    --command "${(q)FLOW}/track.sh ${(q)WT}" --json | h)
+fi
 orca terminal set-pane-title --terminal "$LEAD" --title "lead · $LEAD_CMD" >/dev/null
 orca terminal set-pane-title --terminal "$B1" --title "builder · ${${(z)BUILDER_CMD}[1]} (main)" >/dev/null
-orca terminal set-pane-title --terminal "$TR" --title tracker >/dev/null
-print -r -- "lead=$LEAD builder=$B1 tracker=$TR"
+[[ -z $TR ]] || orca terminal set-pane-title --terminal "$TR" --title tracker >/dev/null
+print -r -- "lead=$LEAD builder=$B1 tracker=${TR:-plugin}"

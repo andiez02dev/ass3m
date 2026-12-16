@@ -40,6 +40,9 @@ def roles_and_skills(repo):
 
 STUB = '''#!/usr/bin/env python3
 import json, os, pathlib, sys
+if sys.argv[1:3] == ['plugin', 'list']:
+    print(json.dumps({'ok': True, 'result': {'plugins': []}}))
+    sys.exit(0)
 log = pathlib.Path(os.environ['MERGECRAFT_CALL_LOG'])
 prior = log.read_text().splitlines() if log.exists() else []
 with log.open('a') as f: f.write(json.dumps(sys.argv[1:]) + chr(10))
@@ -249,6 +252,7 @@ if sys.argv[1:3] == ['worktree', 'list']: print(os.environ['MERGECRAFT_LISTING']
 elif sys.argv[1:3] == ['worktree', 'show']: print(json.dumps({'ok': True, 'result': {'worktree': {'path': os.environ['MERGECRAFT_NEW_PATH']}}}))
 elif sys.argv[1:3] == ['worktree', 'create']: print(json.dumps({'ok': True, 'result': {'worktree': {'path': os.environ['MERGECRAFT_NEW_PATH']}}}))
 elif sys.argv[1:3] == ['orchestration', 'worker-start']: print(json.dumps({'ok': True, 'result': {}}))
+elif sys.argv[1:3] == ['plugin', 'list']: print(os.environ.get('MERGECRAFT_PLUGINS', 'unavailable'))
 elif sys.argv[1] == 'terminal': print(json.dumps({'ok': True, 'result': {'handle': 'term_1'}}))
 else: sys.exit(9)
 ''')
@@ -298,6 +302,20 @@ else: sys.exit(9)
     fenv['MERGECRAFT_NEW_PATH'] = str(linked)
     r, calls, _ = mergecraft_cmd(['new', 'FNX-5'], repo)
     assert r.returncode == 0 and calls[0][:2] == ['worktree', 'create'] and value(calls[1], '--worktree') == 'path:' + str(linked), (r.stderr, calls)
+    for state in ['idle', 'running', 'disabled', 'pending', 'errored', 'invalid']:
+        plugin = {'pluginKey': 'local.mergecraft-tracker', 'status': state, 'needsReconsent': False}
+        fenv['MERGECRAFT_PLUGINS'] = json.dumps({'ok': True, 'result': {'plugins': [plugin]}})
+        for command in [['new', 'FNX-5'], ['open', str(linked)]]:
+            r, calls, _ = mergecraft_cmd(command, repo)
+            assert r.returncode == 0, r.stderr
+            splits = [value(c, '--direction') for c in calls if c[:2] == ['terminal', 'split']]
+            assert splits == (['vertical'] if state in ('running', 'idle') else ['vertical', 'horizontal']), (state, splits)
+            assert not any('--focus' in c for c in calls)
+            if state in ('running', 'idle'):
+                assert (linked / '.flow').is_dir()
+    r, calls, ran = mergecraft_cmd(['track', str(linked)], repo)
+    assert r.returncode == 0 and not calls and ran == [[str(linked)]]
+    print('PASS: new/open use two panes for the enabled tracker, fall back otherwise; manual track works')
     fenv['MERGECRAFT_NEW_PATH'] = str(wt_path)
     (flow / 'layout.sh').write_text(recorder)
     print('PASS: mergecraft open refuses a main checkout before any terminal call; linked worktrees, non-git folders and new still open')
