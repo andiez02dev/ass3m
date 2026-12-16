@@ -3,10 +3,20 @@
 #   ./install.sh           link every target to this repo (edit the repo, changes apply at once)
 #   ./install.sh --copy    copy files instead (repo can be moved or deleted afterwards)
 #   ./install.sh --status  show where each target points, change nothing
-# Existing non-link targets are moved to ~/.mergecraft-backups/<timestamp>/ (outside skill
+# Replaced files, directories and foreign links go to a unique folder under ~/.mergecraft-backups/ (outside skill
 # folders, so agents never load backups as duplicate skills).
 set -euo pipefail
-here=${0:A:h}; mode=${1:-link}; bk="$HOME/.mergecraft-backups/$(date +%Y%m%d%H%M%S)"
+usage() { print -r -- "Usage: ${0:t} [--copy | --status | -h | --help]"; }
+mode=link
+if (( $# )); then
+  (( $# == 1 )) || { usage >&2; exit 1; }
+  case $1 in
+    --copy|--status) mode=$1 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 1 ;;
+  esac
+fi
+here=${0:A:h}; backup_root="$HOME/.mergecraft-backups"; bk=''
 
 pairs=(
   "$here/mergecraft"              "$HOME/.orca/mergecraft"
@@ -33,12 +43,17 @@ fi
 
 backup() {
   [[ -e $1 || -L $1 ]] || return 0
-  if [[ -L $1 ]]; then rm -f "$1"; return; fi
+  if [[ -z $bk ]]; then
+    mkdir -p "$backup_root"
+    bk=$(mktemp -d "$backup_root/$(date +%Y%m%d%H%M%S)-XXXXXX")
+  fi
   local d="$bk/${1#$HOME/}"; mkdir -p "${d:h}"; mv "$1" "$d"
 }
 for src dst in "${pairs[@]}"; do
-  mkdir -p "${dst:h}"; backup "$dst"
+  mkdir -p "${dst:h}"
+  if [[ -L $dst && -e $dst && ${dst:A} == ${src:A} ]]; then rm -f "$dst"
+  else backup "$dst"; fi
   if [[ $mode == --copy && $src == $here/* ]]; then cp -R "$src" "$dst"; else ln -s "$src" "$dst"; fi
 done
-echo "Installed ($mode). Backups (if any): $bk. Choose Codex/Claude accounts in Orca."
+echo "Installed ($mode). Backups (if any): ${bk:-$backup_root}. Choose Codex/Claude accounts in Orca."
 [[ :$PATH: == *:$HOME/.local/bin:* ]] || echo "Add ~/.local/bin to PATH to use the 'mergecraft' command."

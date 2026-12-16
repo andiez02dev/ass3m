@@ -7,7 +7,7 @@ Bản tiếng Anh: [README.md](README.md).
 Chạy từ thư mục gốc của repo:
 
 ```sh
-./install.sh            # tạo link từ các vị trí cài tới repo này; sao lưu thứ bị thay thế
+./install.sh            # tạo link tới repo này; sao lưu file, thư mục và link trỏ sang chỗ khác khi thay thế
 ./install.sh --status   # xem mỗi vị trí cài đang trỏ tới đâu
 ./install.sh --copy     # chép file thay vì tạo link
 ```
@@ -92,7 +92,7 @@ Muốn quay về thì chạy `git config --unset` với cùng cờ mức. Chạy
 
 ## Khôi phục
 
-`./install.sh` chuyển mọi file hoặc thư mục thật (không phải link) mà nó thay thế vào `~/.mergecraft-backups/<thời điểm>/`; link cũ thì chỉ bị xóa. Muốn lấy lại bản cũ, chép từ đó về chỗ cũ.
+`./install.sh` chuyển file, thư mục và link trỏ sang chỗ khác vào `~/.mergecraft-backups/<thời điểm>/` khi thay thế, kể cả link hỏng. Link đã trỏ đúng nguồn cài đặt được thay trực tiếp. Muốn lấy lại bản cũ, chép từ thư mục sao lưu về chỗ cũ.
 
 Với cách cài mặc định bằng link, các vị trí cài trỏ thẳng vào repo, nên quay lại phiên bản trước chỉ cần `git checkout` hoặc `git revert` trong repo. Cài bằng `--copy` thì chạy lại `./install.sh --copy` sau khi quay lại.
 

@@ -524,6 +524,60 @@ else: sys.exit(9)
     assert not (wt_path / 'INJECTED').exists() and not (sandbox / 'INJECTED').exists()
     print('PASS: mergecraft start passes the role flags, the request and --keep-open only when asked, refuses unknown roles and requests not opening with the role file')
 
+    def fresh_install_home():
+        return Path(tempfile.mkdtemp(prefix='install-', dir=sandbox))
+
+    def run_install(install_home, *args):
+        return subprocess.run(['zsh', str(REPO / 'install.sh'), *args], cwd=sandbox,
+                              env=dict(env, HOME=str(install_home)), capture_output=True, text=True)
+
+    date_stub = sandbox / 'date'
+    date_stub.write_text('#!/bin/sh\necho 20261216120000\n')
+    date_stub.chmod(0o755)
+
+    installed_home = fresh_install_home()
+    (sandbox / 'foreign.md').touch()
+    foreign_links = {'.claude/CLAUDE.md': '../../foreign.md', '.codex/AGENTS.md': 'missing.md'}
+    for name, target in foreign_links.items():
+        dst = installed_home / name
+        dst.parent.mkdir()
+        dst.symlink_to(target)
+    r = run_install(installed_home)
+    assert r.returncode == 0, r.stderr
+    backups = list((installed_home / '.mergecraft-backups').glob('*'))
+    assert len(backups) == 1, (r.stdout, backups)
+    for name, target in foreign_links.items():
+        assert os.readlink(backups[0] / name) == target
+        assert (installed_home / name).resolve() == (REPO / 'agents/AGENTS.md').resolve()
+
+    for args in [(), ('--status',)]:
+        r = run_install(installed_home, *args)
+        assert r.returncode == 0, (args, r.stdout, r.stderr)
+        assert list((installed_home / '.mergecraft-backups').glob('*')) == backups
+    print('PASS: installer backs up foreign and dangling links, keeps repeat installs free of backups, and reports the install')
+
+    original = 'Original user instructions\n'
+    saved = {}
+    for second in [('--copy',), ()]:
+        install_home = fresh_install_home()
+        user_file = install_home / '.agents/AGENTS.md'
+        user_file.parent.mkdir()
+        user_file.write_text(original)
+        for args in [('--copy',), second]:
+            r = run_install(install_home, *args)
+            assert r.returncode == 0, (args, r.stdout, r.stderr)
+        saved[second] = [p.read_text() == original for p in
+                         (install_home / '.mergecraft-backups').glob('*/.agents/AGENTS.md')]
+    assert all(len(matches) == 2 and any(matches) for matches in saved.values()), saved
+    print('PASS: copy then copy or link in the same second keeps both backups and preserves the original')
+
+    for args, want in [(('--help',), 0), (('-h',), 0), (('--stauts',), 1), (('--copy', 'extra'), 1), (('',), 1)]:
+        install_home = fresh_install_home()
+        r = run_install(install_home, *args)
+        assert (r.returncode != 0) == (want != 0) and 'Usage:' in r.stdout + r.stderr, (args, r)
+        assert not list(install_home.iterdir()), args
+    print('PASS: installer help and invalid arguments leave HOME empty')
+
     # mergecraft start resolves the override in its target worktree: the cwd, a path or an Orca selector.
     git('config', '--local', 'mergecraft.reviewer', 'codex/m-rev/e-rev', cwd=fresh)
     git('config', '--local', 'mergecraft.builder', 'claude/m-b/e-b', cwd=fresh)

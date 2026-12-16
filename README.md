@@ -26,7 +26,7 @@ Small, low-risk changes may be reviewed by the Lead instead of a separate Review
 
 ## Install
 ```zsh
-./install.sh                      # links targets to this repo; backs up anything it replaces
+./install.sh                      # links to this repo; backs up replaced files, directories and links to other targets
 ./install.sh --status             # show where each target points
 ./install.sh --copy               # copy instead of linking
 ```
