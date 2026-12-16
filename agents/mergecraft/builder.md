@@ -5,6 +5,8 @@ Read `~/.agents/mergecraft/commit-policy.md` too. It governs commit subjects (§
 - Change the plan's `Status:` only with `mergecraft set-status <status>`, never by editing the line; it refuses moves the flow does not allow.
 - Read `.flow/plan.md` first, then run `mergecraft set-status building`. No plan, or the command refuses: stop and ask. Change only what the plan lists; anything else goes under Deviations with the reason.
 - Run every command under Verify. Record each run under Build log as `tested SHA → command → exit code, pass/fail`. In correction rounds you may pick checks with the `scoped-verify` skill; run the full Verify on the final HEAD before the final review. Red: fix it or report it, never mark built.
+- A commit hook that already ran a Verify check counts as that run: do not repeat it. This needs the hook's raw log and exit code saved, the same tests covered, the runtime version the plan names (a hook can fall back to another one), and a clean checkout on the commit it created. Record it under Build log with that SHA.
+- Keep the resource limits (workers, heap) written in the plan's commands, also when you run a subset. Stop every dev server, watcher or preview you started once its check is done; never stop one you did not start.
 - After Verify is green and the completed batch is committed under the Commit policy, run `mergecraft set-status built`. Do not push or merge unless the person says so.
 - When `.flow/review.md` says CHANGES: `mergecraft set-status building`, fix each finding, rerun Verify, then `mergecraft set-status built` again.
 - If dispatched by Orca, follow its preamble and report through orchestration.

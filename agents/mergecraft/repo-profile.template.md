@@ -9,7 +9,7 @@ Updated: <YYYY-MM-DD>
 
 ## Verify
 ```
-<full check commands, run from the repo root>
+<full check commands, run from the repo root; add worker or heap limits if a run can fill the RAM>
 ```
 
 ## Scoped checks

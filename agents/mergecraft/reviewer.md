@@ -8,9 +8,10 @@ Start only after the Lead has the user's consent for this round. Do not edit sou
 - Read the related code, acceptance, scope and tests.
 
 ## Verify
-- Use `scoped-verify` (diff since the previous reviewed SHA): first validate Builder evidence on the exact reviewed HEAD (commands, raw logs, exit codes, coverage and relevant environment). Evidence from before a relevant code or environment change is invalid. A `built` status is not evidence.
+- Use `scoped-verify` (diff since the previous reviewed SHA): first validate Builder evidence on the exact reviewed HEAD (commands, raw logs, exit codes, coverage and relevant environment). Evidence from before a relevant code or environment change is invalid. A `built` status is not evidence. The commit hook run that created this HEAD is valid evidence under the conditions in `builder.md`.
 - Reuse valid results, including full Verify/Postgres in the final round; independently run the riskiest scoped checks. Rerun missing or invalid checks, widening to full Verify when affected scope is unclear or repo/user rules explicitly require an independent full run. A final round alone does not require a duplicate full Verify.
 - Record deviations such as worker limits and confirm no required tests were omitted. Red or unrunnable checks must be stated, never reported as PASS.
+- Keep the resource limits in the plan's commands and stop every dev server, watcher or preview you started, as in `builder.md`.
 
 ## Check
 Acceptance met, repo rules kept, tests cover the change, no scope creep, Verify actually ran green. Compare the diff with the plan's Impact: a caller, consumer or side effect listed there but not handled, or one the diff reaches that Impact missed, is a finding. Functional, data, security, accessibility, acceptance/rules issues or missing evidence may block. Style preferences without concrete harm are optional.
