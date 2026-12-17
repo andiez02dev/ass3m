@@ -2,21 +2,25 @@
   "manifestVersion": 2,
   "id": "mergecraft-tracker",
   "name": "Mergecraft",
-  "description": "Mergecraft phases for linked worktrees in the active repository or across repositories.",
+  "description": "Mergecraft phases for linked worktrees and their agents' live status.",
   "version": "0.1.0",
-  "engines": { "orca": ">=1.4.311" },
+  "engines": { "orca": ">=1.4.312" },
   "execution": "trusted-worker",
   "pluginApi": 1,
   "main": "worker.mjs",
   "capabilities": [
     { "kind": "workspace:read" },
     { "kind": "workspace:write" },
-    { "kind": "storage:own" }
+    { "kind": "storage:own" },
+    { "kind": "agent:read" }
   ],
   "contributes": {
-    "events": [{ "on": "workspace.changed" }],
+    "events": [{ "on": "workspace.changed" }, { "on": "agent.status.changed" }],
     "panels": [{ "id": "tracker", "title": "Mergecraft", "icon": "hammer", "entry": "panel.jsx", "ui": "components" }],
-    "commands": [{ "id": "tracker.open", "title": "Open Mergecraft Tracker" }],
+    "commands": [
+      { "id": "tracker.open", "title": "Open Mergecraft Tracker" },
+      { "id": "tracker.next", "title": "Mergecraft: Jump to next agent that needs you" }
+    ],
     "statusBarItems": [{ "id": "phase", "text": "Mergecraft", "icon": "hammer", "tooltip": "Mergecraft", "command": "tracker.open" }]
   }
 }

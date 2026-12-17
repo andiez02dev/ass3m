@@ -87,6 +87,8 @@ Mặc định mở **một tab: Lead bên trái, Builder (mặc định là Code
 
 Nếu bật [Mergecraft Tracker](README.md#optional-orca-tracker), bấm **Mergecraft** trên thanh trạng thái để mở bảng tiến độ bên phải. Khi Orca báo plugin ở trạng thái running hoặc idle, `mergecraft new` và `mergecraft open` chỉ mở hai pane Lead và Builder. Khi plugin chưa chạy, Mergecraft tự mở pane tracker như cũ. Bạn vẫn có thể chạy `mergecraft track` trong terminal.
 
+Tracker hiển thị trạng thái trực tiếp của từng agent trong worktree. Bấm vào trạng thái để chuyển đến pane tương ứng hoặc bấm **Next** để lần lượt đến các agent đang cần bạn.
+
 Bạn giao việc → Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Reviewer** (hoặc Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Codex và Claude do bạn tự chọn/chuyển trong Orca; Mergecraft không chọn tài khoản.
 
 Quy tắc của từng vai trò chỉ nằm trong các file tiếng Anh, file này không chép lại:

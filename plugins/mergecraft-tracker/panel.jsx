@@ -1,4 +1,5 @@
-import { atom, Badge, Box, Button, Callout, Heading, Input, List, ListItem, plugin, read, Row, Separator, set, Stack, Text } from 'orca'
+import { atom, Badge, Box, Button, Callout, Heading, Input, List, ListItem, plugin, read, RelativeTime, Row, Separator, set, Stack, Text } from 'orca'
+import { countSummary } from './agents.mjs'
 
 const state = atom({ rows: [], note: 'Loading worktrees…' })
 
@@ -6,6 +7,7 @@ const allWorktrees = atom(false)
 const draft = atom(null)
 const pending = atom('')
 const feedback = atom(null)
+const agentTone = { needs: 'warning', failed: 'danger', working: 'accent', done: 'success', stopped: 'neutral' }
 
 function sameSelection(a, b) {
   return a && b && a.workspaceId === b.workspaceId && a.projectId === b.projectId
@@ -23,6 +25,15 @@ async function invoke(kind, selection, values = {}) {
     set(feedback, { ok: false, message: 'Orca could not confirm the action. Check the worktree and open terminals before continuing.' })
   } finally {
     set(pending, '')
+  }
+}
+
+async function focusAgent(method, input) {
+  try {
+    const result = await plugin.request(method, input)
+    set(feedback, result.ok ? null : result)
+  } catch {
+    set(feedback, { ok: false, message: 'Orca could not focus that agent.' })
   }
 }
 
@@ -83,6 +94,29 @@ export function setup(ctx) {
   void refresh()
 }
 
+function AgentsStrip({ agents }) {
+  if (!agents) return null
+  const { next, queued, unavailable } = agents
+  const summary = countSummary(agents.counts)
+  if (!summary && !unavailable) return null
+  return <Box padding="sm" gap="xs" border radius="md">
+    <Heading level={2}>Agents</Heading>
+    <Row gap="xs" align="center" wrap>
+      <Button size="sm" icon="next" variant="solid" tone={next ? agentTone[next.state] : 'neutral'}
+        disabled={!next} tooltip={next ? `Focus the next agent (${queued} in queue)` : undefined}
+        onPress={() => focusAgent('tracker.next')}>
+        {next ? `Next: ${next.role} · ${next.name}` : 'No agent needs you'}
+      </Button>
+      {next && <Text size="xs" muted>
+        {next.state === 'failed' ? 'Failed ' : 'Waiting '}
+        <RelativeTime at={next.since} format="duration" />
+      </Text>}
+    </Row>
+    {summary && <Text size="xs" muted>{summary}</Text>}
+    {unavailable && <Text size="xs" muted>Some agent status is unavailable.</Text>}
+  </Box>
+}
+
 function worktreeRow(row) {
   const tone = { 'review-pass': 'success', changes: 'warning' }[row.phase] || 'neutral'
   const testerTone = { PASS: 'success', FAIL: 'danger', BLOCKED: 'warning' }[row.tester] || 'neutral'
@@ -92,6 +126,15 @@ function worktreeRow(row) {
       <Box grow>
         {role && <Text size="xs" weight="medium">{role}</Text>}
         <Text weight={row.selected ? 'semibold' : 'regular'}>{row.name}</Text>
+        {row.agents?.length > 0 && <Row gap="xs" wrap>
+          {row.agents.map(({ terminalId, role, title, state, label }, index) =>
+            <Button key={terminalId ? 'terminal:' + terminalId : 'workspace:' + index}
+              size="xs" variant="outline" tone={agentTone[state]}
+              tooltip={`${title || role} · ${terminalId ? 'click to focus' : 'open worktree'}`}
+              onPress={() => focusAgent('tracker.focus', terminalId ? { terminalId } : { workspaceId: row.id })}>
+              {`${role} · ${label}`}
+            </Button>)}
+        </Row>}
       </Box>
       <Box shrink={false}><Badge tone={tone}>{row.label}</Badge></Box>
       {row.tester && <Badge tone={testerTone}>{'Tester ' + row.tester}</Badge>}
@@ -138,7 +181,7 @@ function repositoryGroups(rows, currentId) {
 }
 
 export default function Panel() {
-  const { rows, projectId, project, note, selection } = read(state)
+  const { rows, projectId, project, note, selection, agents } = read(state)
   const all = read(allWorktrees)
   const visible = all ? rows : rows.filter(row => projectId && row.projectId === projectId)
   let empty = 'No Mergecraft worktrees in this repository.'
@@ -152,6 +195,7 @@ export default function Panel() {
       </Button>
     </Row>
     <TrackerActions selection={selection} />
+    <AgentsStrip agents={agents} />
     {note && <Text muted>{note}</Text>}
     {!note && !visible.length && <Text muted>{empty}</Text>}
     {visible.length > 0 && (all ? repositoryGroups(visible, projectId) : <RepositoryRows rows={visible} />)}
