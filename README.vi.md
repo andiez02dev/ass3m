@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/mergecraft-logo.svg" width="96" alt="Logo Mergecraft" /></p>
+<p align="center"><img src="assets/mergecraft-banner.png" alt="Mergecraft: Claude lập kế hoạch, Codex viết mã, bạn duyệt đúng commit sẽ phát hành. Lead lập kế hoạch, Builder viết mã, Review kiểm HEAD, Ship mở PR." /></p>
 
 # Mergecraft
 

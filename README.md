@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/mergecraft-logo.svg" width="96" alt="Mergecraft logo" /></p>
+<p align="center"><img src="assets/mergecraft-banner.png" alt="Mergecraft: plan with Claude, build with Codex, and review the commit you actually ship. Lead plans, Builder codes, Review checks HEAD, Ship opens the PR." /></p>
 
 # Mergecraft
 
