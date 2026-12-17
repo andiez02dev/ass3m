@@ -57,6 +57,8 @@ while true; do
         esac
         printf ' · Review %s%s%s' "$tone" "$review" "$reset"
       fi
+      tester=$(review_evidence "$wt" --tester)
+      [[ -z "$tester" ]] || printf ' · Tester %s' "$tester"
       printf ' · %s commits' "${ahead:-unavailable}"
       [[ "$base" != main ]] && printf ' · vs origin/%s' "$base"
       printf '\n\n'

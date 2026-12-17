@@ -555,6 +555,27 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
     assert 'review-unverified ·' in frame and 'Review PASS' not in frame, frame
     print('PASS: tracker marks current, outdated, and unverified review evidence')
 
+    tested = git('rev-parse', 'HEAD', cwd=linked).strip()
+    previous = git('rev-parse', 'HEAD^', cwd=linked).strip()
+    older = review.with_name('test-report-9.md')
+    latest = review.with_name('test-report-10.md')
+    assert ' · Tester ' not in tracker_frame()
+    older.write_text(f'Tested SHA: {tested}\nResult: PASS\n')
+    review.with_name('test-report-011.md').touch()
+    for result in ['PASS', 'FAIL', 'BLOCKED']:
+        for sha, suffix in [(tested, ''), (previous, ' (outdated)')]:
+            latest.write_text(f'Tested SHA: {sha}\nResult: {result}\n## Cases\n')
+            assert f' · Tester {result}{suffix} ·' in tracker_frame()
+    for content in ['Overall PASS', f'## Cases\nTested SHA: {tested}\nResult: PASS',
+                    f'Tested SHA: {tested}\nResult: PASS\nResult: FAIL',
+                    'Tested SHA: ' + '0' * 40 + '\nResult: PASS']:
+        latest.write_text(content)
+        assert ' · Tester unverified ·' in tracker_frame()
+    latest.unlink()
+    latest.symlink_to(older)
+    assert ' · Tester unverified ·' in tracker_frame()
+    print('PASS: terminal shows the latest Tester result alongside the phase')
+
     # mergecraft model: the role's agent through its adapter, for a terminal (cli) or worker-start.
     def model(*args):
         r, calls, _ = mergecraft_cmd(['model', *args], sandbox)
@@ -800,6 +821,10 @@ for name, text in texts.items():
         assert (installed[prefix] / name_ref).exists(), (name, prefix + name_ref)
 for role in ['builder', 'tester', 'reviewer']:
     assert f'~/.agents/mergecraft/{role}-request.template.md' in texts['agents/mergecraft/lead.md'], role
+tester = texts['agents/mergecraft/tester.md']
+assert all(field in tester for field in ['Tested SHA:', 'Result:', 'including untouched cases', 'original tested SHA',
+                                          '`FAIL` if any failed', '`BLOCKED` if any are blocked or lack evidence'])
+assert '~/.agents/mergecraft/tester.md' in texts['agents/mergecraft/lead.md'].split('## Plan')[0]
 assert '## Impact' in texts['agents/mergecraft/plan.template.md']
 for phrase in ['duplicate full', 'unpublished', 'two-endpoint', 'merge-base', 'that impact missed', 'fill its impact']:
     found = [n for n, t in texts.items() if phrase in t.lower()]

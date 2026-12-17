@@ -14,11 +14,12 @@ test('an open panel follows the active repo and makes All worktrees an explicit 
   assert.ok(!shows('First task') && !shows('Second task'))
   await view.press({ text: 'All worktrees' })
   assert.ok(shows('First task') && shows('Second task'))
-  Object.assign(rows[1], { phase: 'review-pass', label: 'Review passed' })
+  Object.assign(rows[1], { phase: 'review-pass', label: 'Review passed', tester: 'PASS' })
   for (const selected of [true, false]) {
     rows[1].selected = selected
     await view.post('tracker.changed')
     assert.equal(view.find({ type: 'Badge', text: 'Review passed' })?.props.tone, 'success')
+    assert.equal(view.find({ type: 'Badge', text: 'Tester PASS' })?.props.tone, 'success')
     assert.equal(shows('Current'), selected)
   }
   assert.ok(!shows('Built'))
@@ -28,6 +29,17 @@ test('an open panel follows the active repo and makes All worktrees an explicit 
     await view.post('tracker.changed')
     assert.equal(shows('First task'), id === 'one')
     assert.equal(shows('Second task'), id === 'two')
+    if (id === 'two') {
+      for (const [tester, tone] of [['PASS (outdated)', 'neutral'], ['FAIL', 'danger'], ['BLOCKED', 'warning'], ['unverified', 'neutral']]) {
+        Object.assign(rows[1], { tester })
+        await view.post('tracker.changed')
+        assert.equal(view.find({ type: 'Badge', text: 'Tester ' + tester })?.props.tone, tone)
+        assert.ok(shows('Review passed'))
+      }
+      delete rows[1].tester
+      await view.post('tracker.changed')
+      assert.ok(!shows('Tester unverified'))
+    }
     if (id === 'empty') assert.ok(shows('No Mergecraft worktrees in this repository.'))
     if (id === null) assert.ok(shows('Open a repository to see its worktrees.'))
   }

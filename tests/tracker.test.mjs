@@ -475,4 +475,37 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   await tick()
   assert.equal(snapshot().rows[1].label, 'Built')
   assert.equal(await readFile(trace, 'utf8'), '', 'warm non-review and unusable review rows should not invoke Git')
+
+  await rm(join(task, '.flow/plan.md'))
+  const tester = () => snapshot().rows.find(row => row.id === 'current').tester
+  const older = join(task, '.flow/test-report-9.md')
+  const latest = join(task, '.flow/test-report-10.md')
+  const report = result => `Tested SHA: ${sha}\nResult: ${result}\n## Cases\n`
+  await writeFile(older, report('PASS'))
+  await writeFile(join(task, '.flow/test-report-011.md'), '')
+  for (const result of ['FAIL', 'BLOCKED', 'PASS']) {
+    await writeFile(latest, report(result) + `A rerun: PASS\nB untouched: ${result} at ${oldBase}\n`)
+    await tick()
+    assert.equal(snapshot().rows[0].label, 'No plan')
+    assert.ok(!Object.hasOwn(snapshot().rows[1], 'tester'))
+    assert.equal(tester(), result)
+  }
+  commit(task, '--amend', '--allow-empty', '-m', 'Tester evidence becomes outdated')
+  await tick()
+  assert.equal(tester(), 'PASS (outdated)')
+  for (const body of ['Overall result: PASS', report('invalid'), '  ## Checks\n' + report('FAIL'),
+    report('PASS').replace('Result:', 'Result: FAIL\nResult:'), report('PASS').replace(sha, '1'.repeat(40)),
+    report('PASS').replace(sha, sha.slice(0, 9)), report('PASS').replace('## Cases', 'x'.repeat(17000))]) {
+    await writeFile(latest, body)
+    await tick()
+    assert.equal(tester(), 'unverified')
+  }
+  await rm(latest)
+  await symlink(older, latest)
+  await tick()
+  assert.equal(tester(), 'unverified')
+  await rm(latest)
+  await rm(older)
+  await tick()
+  assert.equal(tester(), undefined)
 })

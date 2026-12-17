@@ -15,7 +15,7 @@ const phaseLabel = {
 const run = promisify(execFile)
 let timer
 
-async function header(file, boundary = /^## /m) {
+async function header(file, boundary = /^## /m, requireComplete = false) {
   let handle
   try {
     handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -25,6 +25,7 @@ async function header(file, boundary = /^## /m) {
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
     const text = bytes.toString('utf8', 0, bytesRead)
     const complete = bytesRead < stat.size ? text.slice(0, text.lastIndexOf('\n') + 1) : text
+    if (requireComplete && bytesRead < stat.size && !boundary.test(complete)) return ''
     return complete.split(boundary, 1)[0]
   } catch (error) {
     if (error.code === 'ENOENT') return ''
@@ -52,30 +53,56 @@ async function progress(path, selected) {
   }
 }
 
+async function latestReport(root, pattern, fallback) {
+  const flow = join(root, '.flow')
+  if (await realpath(flow) !== flow) throw new Error('Invalid flow directory')
+  let latest = fallback
+  for (const name of await readdir(flow)) {
+    if (pattern.test(name) && (!latest || name.length > latest.length ||
+        (name.length === latest.length && name > latest))) latest = name
+  }
+  return latest && join(flow, latest)
+}
+
+async function commitState(root, sha) {
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) return 'unverified'
+  // A commit or amend can move a branch without changing its symbolic HEAD file.
+  const { stdout } = await run('git', ['rev-parse', '--show-toplevel', '--revs-only',
+    'HEAD^{commit}', sha + '^{commit}'], { cwd: root, timeout: 2000 })
+  const [top, head, verified] = stdout.trimEnd().split('\n')
+  if (top !== root || verified !== sha) return 'unverified'
+  return head === sha ? 'current' : 'outdated'
+}
+
 async function reviewPhase(root) {
   try {
-    const flow = join(root, '.flow')
-    if (await realpath(flow) !== flow) return 'review-unverified'
-    let latest = 'review.md'
-    for (const name of await readdir(flow)) {
-      if (/^review-r[1-9][0-9]*\.md$/.test(name) &&
-          (name.length > latest.length || (name.length === latest.length && name > latest))) latest = name
-    }
-    const review = await header(join(flow, latest), /^ {0,3}##(?:[ \t]|$)|^Blocking findings:[ \t]*\r?$/m)
+    const latest = await latestReport(root, /^review-r[1-9][0-9]*\.md$/, 'review.md')
+    const review = await header(latest, /^ {0,3}##(?:[ \t]|$)|^Blocking findings:[ \t]*\r?$/m)
     const verdicts = [...review.matchAll(/^Verdict:[ \t]*(.*)$/gm)]
     const shas = [...review.matchAll(/^Reviewed SHA:[ \t]*(.*)$/gm)]
     const reviewed = shas.length === 1 ? shas[0][1].trim().toLowerCase() : ''
-    if (verdicts.length !== 1 || verdicts[0][1].trim() !== 'PASS' ||
-        !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(reviewed)) return 'review-unverified'
-
-    // A commit or amend can move a branch without changing its symbolic HEAD file.
-    const { stdout } = await run('git', ['rev-parse', '--show-toplevel', '--revs-only',
-      'HEAD^{commit}', reviewed + '^{commit}'], { cwd: root, timeout: 2000 })
-    const [top, head, verified] = stdout.trimEnd().split('\n')
-    if (top !== root || verified !== reviewed) return 'review-unverified'
-    return head === reviewed ? 'review-pass' : 'review-outdated'
+    if (verdicts.length !== 1 || verdicts[0][1].trim() !== 'PASS') return 'review-unverified'
+    const state = await commitState(root, reviewed)
+    return state === 'current' ? 'review-pass' : 'review-' + state
   } catch {
     return 'review-unverified'
+  }
+}
+
+async function testerResult(root) {
+  try {
+    const latest = await latestReport(root, /^test-report-[1-9][0-9]*\.md$/)
+    if (!latest) return undefined
+    const report = await header(latest, /^ {0,3}##(?:[ \t]|$)/m, true)
+    const results = [...report.matchAll(/^Result:[ \t]*(.*)$/gm)]
+    const shas = [...report.matchAll(/^Tested SHA:[ \t]*(.*)$/gm)]
+    const result = results[0]?.[1].trim()
+    if (results.length !== 1 || !['PASS', 'FAIL', 'BLOCKED'].includes(result) || shas.length !== 1) return 'unverified'
+    const state = await commitState(root, shas[0][1].trim().toLowerCase())
+    if (state === 'current') return result
+    return state === 'outdated' ? result + ' (outdated)' : 'unverified'
+  } catch {
+    return 'unverified'
   }
 }
 
@@ -130,6 +157,8 @@ export default async function activate(orca) {
         const phase = plan.phase === 'review-pass' ? await reviewPhase(checkout.root) : plan.phase
         const row = { id: ws.id, name, branch: checkout.branch, phase, label: phaseLabel[phase],
           project: ws.project?.trim() || null, projectId: ws.projectId ?? null, selected }
+        const tester = await testerResult(checkout.root)
+        if (tester) row.tester = tester
         if (selected) {
           selectedBase = plan.base
           rows.unshift(row)
