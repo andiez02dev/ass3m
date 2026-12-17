@@ -51,6 +51,9 @@ Builder runs full Verify on the final HEAD (`builder.md`); what the Reviewer reu
 ## Questions
 <blocking open questions; empty = none>
 
+## Plan check
+<for a separate Reviewer path, link .flow/plan-check.md and record the disposition and rationale for each finding and any owner decisions>
+
 ## Deviations
 <builder: anything done outside Changes, and why>
 

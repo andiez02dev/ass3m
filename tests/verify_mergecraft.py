@@ -375,6 +375,9 @@ else: sys.exit(9)
     log_lines = 'Status: built\nabc123 → make check → 0, pass\nStatus: planned\n'
     linked_plan = linked / '.flow/plan.md'
     review = linked / '.flow/review.md'
+    tracked = linked / 'tracked.txt'
+    tracked.write_text('committed\n')
+    git('add', tracked.name, cwd=linked)
     old_head = git('rev-parse', 'HEAD', cwd=linked).strip()
     commit(linked)
     current_head = git('rev-parse', 'HEAD', cwd=linked).strip()
@@ -395,7 +398,8 @@ else: sys.exit(9)
         r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], sandbox)
         assert r.returncode != 0 and not calls and reason in r.stderr, (report, r)
         assert linked_plan.read_bytes() == before
-    review.write_text(evidence)
+    clear = 'Blocking findings:\n- None\n'
+    review.write_text(evidence + clear)
     linked_flow = linked_plan.parent
     real_flow = linked / 'real-flow'
     linked_flow.rename(real_flow)
@@ -405,17 +409,75 @@ else: sys.exit(9)
     linked_flow.unlink()
     real_flow.rename(linked_flow)
 
+    def refuse_review(reason):
+        original = linked_plan.read_bytes()
+        r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], sandbox)
+        assert r.returncode != 0 and not calls and reason in r.stderr, r
+        assert linked_plan.read_bytes() == original
+        return r.stderr
+
+    tracked.write_text('edited\n')
+    assert ' M tracked.txt' in refuse_review('dirty')
+    git('add', tracked.name, cwd=linked)
+    assert 'M  tracked.txt' in refuse_review('dirty')
+    git('restore', '--staged', '--worktree', tracked.name, cwd=linked)
+
+    untracked = linked / 'sub/new file.txt'
+    untracked.parent.mkdir(exist_ok=True)
+    untracked.touch()
+    git('config', '--worktree', 'status.showUntrackedFiles', 'no', cwd=linked)
+    assert 'sub/new file.txt' in refuse_review('dirty')
+    linked_plan.write_text(header.format('review-pass') + log_lines)
+    assert 'sub/new file.txt' in refuse_review('dirty')
+    linked_plan.write_bytes(before)
+    untracked.unlink()
+    git('config', '--worktree', '--unset', 'status.showUntrackedFiles', cwd=linked)
+
+    git_stub = sandbox / 'git'
+    real_git = shutil.which('git')
+    git_stub.write_text(f'''#!/usr/bin/env python3
+import os, sys
+if 'status' in sys.argv[1:]:
+    sys.exit(7)
+os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
+''')
+    git_stub.chmod(0o755)
+    refuse_review('could not check checkout status')
+    git_stub.unlink()
+
+    for findings in [
+        '',
+        'Blocking findings:\n\nOptional suggestions:\n- None\n',
+        'Blocking findings:\n- file:8 — fix needed\n- none\n',
+        clear + '\n- file:8 — fix needed\n',
+        clear + '\nOptional suggestions:\n- A note\n\n' + clear,
+        clear + '\nChecks:\n- ' + 'x' * 16384 + '\n',
+    ]:
+        review.write_text(evidence + findings)
+        refuse_review('Blocking findings')
+
     shadow = linked / 'subprocess.py'
+    with exclude.open('a') as ignore:
+        ignore.write('/subprocess.py\n')
     shadow.touch()
+    review.write_text('Review type: Reviewer\n' + evidence + clear)
     r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], linked)
     assert r.returncode == 0 and not calls, r.stderr
     shadow.unlink()
     linked_plan.write_bytes(before)
-    review.write_bytes((evidence.replace(current_head, current_head.upper())
-                        + 'Blocking findings:\nVerdict: CHANGES\n').replace('\n', '\r\n').encode())
+    lead_report = ('Review type: Lead\nNo independent Reviewer ran; this is a Lead review.\n'
+                   + evidence.replace(current_head, current_head.upper())
+                   + '\nBlocking findings:\n\n- nOnE\n\nOptional suggestions:\n'
+                   + '- Check the examples.\nVerdict: CHANGES\n\nChecks:\n- Passed\n'
+                   + '\nLimitations:\n- None\n')
+    review.write_bytes(lead_report.replace('\n', '\r\n').encode())
     r, calls, _ = mergecraft_cmd(['set-status', 'review-pass'], linked / 'sub')
     assert r.returncode == 0 and not calls, r.stderr
     assert linked_plan.read_text() == header.format('review-pass') + log_lines
+    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass'], linked)
+    assert r.returncode == 0 and not calls and 'Status already review-pass' in r.stdout, r
+    review.write_text(evidence + clear + '- file:8 — fix needed\n')
+    refuse_review('Blocking findings')
     for start, bad in [('planned', 'review-pass'), ('planned', 'built'), ('building', 'review-pass'),
                        ('review-pass', 'built'), ('built', 'nonsense')]:
         before = header.format(start) + log_lines

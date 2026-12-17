@@ -3,8 +3,12 @@ Read `~/.agents/mergecraft/builder.md` before anything else.
 # Builder request — <task> — round <n>
 
 Role: Builder.
+Mode: <build | plan check>
 
 Plan: <plan-path>
+
+<For plan check, end the request here. For build, fill the fields below. Omitted Mode defaults to build.>
+
 Files allowed to change: <paths from the plan>
 
 ## Verify

@@ -17,7 +17,7 @@ Usage: mergecraft <command> [args]
                                    --keep-open keeps it open after it reports (a second Builder)
   ls [-r repo]                     list worktrees (current repo, or all repos outside one)
   set-status <status> [worktree]   change the Status line of .flow/plan.md (no status: show allowed moves)
-                                   review-pass requires a PASS report for the current HEAD in .flow/review.md
+                                   review-pass requires a clean checkout and a PASS report for the current HEAD with no blocking findings
   model <role> [--for cli|worker-start]   print a role's agent command (cli, default) or
                                    worker-start flags for this worktree: git config mergecraft.<role>, else models.conf
   status                           check the Mergecraft install links
@@ -27,7 +27,7 @@ Usage: mergecraft <command> [args]
 EOF
 }
 
-die() { print -u2 -- "mergecraft: $*"; exit 1; }
+die() { print -ru2 -- "mergecraft: $*"; exit 1; }
 
 # Allowed plan Status transitions. The only copy: role files point to `mergecraft set-status`.
 # A PASS goes back to building when code changes after it, so the new code is reviewed again;
@@ -200,12 +200,17 @@ for w in json.load(sys.stdin)["result"]["worktrees"]:
     [[ $cur == $new ]] || (( ${${=NEXT[$cur]}[(Ie)$new]} )) || die "refused: $cur -> $new (allowed from $cur: ${NEXT[$cur]// / | })"
     if [[ $new == review-pass ]]; then
       source "$FLOW/review.sh"
-      evidence=$(review_evidence "$wt")
+      evidence=$(review_evidence "$wt" --require-clear-findings)
       case $evidence in
         pass) ;;
         outdated) die "refused: .flow/review.md is outdated (PASS is for a different commit)" ;;
+        findings) die "refused: .flow/review.md needs one complete Blocking findings section with only '- None'" ;;
         *) die "refused: .flow/review.md is unverified (need one PASS and the full SHA of HEAD)" ;;
       esac
+      dirty=$(git --no-optional-locks -C "$wt" status --porcelain=v1 --untracked-files=all) \
+        || die "refused: could not check checkout status for $wt"
+      [[ -z $dirty ]] || die "refused: checkout is dirty:
+$dirty"
     fi
     [[ $cur == $new ]] && { print -r -- "Status already $new"; exit 0; }
     tmp=$(mktemp "$plan.XXXXXX") && cp -p "$plan" "$tmp"   # cp -p keeps the plan's mode

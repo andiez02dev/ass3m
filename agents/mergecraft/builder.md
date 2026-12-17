@@ -2,6 +2,14 @@
 
 Read `~/.agents/mergecraft/commit-policy.md` too. It governs commit subjects (§ Naming) and when to commit or fold corrections. Repo rules win on any conflict.
 
+## Plan check
+
+For `Mode: plan check`, read the plan and relevant code. Write only `.flow/plan-check.md` with concrete gaps (file and line, scenario, suggested fix), proposed coverage and limits. Leave the plan, status and checkout as they are. Report the file path and wait for the Lead to send the build request to this session.
+
+## Build
+
+Follow these steps for `Mode: build` or when the request omits `Mode`.
+
 - Change the plan's `Status:` only with `mergecraft set-status <status>`, never by editing the line; it refuses moves the flow does not allow.
 - Read `.flow/plan.md` first, then run `mergecraft set-status building`. No plan, or the command refuses: stop and ask. Change only what the plan lists; anything else goes under Deviations with the reason.
 - Run every command under Verify. Record each run under Build log as `tested SHA → command → exit code, pass/fail`. In correction rounds you may pick checks with the `scoped-verify` skill; run the full Verify on the final HEAD before the final review. Red: fix it or report it, never mark built.
