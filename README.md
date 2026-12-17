@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/mergecraft-logo.svg" width="96" alt="Mergecraft logo" /></p>
+
 # Mergecraft
 
 Tiếng Việt: [README.vi.md](README.vi.md).
