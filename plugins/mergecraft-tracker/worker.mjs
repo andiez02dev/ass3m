@@ -5,6 +5,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { classify } from './checkout.mjs'
 import { registerActions, safePlan } from './actions.mjs'
+import { attentionQueue, counts, nextTarget, rowAgents, statusItem } from './agents.mjs'
 
 const phases = new Set(['planned', 'building', 'built', 'review-pass', 'changes'])
 const phaseLabel = {
@@ -109,9 +110,22 @@ async function testerResult(root) {
 export default async function activate(orca) {
   let snapshot = { rows: [], note: 'Loading worktrees…' }
   const classifications = new Map()
-  let lastText
+  const outcomes = new Map()
+  let lastStatus
+  let cursor
+
+  function publish(next) {
+    if (JSON.stringify(snapshot) !== JSON.stringify(next)) {
+      snapshot = next
+      orca.panels.post('tracker.changed')
+    }
+  }
+
   async function refresh() {
     let next
+    let unavailable = false
+    const observedOutcomes = new Map(outcomes)
+    const listedTerminals = new Set()
     try {
       const [list, context] = await Promise.all([
         orca.host.call('workspace.list'), orca.host.call('workspace.readContext')
@@ -164,32 +178,49 @@ export default async function activate(orca) {
           rows.unshift(row)
         } else rows.push(row)
       }
+      await Promise.all(rows.map(async row => {
+        try {
+          const { agents } = await orca.host.call('agents.list', { workspaceId: row.id })
+          row.agents = rowAgents(agents, outcomes)
+          for (const agent of row.agents) listedTerminals.add(agent.terminalId)
+        } catch {
+          row.agents = null
+          unavailable = true
+        }
+      }))
       if (projectId && selectedBase) {
         const matches = rows.filter(row => row.projectId === projectId && row.branch === selectedBase)
         if (matches.length === 1 && !matches[0].selected) matches[0].base = true
       }
       next = { selection: selection ?? null, projectId, project: worktrees.get(selectedPath)?.project ?? null, rows,
         note: list.truncated ? 'Orca returned a partial workspace list.' : '' }
+      if (!unavailable && !list.truncated) {
+        // Keep events received after the scan started for the next refresh.
+        for (const [id, event] of observedOutcomes) {
+          if (!listedTerminals.has(id) && outcomes.get(id) === event) outcomes.delete(id)
+        }
+      }
     } catch {
       next = { rows: [], note: 'Orca workspace list unavailable.' }
     }
     const first = next.rows[0]
-    const text = first?.selected ? 'Mergecraft · ' + first.label : 'Mergecraft'
-    if (text !== lastText) {
-      await orca.host.call('statusBar.update', { id: 'phase', text })
-      lastText = text
+    const total = counts(next.rows)
+    const status = statusItem(first?.selected ? first : null, total)
+    const serialized = JSON.stringify(status)
+    if (serialized !== lastStatus) {
+      await orca.host.call('statusBar.update', { id: 'phase', ...status })
+      lastStatus = serialized
     }
-    if (JSON.stringify(snapshot) !== JSON.stringify(next)) {
-      snapshot = next
-      orca.panels.post('tracker.changed')
-    }
+    const queue = attentionQueue(next.rows)
+    if (queue[0]?.terminalId !== cursor?.head) cursor = null
+    publish({ ...next, agents: { counts: total, next: nextTarget(queue, cursor).target, queued: queue.length, unavailable } })
   }
 
   let running
   let dirty
   function schedule() {
     dirty = true
-    if (!running) running = (async () => {
+    if (!running) running = Promise.resolve().then(async () => {
       try {
         while (dirty) {
           dirty = false
@@ -200,12 +231,59 @@ export default async function activate(orca) {
       } finally {
         running = undefined
       }
-    })()
+    })
     return running
+  }
+
+  async function focusTerminal(terminalId) {
+    try {
+      const { focused } = await orca.host.call('terminal.focus', { terminalId })
+      return focused ? { ok: true } :
+        { ok: false, tone: 'neutral', message: 'Orca did not move to that pane. Try again.' }
+    } catch {
+      return { ok: false, message: 'Orca could not focus that pane.' }
+    }
+  }
+
+  async function focusAgent(input) {
+    if (input && Object.keys(input).length === 1) {
+      if (Object.hasOwn(input, 'terminalId') && typeof input.terminalId === 'string' &&
+          snapshot.rows.some(row => row.agents?.some(agent => agent.terminalId === input.terminalId))) {
+        return focusTerminal(input.terminalId)
+      }
+      if (Object.hasOwn(input, 'workspaceId') && typeof input.workspaceId === 'string' &&
+          snapshot.rows.some(row => row.id === input.workspaceId && row.agents?.some(agent => agent.terminalId === null))) {
+        try {
+          const { opened } = await orca.host.call('workspace.open', { workspaceId: input.workspaceId })
+          if (opened) return { ok: true }
+        } catch {
+          return { ok: false, message: 'Orca could not open that worktree.' }
+        }
+        return { ok: false, tone: 'neutral', message: 'Orca did not open that worktree. Try again.' }
+      }
+    }
+    return { ok: false, tone: 'neutral', message: 'That agent is no longer available.' }
+  }
+
+  function focusNext() {
+    const queue = attentionQueue(snapshot.rows)
+    const step = nextTarget(queue, cursor)
+    cursor = step.cursor
+    if (!step.target) return { ok: false, tone: 'neutral', message: 'No agent needs you.' }
+    publish({ ...snapshot, agents: { ...snapshot.agents, next: nextTarget(queue, cursor).target } })
+    return focusTerminal(step.target.terminalId)
   }
 
   registerActions(orca)
   orca.panels.handle('tracker.get', () => snapshot)
+  orca.panels.handle('tracker.focus', focusAgent)
+  orca.panels.handle('tracker.next', focusNext)
+  orca.commands.register('tracker.next', async () => {
+    const result = await focusNext()
+    if (result.ok) return
+    orca.log('tracker.next: ' + result.message)
+    return result.message
+  })
   orca.commands.register('tracker.open', async () => {
     // Orca 1.4.311 exposes opening a named plugin panel through its CLI.
     const cli = process.env.ORCA_CLI_COMMAND || (process.platform === 'darwin' && process.resourcesPath
@@ -215,6 +293,20 @@ export default async function activate(orca) {
       { timeout: 10000 })
   })
   orca.events.on('workspace.changed', schedule)
+  // shortcut: an agent event reruns the full refresh; split an agents-only refresh if events become frequent.
+  orca.events.on('agent.status.changed', event => {
+    const { terminalId, state: paneState, mainAgent, receivedAt, sessionId } = event
+    if (typeof terminalId === 'string') {
+      const state = mainAgent?.state ?? paneState
+      const outcome = mainAgent?.outcome ?? null
+      const startedAt = mainAgent?.stateStartedAt ?? receivedAt
+      const previous = outcomes.get(terminalId)
+      if (previous && previous.paneState === paneState && previous.state === state && previous.outcome === outcome &&
+          previous.startedAt === startedAt && previous.sessionId === sessionId) return running
+      outcomes.set(terminalId, { paneState, state, outcome, startedAt, sessionId })
+    }
+    return schedule()
+  })
   timer = setInterval(schedule, 15000)
   timer.unref()
   await schedule()

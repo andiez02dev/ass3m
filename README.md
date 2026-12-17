@@ -108,14 +108,16 @@ Bundled skills: `scoped-verify`, `verification-before-completion`, `tdd`, `diagn
 
 Click **Mergecraft** in the status bar to see the selected worktree’s phase and open the right-sidebar tracker. The panel lists linked Mergecraft worktrees for the selected repository, with the selected worktree first. Selecting a primary checkout shows its repository’s linked worktrees. Choose **All worktrees** for the cross-repository list, including from Home. Each row shows the worktree name and plan phase. **Review passed** requires a PASS in that worktree’s review file for its full current commit SHA, in both the panel and the status bar. Selection changes refresh immediately. Edits made outside Orca appear on the next 15-second refresh. The tracker reads the first 16 KiB of each plan. Git identifies linked worktrees by their separate Git and common directories.
 
-From the checkout you intend to keep, with Orca 1.4.311 or newer:
+Each tracked worktree shows its agents’ live status. Click an agent chip to focus its terminal. The status bar counts agents that are waiting, blocked or failed across all tracked worktrees. Use **Next** in the Agents strip or **Mergecraft: Jump to next agent that needs you** in the Command Palette to cycle through their panes. Waiting and blocked agents come first, followed by failed agents, oldest first within each group. Finished agents appear as **Done** chips.
+
+From the checkout you intend to keep, with Orca 1.4.312 or newer:
 
 ```sh
 orca plugin inspect plugins/mergecraft-tracker --json
 orca plugin dev load plugins/mergecraft-tracker --json
 ```
 
-If plugins are off, turn them on in Orca Settings → Plugins first. Inspect the access request. The plugin requests `workspace:read` for project, workspace and terminal information and workspace change events, `workspace:write` to open plans in Orca’s editor, and `storage:own` to remember interrupted launches and prevent duplicate retries. The `trusted-worker` profile runs Node.js with your account’s access on the host. The worker reads local flow files and invokes the Orca CLI to open its own panel. To activate, run the approval command printed by Orca with the fingerprint it supplies.
+If plugins are off, turn them on in Orca Settings → Plugins first. Inspect the access request. The plugin requests `workspace:read` for project, workspace and terminal information and workspace change events, `workspace:write` to open plans and focus terminal panes, `agent:read` to list agents and receive their status changes, and `storage:own` to remember interrupted launches and prevent duplicate retries. The `trusted-worker` profile runs Node.js with your account’s access on the host. The worker reads local flow files and invokes the Orca CLI to open its own panel. To activate, run the approval command printed by Orca with the fingerprint it supplies. When updating from an earlier release, approve the new fingerprint to grant agent access.
 
 With a local Git worktree selected, use **New worktree** to enter a task name and an optional base branch. **Create and open layout** runs the installed `mergecraft new` in that repository. **Open layout** runs `mergecraft open` for the selected linked worktree, and **Open plan** opens its existing `.flow/plan.md` in Orca. If a launch may have partially completed, check Orca for the worktree and its terminals before continuing from a terminal.
 

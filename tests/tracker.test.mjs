@@ -45,14 +45,15 @@ test('one phase per local worktree, including selection from a second layout', a
   const host = { call: async (method, params) => {
     if (method === 'workspace.list') return { workspaces: rows }
     if (method === 'workspace.readContext') return selected ? { workspaceId: selected } : null
+    if (method === 'agents.list') return { agents: [] }
     assert.equal(method, 'statusBar.update')
     status = params.text
   } }
   t.after(deactivate)
   await activate({
-    host, log() {}, commands: { register(name, fn) { assert.equal(name, 'tracker.open'); openPanel = fn } },
-    events: { on(name, fn) { assert.equal(name, 'workspace.changed'); refresh = fn } },
-    panels: { handle(name, fn) { snapshot = fn }, post() {} }
+    host, log() {}, commands: { register(name, fn) { if (name === 'tracker.open') openPanel = fn } },
+    events: { on(name, fn) { if (name === 'workspace.changed') refresh = fn } },
+    panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() {} }
   })
   assert.equal(status, 'Mergecraft · Planned')
   assert.deepEqual(snapshot().selection, {
@@ -207,6 +208,164 @@ test('one phase per local worktree, including selection from a second layout', a
     if (original === undefined) delete process.env.ORCA_CLI_COMMAND
     else process.env.ORCA_CLI_COMMAND = original
   }
+})
+
+test('live agent status and focus span tracked worktrees in different repositories', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'mergecraft-agents-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', args, { stdio: 'pipe' })
+  const workspaces = []
+  for (const id of ['one', 'two']) {
+    const repo = join(root, id)
+    const task = join(root, id + '-task')
+    git('init', '-q', '-b', 'main', repo)
+    git('-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init', '--allow-empty')
+    git('-C', repo, 'worktree', 'add', '-q', '--detach', task)
+    await mkdir(join(task, '.flow'))
+    await writeFile(join(task, '.flow/plan.md'), 'Status: built\n')
+    workspaces.push({ id, name: id, path: task, projectId: id, kind: 'worktree', hostId: 'local' })
+  }
+  const agent = (terminalId, title, state, stateStartedAt) => ({ terminalId, title, state, stateStartedAt })
+  const waiting = agent('wait', 'Builder · First', 'waiting', 20)
+  const failed = agent('failed', 'Reviewer · First', 'done', 5)
+  const blocked = agent('block', 'Lead · Second', 'blocked', 10)
+  const noTerminal = agent(null, 'Tester · Second', 'done', 30)
+  const lists = { one: [waiting, failed], two: [blocked, noTerminal] }
+  const focusCalls = []
+  const opened = []
+  const logs = []
+  const agentRequests = []
+  let activeLists = 0
+  let peakLists = 0
+  const events = new Map()
+  const panels = new Map()
+  const commands = new Map()
+  let tick, status, unavailable, failFocus
+  let focused = true
+  t.mock.method(globalThis, 'setInterval', fn => {
+    tick = fn
+    return { unref() {} }
+  })
+  t.after(deactivate)
+  await activate({
+    host: { call: async (method, params) => {
+      switch (method) {
+        case 'workspace.list': return { workspaces }
+        case 'workspace.readContext': return { workspaceId: 'one' }
+        case 'agents.list':
+          assert.ok(Object.hasOwn(lists, params.workspaceId))
+          agentRequests.push(params.workspaceId)
+          peakLists = Math.max(peakLists, ++activeLists)
+          await Promise.resolve()
+          if (params.workspaceId === 'one') await Promise.resolve()
+          activeLists--
+          if (unavailable === params.workspaceId) throw new Error('rate_limited')
+          return { agents: lists[params.workspaceId] }
+        case 'statusBar.update': status = params; return
+        case 'terminal.focus':
+          focusCalls.push(params.terminalId)
+          if (failFocus) throw new Error('focus unavailable')
+          return { focused }
+        case 'workspace.open': opened.push(params.workspaceId); return { opened: true }
+        default: assert.fail(method)
+      }
+    } },
+    log: message => logs.push(message),
+    events: { on: (name, fn) => events.set(name, fn) },
+    commands: { register: (name, fn) => commands.set(name, fn) },
+    panels: { handle: (name, fn) => panels.set(name, fn), post() {} }
+  })
+  const snapshot = panels.get('tracker.get')
+  const focus = panels.get('tracker.focus')
+  const next = panels.get('tracker.next')
+  const jumpCommand = commands.get('tracker.next')
+  assert.equal(peakLists, 2, 'agent lists for separate worktrees overlap')
+  assert.deepEqual(snapshot().rows.map(row => row.id), ['one', 'two'])
+  assert.equal(status.text, 'Mergecraft · Built · 2 need you')
+  assert.equal(status.tone, 'warning')
+  const statusChanged = events.get('agent.status.changed')
+  const event = { terminalId: 'failed', state: 'working', receivedAt: 6, sessionId: 'session-1',
+    mainAgent: { state: 'done', outcome: 'failure', stateStartedAt: 5 } }
+  agentRequests.length = 0
+  await Promise.all([
+    statusChanged(event),
+    statusChanged({ ...event, receivedAt: 7 }),
+    statusChanged({ terminalId: 'block', state: 'blocked', receivedAt: 10 })
+  ])
+  await statusChanged({ ...event, receivedAt: 8 })
+  assert.deepEqual(agentRequests, ['one', 'two'], 'one scan covers the burst and later duplicate deliveries')
+  const paneChanged = { ...event, state: 'done' }
+  await statusChanged(paneChanged)
+  assert.deepEqual(agentRequests, ['one', 'two', 'one', 'two'], 'a pane state change refreshes with the same main agent')
+  await statusChanged({ ...paneChanged })
+  assert.deepEqual(agentRequests, ['one', 'two', 'one', 'two'], 'an identical pane event does not refresh again')
+  await statusChanged({ ...paneChanged, receivedAt: 15, mainAgent: { ...event.mainAgent, stateStartedAt: 15 } })
+  assert.deepEqual(agentRequests, ['one', 'two', 'one', 'two', 'one', 'two'], 'a new transition still refreshes')
+  assert.deepEqual(snapshot().rows[0].agents.map(a => a.label), ['Needs you', 'Failed'])
+  assert.deepEqual(snapshot().agents.counts, { needs: 2, failed: 1, working: 0, done: 1, stopped: 0 })
+  assert.deepEqual(status, { id: 'phase', text: 'Mergecraft · Built · 3 need you', tone: 'danger',
+    tooltip: 'Mergecraft — 2 need you · 1 failed · 1 done' })
+
+  for (const input of [null, [], {}, { terminalId: 'unknown' }, { terminalId: 1 },
+    { terminalId: 'wait', extra: true }, { workspaceId: 'unknown' }, { workspaceId: 'one' }]) {
+    assert.equal((await focus(input)).ok, false)
+  }
+  assert.deepEqual(focusCalls, [])
+  assert.deepEqual(opened, [])
+  assert.deepEqual(await focus({ workspaceId: 'two' }), { ok: true })
+  assert.deepEqual(opened, ['two'])
+  assert.deepEqual(await focus({ terminalId: 'wait' }), { ok: true })
+  assert.deepEqual(focusCalls.splice(0), ['wait'])
+  focused = false
+  assert.deepEqual(await focus({ terminalId: 'wait' }), {
+    ok: false, tone: 'neutral', message: 'Orca did not move to that pane. Try again.'
+  })
+  focused = true
+  failFocus = true
+  assert.deepEqual(await focus({ terminalId: 'wait' }), { ok: false, message: 'Orca could not focus that pane.' })
+  failFocus = false
+  focusCalls.length = 0
+
+  for (const [jump, from, to] of [
+    [next, 'block', 'wait'], [jumpCommand, 'wait', 'failed'],
+    [next, 'failed', 'block'], [next, 'block', 'wait']
+  ]) {
+    assert.equal(snapshot().agents.next.terminalId, from)
+    assert.deepEqual(await jump(), jump === jumpCommand ? undefined : { ok: true })
+    assert.equal(snapshot().agents.next.terminalId, to)
+    assert.equal(focusCalls.at(-1), from)
+  }
+  assert.deepEqual(logs, [])
+  focused = false
+  assert.equal(await jumpCommand(), 'Orca did not move to that pane. Try again.')
+  focused = true
+  lists.two = [noTerminal]
+  await tick()
+  assert.deepEqual(await next(), { ok: true })
+  assert.equal(focusCalls.at(-1), 'wait', 'a new queue head restarts the cursor')
+  unavailable = 'one'
+  await tick()
+  assert.deepEqual(snapshot().rows.map(row => row.label), ['Built', 'Built'])
+  assert.equal(snapshot().rows[0].agents, null)
+  assert.equal(snapshot().rows[1].agents[0].label, 'Done')
+  assert.equal(snapshot().agents.unavailable, true)
+  unavailable = null
+  await tick()
+  assert.equal(snapshot().rows[0].agents[1].label, 'Failed', 'a failed list does not erase a known outcome')
+  lists.one = []
+  await tick()
+  assert.deepEqual(snapshot().rows[0].agents, [])
+  assert.equal(snapshot().agents.unavailable, false)
+  assert.deepEqual(await next(), { ok: false, tone: 'neutral', message: 'No agent needs you.' })
+  assert.equal(await jumpCommand(), 'No agent needs you.')
+  assert.deepEqual(logs, [
+    'tracker.next: Orca did not move to that pane. Try again.',
+    'tracker.next: No agent needs you.'
+  ])
+  assert.deepEqual(status, { id: 'phase', text: 'Mergecraft · Built', tone: 'neutral', tooltip: 'Mergecraft — 1 done' })
+  lists.one = [failed]
+  await tick()
+  assert.equal(snapshot().rows[0].agents[0].label, 'Done', 'a removed pane does not retain its outcome')
 })
 
 test('panel actions validate the selected local repository and stop unsafe or duplicate launches', async t => {
@@ -396,6 +555,7 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
     host: { call: async (method, params) => {
       if (method === 'workspace.list') return { workspaces: [ws('base', repo), ws('current', task)] }
       if (method === 'workspace.readContext') return { workspaceId: 'current' }
+      if (method === 'agents.list') return { agents: [] }
       assert.equal(method, 'statusBar.update')
       status = params.text
     } },

@@ -1,6 +1,78 @@
 import { assert, mockHost, mount, test } from 'orca/testing'
 import * as panel from './panel'
 
+test('agent chips and Next focus panes and report unavailable status', async () => {
+  const row = { id: 'a', projectId: 'one', name: 'First task', phase: 'built', label: 'Built', agents: [] }
+  const allCounts = { needs: 1, failed: 1, working: 1, done: 1, stopped: 1 }
+  const noCounts = { needs: 0, failed: 0, working: 0, done: 0, stopped: 0 }
+  const next = { role: 'reviewer', name: 'Second task', state: 'failed', since: Date.now() - 60000 }
+  let agents = { counts: noCounts, unavailable: false, next: null, queued: 0 }
+  const calls = []
+  const host = mockHost({ requests: {
+    'tracker.get': () => ({ rows: [row], projectId: 'one', agents }),
+    'tracker.focus': input => {
+      calls.push(['focus', input])
+      return input.terminalId ? { ok: false, tone: 'neutral', message: 'Try again.' } : { ok: true }
+    },
+    'tracker.next': () => {
+      calls.push(['next'])
+      return { ok: true }
+    }
+  } })
+  const view = await mount(panel, { host })
+  const button = text => ({ type: 'Button', text })
+  assert.equal(view.find({ text: 'Agents' }), null)
+  row.agents = [
+    { terminalId: '1', role: 'builder', label: 'Needs you', state: 'needs', title: 'Builder · First task' },
+    { terminalId: '2', role: 'reviewer', label: 'Failed', state: 'failed' },
+    { terminalId: '3', role: 'tester', label: 'Working', state: 'working' },
+    { terminalId: '4', role: 'lead', label: 'Stopped', state: 'stopped' },
+    { terminalId: null, role: 'codex', label: 'Done', state: 'done' }
+  ]
+  agents = { counts: allCounts, unavailable: true, next, queued: 2 }
+  await view.post('tracker.changed')
+  for (const [text, tone] of [
+    ['builder · Needs you', 'warning'], ['reviewer · Failed', 'danger'], ['tester · Working', 'accent'],
+    ['lead · Stopped', 'neutral'], ['codex · Done', 'success']
+  ]) {
+    assert.equal(view.find(button(text))?.props.tone, tone)
+    assert.equal(view.find(button(text))?.props.variant, 'outline')
+  }
+  const jump = button('Next: reviewer · Second task')
+  assert.equal(view.find(jump)?.props.tone, 'danger')
+  assert.match(view.find(jump)?.props.tooltip, /2 in queue/)
+  assert.equal(view.find({ type: 'RelativeTime' })?.props.at, next.since)
+  assert.equal(view.find({ type: 'RelativeTime' })?.props.format, 'duration')
+  assert.ok(view.findAll({ type: 'Text' }).some(element => /^Failed\b/.test(element.text)))
+  agents = { ...agents, next: { ...next, state: 'needs' } }
+  await view.post('tracker.changed')
+  assert.equal(view.find({ type: 'RelativeTime' })?.props.format, 'duration')
+  assert.ok(view.findAll({ type: 'Text' }).some(element => /^Waiting\b(?! since\b)/.test(element.text)))
+  assert.ok(view.find({ text: '1 needs you · 1 failed · 1 working · 1 done · 1 stopped' }))
+  assert.ok(view.find({ text: 'Some agent status is unavailable.' }))
+  await view.press(button('builder · Needs you'))
+  const controls = view.tree().children[1]
+  assert.equal(controls.children[1]?.type, 'Callout')
+  assert.equal(controls.children[1]?.props.tone, 'neutral')
+  assert.ok(view.find({ text: 'Try again.' }))
+  await view.press(button('codex · Done'))
+  assert.equal(view.find({ type: 'Callout' }), null)
+  await view.press(button('builder · Needs you'))
+  assert.ok(view.find({ text: 'Try again.' }))
+  await view.press(jump)
+  assert.equal(view.find({ type: 'Callout' }), null)
+  assert.deepEqual(calls, [
+    ['focus', { terminalId: '1' }], ['focus', { workspaceId: 'a' }], ['focus', { terminalId: '1' }], ['next']
+  ])
+  agents = { counts: { ...noCounts, done: 1 }, unavailable: false, next: null, queued: 0 }
+  await view.post('tracker.changed')
+  assert.equal(view.find(button('No agent needs you'))?.props.disabled, true)
+  assert.equal(view.find({ text: 'Some agent status is unavailable.' }), null)
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  await view.unmount()
+})
+
 test('an open panel follows the active repo and makes All worktrees an explicit choice', async () => {
   const rows = [
     { id: 'a', projectId: 'one', name: 'First task', phase: 'planned', label: 'Planned', project: 'Repo' },
