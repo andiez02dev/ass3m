@@ -24,15 +24,33 @@ test('agent chips and Next focus panes and report unavailable status', async () 
   const button = text => ({ type: 'Button', text })
   const toggle = label => ({ type: 'IconButton', label })
   const agentsBar = () => view.tree().children[1]
+  const textOf = node => typeof node === 'string' ? node : (node?.children || []).map(textOf).filter(Boolean).join('')
   assert.equal(view.find(toggle('Show agents')), null)
-  agents = { ...agents, counts: { ...noCounts, working: 2, done: 3 } }
+
+  agents = { counts: noCounts, unavailable: true, next: null, queued: 0 }
+  await view.post('tracker.changed')
+  assert.ok(view.find(toggle('Show agents')))
+  assert.ok(view.find({ text: 'No agent needs you' }))
+  assert.ok(view.find({ text: 'Status partial' }))
+  assert.equal(view.find({ text: 'Some agent status is unavailable.' }), null)
+  await view.press(toggle('Show agents'))
+  assert.equal(view.find({ text: 'Status partial' }), null)
+  assert.equal(agentsBar().children[1]?.type, 'Separator')
+  assert.ok(view.find({ text: 'Some agent status is unavailable.' }))
+  assert.equal(view.find({ text: 'No active agents.' }), null)
+  await view.press(toggle('Hide agents'))
+
+  agents = { ...agents, unavailable: false, counts: { ...noCounts, working: 2, done: 3 } }
   await view.post('tracker.changed')
 
   assert.ok(view.find({ text: 'No agent needs you' }))
   assert.ok(view.find({ text: '2 working · 3 done' }))
+  assert.equal(view.find({ text: 'Status partial' }), null)
   assert.equal(agentsBar().type, 'Box')
   assert.equal(agentsBar().props.border, true)
   assert.equal(agentsBar().props.background, 'none')
+  const headerLeft = agentsBar().children[0].children[0]
+  assert.equal(headerLeft.children[1].props.gap, 'sm')
   other.agents = [{ terminalId: '0', role: 'builder', label: 'Working', state: 'working' }]
   row.agents = [
     { terminalId: '1', role: 'builder', label: 'Needs you', state: 'needs', title: 'Builder · First task' },
@@ -46,35 +64,70 @@ test('agent chips and Next focus panes and report unavailable status', async () 
   for (const [text, tone, variant, icon] of [
     ['builder · Needs you', 'warning', 'solid', 'bell'],
     ['reviewer · Failed', 'danger', 'solid', 'error'],
-    ['tester · Working', 'accent', 'outline', 'activity'],
+    ['tester · Working', 'accent', 'ghost', 'activity'],
     ['lead · Stopped', 'neutral', 'ghost', 'stop'],
     ['codex · Done', 'neutral', 'ghost', 'check']
   ]) {
     const props = view.find(button(text))?.props
     assert.deepEqual([props?.tone, props?.variant, props?.icon], [tone, variant, icon])
   }
+  const firstRowChips = view.tree().children[2].children[2].children[2].children
+  assert.equal(firstRowChips[0].type, 'Button')
+  assert.equal(firstRowChips[2].type, 'Box')
+  assert.deepEqual([firstRowChips[2].props.radius, firstRowChips[2].props.border, firstRowChips[2].props.background],
+    ['sm', 'accent', 'accent'])
+  assert.equal(firstRowChips[2].children[0].type, 'Button')
   assert.equal(agentsBar().props.border, 'warning')
   assert.equal(agentsBar().props.background, 'warning')
-  const jump = button('Next: reviewer · Second task')
+  const jump = button('Next: reviewer')
+  assert.equal(view.find(button('Next: reviewer · Second task')), null)
   assert.equal(view.find(jump)?.props.tone, 'danger')
-  assert.match(view.find(jump)?.props.tooltip, /2 in queue/)
+  assert.equal(view.find(jump)?.props.size, 'xs')
+  assert.equal(view.find(jump)?.props.tooltip, 'Focus reviewer · Second task (2 in queue)')
+  const nextGroup = agentsBar().children[0].children[1]
+  assert.deepEqual([nextGroup.props.maxWidth, nextGroup.props.minWidth, nextGroup.props.wrap], ['100%', 0, true])
+  assert.equal(nextGroup.children[1].type, 'Button')
+  const nextNameBox = nextGroup.children[2]
+  assert.deepEqual([nextNameBox.type, nextNameBox.props.grow, nextNameBox.props.minWidth, nextNameBox.props.maxWidth],
+    ['Box', true, 0, '100%'])
+  assert.deepEqual(
+    [nextNameBox.children[0].type, nextNameBox.children[0].props.size, nextNameBox.children[0].props.muted, nextNameBox.children[0].props.truncate, nextNameBox.children[0].children[0]],
+    ['Text', 'xs', true, true, 'Second task']
+  )
   assert.equal(view.find({ type: 'RelativeTime' })?.props.at, next.since)
   assert.equal(view.find({ type: 'RelativeTime' })?.props.format, 'duration')
   assert.ok(view.findAll({ type: 'Text' }).some(element => /^Failed\b/.test(element.text)))
-  agents = { ...agents, next: { ...next, state: 'needs' } }
+  agents = { ...agents, next: { ...next, name: 'feature/APP-9691-companion-video-call', state: 'needs' } }
   await view.post('tracker.changed')
   assert.equal(view.find(jump)?.props.tone, 'warning')
+  assert.equal(view.find(jump)?.props.tooltip, 'Focus reviewer · feature/APP-9691-companion-video-call (2 in queue)')
+  assert.equal(agentsBar().children[0].children[1].children[2].children[0].children[0], 'feature/APP-9691-companion-video-call')
+  assert.equal(agentsBar().children[0].children[1].children[2].children[0].props.truncate, true)
   assert.equal(view.find({ type: 'RelativeTime' })?.props.format, 'duration')
   assert.ok(view.findAll({ type: 'Text' }).some(element => /^Waiting\b(?! since\b)/.test(element.text)))
   assert.ok(view.find({ text: '1 needs you · 1 failed' }))
+  assert.equal(view.find({ text: 'Status partial' }), null)
   assert.equal(view.find({ text: 'Some agent status is unavailable.' }), null)
+  assert.equal(agentsBar().children.some(child => child.type === 'Separator'), false)
   await view.press(toggle('Show agents'))
-  const drawer = agentsBar().children.slice(1)
-  assert.deepEqual(drawer.slice(0, 4).map(item => item.children[0].children.join('')),
+  assert.equal(agentsBar().children[1]?.type, 'Separator')
+  const activeStack = agentsBar().children[2]
+  assert.equal(activeStack?.type, 'Stack')
+  assert.equal(activeStack.children.length, 4)
+  for (const item of activeStack.children) {
+    assert.deepEqual([item.type, item.props.direction, item.props.wrap, item.props.align, item.props.gap],
+      ['Box', 'row', true, 'center', 'xs'])
+    const [chipTrack, nameTrack] = item.children
+    assert.deepEqual([chipTrack.props.minWidth, chipTrack.props.maxWidth, chipTrack.props.align], [136, '100%', 'start'])
+    assert.deepEqual([nameTrack.props.grow, nameTrack.props.minWidth, nameTrack.props.maxWidth], [true, 110, '100%'])
+    assert.equal(nameTrack.children[0].props.truncate, true)
+  }
+  assert.deepEqual(activeStack.children.map(item => textOf(item.children[0])),
     ['builder · Needs you', 'reviewer · Failed', 'builder · Working', 'tester · Working'])
-  assert.deepEqual(drawer.slice(0, 4).map(item => item.children[1].children.join('')),
+  assert.deepEqual(activeStack.children.map(item => textOf(item.children[1])),
     ['First task', 'First task', 'Alpha task', 'First task'])
-  assert.equal(drawer[4].children.join(''), '1 done · 1 stopped')
+  assert.equal(view.find({ text: '1 done · 1 stopped' }), null)
+  assert.ok(view.find({ text: '2 working · 1 done · 1 stopped' }))
   assert.ok(view.find({ text: 'Some agent status is unavailable.' }))
   await view.press(button('builder · Needs you'))
   const controls = view.tree().children[0]
@@ -91,10 +144,16 @@ test('agent chips and Next focus panes and report unavailable status', async () 
   assert.deepEqual(calls, [
     ['focus', { terminalId: '1' }], ['focus', { workspaceId: 'a' }], ['focus', { terminalId: '1' }], ['next']
   ])
+  other.agents = []
+  row.agents = [{ terminalId: null, role: 'codex', label: 'Done', state: 'done' }]
   agents = { counts: { ...noCounts, done: 1 }, unavailable: false, next: null, queued: 0 }
   await view.post('tracker.changed')
   assert.ok(view.find({ type: 'Text', text: 'No agent needs you' }))
   assert.equal(view.find({ text: 'Some agent status is unavailable.' }), null)
+  await view.press(toggle('Show agents'))
+  assert.equal(agentsBar().children[1]?.type, 'Separator')
+  assert.ok(view.find({ text: 'No active agents.' }))
+  assert.equal(view.findAll({ type: 'Text', text: '1 done' }).length, 1)
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   await view.unmount()
@@ -113,6 +172,7 @@ test('an open panel follows the active repo and makes All worktrees an explicit 
   assert.ok(!shows('First task') && !shows('Second task'))
   await view.press({ text: 'All worktrees' })
   assert.ok(shows('First task') && shows('Second task'))
+  assert.ok(!shows('Worktree'))
   assert.equal(view.find({ type: 'Badge', text: 'Built' })?.props.tone, 'neutral')
   for (const [phase, label, badgeText, tone] of [
     ['changes', 'Changes requested', 'Changes requested', 'warning'],
@@ -149,11 +209,14 @@ test('an open panel follows the active repo and makes All worktrees an explicit 
         Object.assign(rows[1], { tester })
         await view.post('tracker.changed')
         assert.equal(view.find({ type: 'Badge', text })?.props.tone, tone)
+        assert.ok(shows('Phase') && shows('Tester'))
         assert.ok(shows('Passed'))
       }
       delete rows[1].tester
       await view.post('tracker.changed')
-      assert.ok(shows('—'))
+      assert.ok(!shows('—'))
+      assert.ok(!shows('Tester'))
+      assert.ok(shows('Phase'))
       assert.equal(view.findAll({ type: 'Badge', text: /^(Review|Tester) / }).length, 0)
     }
     if (id === 'empty') assert.ok(shows('No Mergecraft worktrees in this repository.'))
@@ -174,7 +237,9 @@ test('All worktrees keeps repository and row order across selection changes', as
   ]
   const snapshot = { projectId: 'two', project: 'Repo', rows }
   const view = await mount(panel, { host: mockHost({ requests: { 'tracker.get': () => snapshot } }) })
-  const headings = () => view.findAll({ type: 'Heading' }).map(element => element.text)
+  const headings = () => view.findAll({ type: 'Text' })
+    .filter(el => el.props.weight === 'semibold' && (el.props.size === 'md' || el.props.size === 'sm'))
+    .map(element => element.text)
   const names = () => view.findAll({ text: /^[A-E]$/ }).map(element => element.text)
   assert.deepEqual(names(), ['C', 'D'])
   await view.press({ type: 'Link', text: 'All worktrees' })
@@ -184,9 +249,21 @@ test('All worktrees keeps repository and row order across selection changes', as
     rows[2].selected = projectId === 'two'
     Object.assign(rows[1], { selected: projectId === 'one' })
     await view.post('tracker.changed')
+    assert.equal(view.findAll({ type: 'Heading' }).length, 0)
     assert.deepEqual(headings(), ['All worktrees', 'Repo · one', 'Repo · two', 'Repository · three'])
     assert.deepEqual(names(), ['A', 'B', 'C', 'D', 'E'])
     assert.equal(view.findAll({ text: 'Base' }).length, 1)
+    for (const groupBox of view.tree().children[1].children) {
+      assert.equal(groupBox.type, 'Box')
+      assert.equal(groupBox.props.background, 'card')
+      assert.equal(groupBox.props.minWidth, 0)
+      assert.equal(groupBox.children[0].props.minWidth, 0)
+      const groupHeading = groupBox.children[0].children[0]
+      assert.deepEqual(
+        [groupHeading.type, groupHeading.props.size, groupHeading.props.weight, groupHeading.props.truncate],
+        ['Text', 'sm', 'semibold', true]
+      )
+    }
   }
   await view.press({ type: 'Link', text: 'Current repository' })
   assert.deepEqual(view.errors, [])
@@ -194,11 +271,24 @@ test('All worktrees keeps repository and row order across selection changes', as
   await view.unmount()
 })
 
-test('worktree rows keep stable order, aligned columns, and open on name press', async () => {
+test('worktree rows keep stable order, uniform vertical layout, and open on name press', async () => {
   const rows = [
     { id: 'a', projectId: 'one', project: 'Repo', name: 'A', phase: 'planned', label: 'Planned', selected: true },
-    { id: 'b', projectId: 'one', project: 'Repo', name: 'B', phase: 'built', label: 'Built', base: true },
-    { id: 'c', projectId: 'one', project: 'Repo', name: 'C', phase: 'changes', label: 'Changes requested' }
+    { id: 'b', projectId: 'one', project: 'Repo', name: 'B', phase: 'built', label: 'Built', tester: 'PASS', base: true },
+    {
+      id: 'c',
+      projectId: 'one',
+      project: 'Repo',
+      name: 'feature/APP-9691-companion-video-call',
+      phase: 'changes',
+      label: 'Changes requested',
+      tester: 'BLOCKED (outdated)',
+      agents: [
+        { terminalId: 't1', role: 'lead', label: 'Working', state: 'working' },
+        { terminalId: 't2', role: 'builder', label: 'Needs you', state: 'needs' },
+        { terminalId: 't3', role: 'reviewer', label: 'Done', state: 'done' }
+      ]
+    }
   ]
   const calls = []
   let focusReply = { ok: true }
@@ -212,37 +302,73 @@ test('worktree rows keep stable order, aligned columns, and open on name press',
   const view = await mount(panel, { host })
   const textOf = node => typeof node === 'string' ? node : (node.children || []).map(textOf).filter(Boolean).join(' ')
   const listNodes = () => view.tree().children[1].children
+  const collectBoxes = node => {
+    if (!node || typeof node === 'string') return []
+    return [...(node.type === 'Box' ? [node] : []), ...(node.children || []).flatMap(collectBoxes)]
+  }
 
   for (const selectedId of ['a', 'b', 'c']) {
     for (const row of rows) row.selected = row.id === selectedId
     await view.post('tracker.changed')
-    assert.deepEqual(view.findAll({ text: /^[A-C]$/ }).map(element => element.text), ['A', 'B', 'C'])
+    assert.equal(view.find({ text: 'Worktree' }), null)
+    assert.deepEqual(
+      view.findAll({ text: /^(A|B|feature\/APP-9691-companion-video-call)$/ }).reduce((acc, el) =>
+        acc.at(-1) === el.text ? acc : [...acc, el.text], []),
+      ['A', 'B', 'feature/APP-9691-companion-video-call']
+    )
     const items = listNodes()
-    assert.equal(items.length, 4)
+    const rowBoxes = items.filter(node => node.type === 'Box')
+    const separators = items.filter(node => node.type === 'Separator')
+    assert.equal(rowBoxes.length, 3)
+    assert.equal(separators.length, selectedId === 'b' ? 0 : 1)
     assert.equal(view.findAll({ type: 'Badge', text: 'Current' }).length, 1)
     assert.equal(view.find({ type: 'Badge', text: 'Current' })?.props.tone, 'accent')
     assert.equal(view.findAll({ type: 'Badge', text: 'Base' }).length, 1)
     assert.equal(view.find({ type: 'Badge', text: 'Base' })?.props.tone, 'neutral')
 
-    for (const [index, item] of items.entries()) {
-      const [accent, inner] = item.children
-      const [worktreeCell, statusPair] = inner.children
-      const [phaseCell, testerCell] = statusPair.children
-      const isSelected = index > 0 && rows[index - 1].selected
-      assert.equal(item.props.background, isSelected ? 'muted' : 'none')
-      assert.equal(accent.props.width, 3)
-      assert.equal(accent.props.background, isSelected ? 'accent' : 'none')
-      assert.equal(worktreeCell.props.minWidth, 160)
-      assert.equal(phaseCell.props.width, 120)
-      assert.equal(testerCell.props.width, 112)
-      if (index === 0) {
-        assert.equal(textOf(worktreeCell), 'Worktree')
-        assert.equal(textOf(phaseCell), 'Phase')
-        assert.equal(textOf(testerCell), 'Tester')
+    for (const [index, rowBox] of rowBoxes.entries()) {
+      const expectedRow = rows[index]
+      const isSelected = Boolean(expectedRow.selected)
+      assert.equal(rowBox.props.direction, undefined)
+      assert.deepEqual(
+        [rowBox.props.paddingX, rowBox.props.paddingY, rowBox.props.radius, rowBox.props.gap, rowBox.props.border, rowBox.props.background],
+        ['sm', 'xs', 'md', 'xs', isSelected ? 'accent' : false, isSelected ? 'accent' : 'none']
+      )
+      for (const box of collectBoxes(rowBox)) {
+        assert.notEqual(box.props?.shrink, false)
+        assert.equal(typeof box.props?.width === 'number', false)
+      }
+
+      const [titleLine, statusLine, agentsLine] = rowBox.children
+      assert.deepEqual([titleLine.type, titleLine.props.wrap, titleLine.props.align, titleLine.props.gap],
+        ['Row', true, 'center', 'xs'])
+      const nameBox = titleLine.children[0]
+      assert.deepEqual([nameBox.type, nameBox.props.maxWidth, nameBox.props.minWidth], ['Box', '100%', 0])
+      const nameText = nameBox.children[0]
+      assert.equal(nameText.type, 'Text')
+      assert.equal(nameText.props.truncate, true)
+      if (isSelected) {
+        assert.equal(nameText.props.weight, 'semibold')
+        assert.equal(nameText.children[0], expectedRow.name)
       } else {
-        const expectedRow = rows[index - 1]
-        assert.equal(textOf(worktreeCell).includes('Current'), Boolean(expectedRow.selected))
-        assert.equal(textOf(worktreeCell).includes('Base'), Boolean(expectedRow.base))
+        assert.equal(nameText.children[0].type, 'Link')
+        assert.equal(nameText.children[0].children[0], expectedRow.name)
+      }
+      assert.equal(textOf(titleLine).includes('Current'), isSelected)
+      assert.equal(textOf(titleLine).includes('Base'), Boolean(expectedRow.base))
+
+      assert.deepEqual([statusLine.type, statusLine.props.direction, statusLine.props.wrap, statusLine.props.gap],
+        ['Box', 'row', true, 'sm'])
+      assert.equal(statusLine.children.length, expectedRow.tester ? 2 : 1)
+      for (const pair of statusLine.children) {
+        assert.deepEqual([pair.type, pair.props.direction, pair.props.wrap, pair.props.gap], ['Box', 'row', true, 'xs'])
+      }
+
+      if (expectedRow.agents?.length) {
+        assert.deepEqual([agentsLine?.type, agentsLine?.props.wrap, agentsLine?.props.gap], ['Row', true, 'xs'])
+        assert.equal(agentsLine.children.length, expectedRow.agents.length)
+      } else {
+        assert.equal(agentsLine, undefined)
       }
     }
     const selectedName = rows.find(row => row.selected).name
@@ -263,6 +389,11 @@ test('worktree rows keep stable order, aligned columns, and open on name press',
   await view.press({ type: 'Link', text: 'B' })
   assert.deepEqual(calls, [{ workspaceId: 'a' }, { workspaceId: 'b' }])
   assert.equal(view.find({ type: 'Callout' }), null)
+
+  for (const row of rows) row.selected = row.id === 'a'
+  await view.post('tracker.changed')
+  await view.press({ type: 'Link', text: 'feature/APP-9691-companion-video-call' })
+  assert.deepEqual(calls, [{ workspaceId: 'a' }, { workspaceId: 'b' }, { workspaceId: 'c' }])
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
   await view.unmount()
@@ -282,21 +413,30 @@ test('Tracker actions put persistent feedback immediately below the controls', a
   } })
   const view = await mount(panel, { host })
   const button = text => ({ type: 'Button', text })
-  const actionNodes = () => view.tree().children.find(node =>
-    node.type === 'Stack' && node.children?.[0]?.type === 'Row').children.filter(node => typeof node !== 'string')
+  const actionNodes = () => view.tree().children[0].children.filter(node => typeof node !== 'string')
   const expectFeedback = (tone, message) => {
     assert.equal(actionNodes()[1]?.type, 'Callout')
     assert.equal(actionNodes()[1].props.tone, tone)
     assert.ok(view.find({ text: message }))
   }
+  assert.equal(view.find({ text: '/' }), null)
   assert.ok(view.find({ type: 'Link', text: 'All worktrees' }))
-  assert.equal(view.find({ type: 'Heading' })?.text, 'Current repository')
+  assert.equal(view.find({ type: 'Heading' }), null)
+  const titleGroup = () => actionNodes()[0].children[1].children[0]
+  const topTitle = () => titleGroup().children[0].children[0]
+  assert.deepEqual([titleGroup().props.grow, titleGroup().props.minWidth, titleGroup().props.maxWidth], [undefined, 0, '100%'])
+  assert.deepEqual([titleGroup().children[0].props.grow, titleGroup().children[0].props.shrink, titleGroup().children[0].props.minWidth], [undefined, true, 0])
+  assert.deepEqual([topTitle().type, topTitle().props.size, topTitle().props.weight, topTitle().props.truncate, topTitle().children[0]],
+    ['Text', 'md', 'semibold', true, 'Current repository'])
+  assert.equal(titleGroup().children[1].props.shrink, false)
   assert.equal(view.find({ type: 'Badge', text: '0' })?.props.tone, 'neutral')
   assert.deepEqual([
-    view.find(button('New worktree'))?.props.variant,
-    view.find(button('New worktree'))?.props.tone,
-    view.find(button('New worktree'))?.props.icon
-  ], ['solid', 'accent', 'add'])
+    view.find(button('New'))?.props.variant,
+    view.find(button('New'))?.props.tone,
+    view.find(button('New'))?.props.icon,
+    view.find(button('New'))?.props.size,
+    view.find(button('New'))?.props.tooltip
+  ], ['solid', 'accent', 'add', 'xs', 'New worktree'])
   assert.deepEqual([
     view.find(button('Plan'))?.props.variant,
     view.find(button('Plan'))?.props.icon,
@@ -307,15 +447,16 @@ test('Tracker actions put persistent feedback immediately below the controls', a
     view.find(button('Layout'))?.props.icon,
     view.find(button('Layout'))?.props.tooltip
   ], ['ghost', 'layers', 'Open layout'])
-  assert.equal(view.find(button('New worktree'))?.props.disabled, true)
+  assert.equal(view.find(button('New'))?.props.disabled, true)
   snapshot = { ...snapshot, selection, project: 'Example' }
   await view.post('tracker.changed')
-  assert.equal(view.find({ type: 'Heading' })?.text, 'Example')
+  assert.equal(topTitle().children[0], 'Example')
   await view.press({ type: 'Link', text: 'All worktrees' })
-  assert.equal(view.find({ type: 'Heading' })?.text, 'All worktrees')
+  assert.equal(view.find({ text: '/' }), null)
+  assert.equal(topTitle().children[0], 'All worktrees')
   assert.ok(view.find({ type: 'Link', text: 'Current repository' }))
   await view.press({ type: 'Link', text: 'Current repository' })
-  assert.equal(view.find({ type: 'Heading' })?.text, 'Example')
+  assert.equal(topTitle().children[0], 'Example')
   assert.equal(view.find(button('Plan'))?.props.disabled, true)
   assert.ok(view.find({ text: 'Plan unavailable.' }))
 
@@ -336,8 +477,10 @@ test('Tracker actions put persistent feedback immediately below the controls', a
   expectFeedback('neutral', reply.message)
   assert.deepEqual(requests.at(-1), { kind: 'layout', workspaceId: 'task', projectId: 'repo' })
 
-  await view.press(button('New worktree'))
+  await view.press(button('New'))
   assert.equal(requests.length, 3)
+  assert.equal(view.find(button('Create and open layout'))?.props.size, 'xs')
+  assert.equal(view.find(button('Cancel'))?.props.size, 'xs')
   await view.type({ label: 'Task name' }, 'FNX-28-add-actions')
   await view.type({ label: 'Base branch (optional)' }, 'develop')
   reply = { ok: false, tone: 'warning', message: 'The worktree was created, but the layout may be incomplete.' }
