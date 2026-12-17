@@ -2,6 +2,40 @@
 
 Bản tiếng Anh: [README.md](README.md).
 
+**Claude lập kế hoạch, Codex viết mã, bạn duyệt đúng commit đã được review.** Mergecraft đặt hai agent trong cùng một tab [Orca](https://github.com/stablyai/orca). Mỗi task có một Git worktree riêng.
+
+[![Orca với Claude làm Lead bên trái, Codex làm Builder ở giữa và Tracker hiển thị hai worktree đang triển khai bên phải](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
+
+*Từ trái sang phải — Lead, Builder và [bảng Tracker](README.md#optional-orca-tracker) tùy chọn. Bấm **Open plan** để xem kế hoạch của worktree đang chọn. Bấm vào ảnh để xem kích thước đầy đủ.*
+
+## Từ kế hoạch đến pull request
+
+```mermaid
+flowchart LR
+    L[Lead] -->|Kế hoạch| B[Builder]
+    B -->|Cần chạy app| T[Tester]
+    T -->|Kết quả| R[Reviewer hoặc Lead]
+    B -->|Commit và kiểm tra| R
+    R -->|Lead giao sửa| B
+    R -->|PASS đúng HEAD| A{Bạn duyệt}
+    A -->|Push và mở| P[PR]
+```
+
+Với thay đổi cần Reviewer độc lập, Builder soát kế hoạch một lượt trước khi viết mã. Lead hỏi bạn trước mỗi lần mở phiên Reviewer mới. Với thay đổi nhỏ, ít rủi ro, Lead có thể tự review.
+
+## Khi nào nên chọn Mergecraft, Superpowers hay gstack?
+
+| Công cụ | Phù hợp khi bạn muốn |
+| --- | --- |
+| [Superpowers](https://github.com/obra/superpowers) | Hướng dẫn agent làm việc theo quy trình từ thảo luận ý tưởng, lập kế hoạch đến viết test trước khi triển khai. |
+| [gstack](https://github.com/garrytan/gstack) | Dùng các quy trình chuyên biệt để lên kế hoạch sản phẩm, kiểm thử trên trình duyệt, review và phát hành. |
+| **Mergecraft** | Phối hợp Claude và Codex ngay trong Orca và kiểm tra commit đã review có còn là HEAD của worktree hay không. |
+
+- **Phân vai giữa các model.** Mặc định Claude lập kế hoạch và review, Codex viết mã và kiểm thử. Bạn có thể đổi model riêng cho từng vai trò.
+- **Giữ diff sạch.** Kế hoạch, yêu cầu và báo cáo nằm trong `.flow/` của từng worktree. Khi cần, Mergecraft thêm `/.flow/` vào `info/exclude` cục bộ của Git và giữ nguyên `.gitignore` của dự án.
+- **PASS gắn với SHA.** Nếu bạn commit thêm sau review, PASS cũ hết hiệu lực. Ngay cả khi SHA khớp, lệnh `review-pass` vẫn từ chối nếu còn thay đổi chưa commit hoặc lỗi chặn trong báo cáo.
+- **Tích hợp với Orca.** Mở worktree, giao sửa ngay trong pane Builder cũ và theo dõi nhiều task trên Tracker. Khi chưa bật plugin, tracker chạy dưới pane Lead.
+
 ## Cài đặt
 
 Chạy từ thư mục gốc của repo:
@@ -42,7 +76,7 @@ Mở Mergecraft cho một worktree bất kỳ đã có trong Orca:
 ~/.orca/mergecraft/layout.sh /đường/dẫn/worktree "Tên riêng"
 ```
 
-Mặc định mở **một tab: Lead bên trái, Builder (mặc định là Codex) bên phải, tracker dưới Lead**, tên `Mergecraft · <tên thư mục>`. Agent, model và effort của từng vai trò xem ở phần Model. Lead dùng luật trong `~/.agents/mergecraft/lead.md`. Hai CLI khởi động sẵn, chưa có task thì chờ bạn giao việc. Mở Mergecraft cũng thêm `/.flow/` vào file `info/exclude` dùng chung của repo (nếu `.flow/` chưa bị bỏ qua) để ghi chú riêng trong `.flow/` không lọt vào git; `.gitignore` của repo không bị sửa. Mở Mergecraft không tự chuyển focus; các terminal cũ không bị đóng hoặc đổi cấu hình.
+Mặc định mở **một tab: Lead bên trái, Builder (mặc định là Codex) bên phải**, tên `Mergecraft · <tên thư mục>`. Agent, model và effort của từng vai trò xem ở phần Model. Lead dùng luật trong `~/.agents/mergecraft/lead.md`. Hai CLI khởi động sẵn, chưa có task thì chờ bạn giao việc. Mở Mergecraft cũng thêm `/.flow/` vào file `info/exclude` dùng chung của repo (nếu `.flow/` chưa bị bỏ qua) để ghi chú riêng trong `.flow/` không lọt vào git; `.gitignore` của repo không bị sửa. Mở Mergecraft không tự chuyển focus; các terminal cũ không bị đóng hoặc đổi cấu hình.
 
 Nếu bật [Mergecraft Tracker](README.md#optional-orca-tracker), bấm **Mergecraft** trên thanh trạng thái để mở bảng tiến độ bên phải. Khi Orca báo plugin ở trạng thái running hoặc idle, `mergecraft new` và `mergecraft open` chỉ mở hai pane Lead và Builder. Khi plugin chưa chạy, Mergecraft tự mở pane tracker như cũ. Bạn vẫn có thể chạy `mergecraft track` trong terminal.
 
