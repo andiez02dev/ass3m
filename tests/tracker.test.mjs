@@ -56,33 +56,37 @@ test('one phase per local worktree, including selection from a second layout', a
     panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() {} }
   })
   assert.equal(status, 'Mergecraft · Planned')
+  assert.deepEqual(snapshot().rows.map(row => row.name), ['a', 'b', 'c'])
   assert.deepEqual(snapshot().selection, {
     workspaceId: 'a', projectId: 'r1', project: 'same repo name', linked: true, plan: true
   })
-  assert.deepEqual(snapshot().rows.map(row => row.name), ['a', 'c', 'b'])
-  async function select(id, projectId, first) {
+  const names = () => snapshot().rows.map(row => row.name)
+  const current = () => snapshot().rows.find(row => row.selected)
+  const order = ['a', 'b', 'c']
+  async function select(id, projectId, currentName) {
     selected = id
     await refresh({ context: id ? { workspaceId: id } : null })
     const state = snapshot()
     assert.equal(state.projectId, projectId)
-    if (first) {
-      assert.equal(state.rows[0].name, first)
-      assert.equal(state.rows[0].selected, true)
-    } else assert.ok(state.rows.every(row => !row.selected))
+    assert.equal(current()?.name, currentName)
+    assert.equal(state.rows.filter(row => row.selected).length, currentName ? 1 : 0)
   }
   await select('c', 'r1', 'c')
+  assert.deepEqual(names(), order)
   assert.equal(status, 'Mergecraft · Changes requested')
-  assert.equal(snapshot().rows[0].label, 'Changes requested')
-  assert.equal(snapshot().rows[0].project, 'same repo name')
+  assert.equal(current()?.label, 'Changes requested')
+  assert.equal(current()?.project, 'same repo name')
   await select('a2', 'r1', 'a')
+  assert.deepEqual(names(), order)
   await select('r1', 'r1')
+  assert.deepEqual(names(), order)
   assert.equal(status, 'Mergecraft')
   const primary = join(root, 'r1')
   git('-C', primary, 'switch', '-qc', 'feature/test')
   await tick()
   assert.equal(status, 'Mergecraft · Building')
-  assert.equal(snapshot().rows[0].name, 'feature/test')
-  assert.ok(snapshot().rows[0].selected)
+  assert.equal(current()?.name, 'feature/test')
+  assert.deepEqual(names(), [...order, 'feature/test'])
   const marked = () => snapshot().rows.filter(row => row.base).map(row => row.id)
   const plan = join(root, 'a/.flow/plan.md')
   const setBase = async base => {
@@ -144,6 +148,18 @@ test('one phase per local worktree, including selection from a second layout', a
   selected = 'missing'
   await refresh({ context: { workspaceId: selected } })
   assert.equal(status, 'Mergecraft')
+
+  const b = rows.find(row => row.id === 'b')
+  const c = rows.find(row => row.id === 'c')
+  a.name = 'APP-10-x'
+  b.name = 'app-2-y'
+  c.name = 'APP-2-y'
+  rows.push(...rows.splice(rows.indexOf(b), 1))
+  await tick()
+  assert.deepEqual(snapshot().rows.map(row => row.id), ['b', 'c', 'a'])
+  a.name = 'a'
+  b.name = 'b'
+  c.name = 'c'
 
   const trace = join(root, 'git-trace')
   const oldTrace = process.env.GIT_TRACE
@@ -307,13 +323,14 @@ test('live agent status and focus span tracked worktrees in different repositori
     tooltip: 'Mergecraft — 2 need you · 1 failed · 1 done' })
 
   for (const input of [null, [], {}, { terminalId: 'unknown' }, { terminalId: 1 },
-    { terminalId: 'wait', extra: true }, { workspaceId: 'unknown' }, { workspaceId: 'one' }]) {
+    { terminalId: 'wait', extra: true }, { workspaceId: 'unknown' }, { workspaceId: 'one', extra: true }]) {
     assert.equal((await focus(input)).ok, false)
   }
   assert.deepEqual(focusCalls, [])
   assert.deepEqual(opened, [])
   assert.deepEqual(await focus({ workspaceId: 'two' }), { ok: true })
-  assert.deepEqual(opened, ['two'])
+  assert.deepEqual(await focus({ workspaceId: 'one' }), { ok: true })
+  assert.deepEqual(opened, ['two', 'one'])
   assert.deepEqual(await focus({ terminalId: 'wait' }), { ok: true })
   assert.deepEqual(focusCalls.splice(0), ['wait'])
   focused = false
@@ -544,7 +561,7 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
     '# Review — task — round 1\n\nReview type: Lead\nReviewed SHA: ' + sha + '\nDiff base: none\nVerdict: ' + verdict + '\n\nBlocking findings:\n- None\n'
   await writeFile(join(repo, '.flow/review.md'), evidence(oldBase))
   await writeFile(review, evidence(head(task)))
-  const ws = (id, path) => ({ id, path, name: id, projectId: 'project', project: 'Repo', hostId: 'local', kind: 'worktree' })
+  const ws = (id, path) => ({ id, path, name: id === 'current' ? 'task' : id, projectId: 'project', project: 'Repo', hostId: 'local', kind: 'worktree' })
   let tick, snapshot, status
   t.mock.method(globalThis, 'setInterval', fn => {
     tick = fn
@@ -563,8 +580,9 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
     panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() {} }
   })
 
+  const row = id => snapshot().rows.find(row => row.id === id)
   assert.deepEqual(snapshot().rows.map(({ id, selected, base, label }) => [id, selected, Boolean(base), label]), [
-    ['current', true, false, 'Review passed'], ['base', false, true, 'Review outdated']
+    ['base', false, true, 'Review outdated'], ['current', true, false, 'Review passed']
   ])
   assert.equal(status, 'Mergecraft · Review passed')
 
@@ -572,7 +590,7 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   review = join(task, '.flow/review-r10.md')
   await writeFile(review, evidence(head(task), 'CHANGES'))
   await tick()
-  assert.equal(snapshot().rows[0].label, 'Review unverified')
+  assert.equal(row('current').label, 'Review unverified')
   await writeFile(review, evidence(head(task)))
   await writeFile(join(task, '.flow/review-r011.md'), '')
 
@@ -582,11 +600,11 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
     commit(task, ...change)
     assert.notEqual(head(task), previous)
     await tick()
-    assert.equal(snapshot().rows[0].label, 'Review outdated')
+    assert.equal(row('current').label, 'Review outdated')
     assert.equal(status, 'Mergecraft · Review outdated')
     await writeFile(review, evidence(head(task)))
     await tick()
-    assert.equal(snapshot().rows[0].label, 'Review passed')
+    assert.equal(row('current').label, 'Review passed')
   }
 
   const sha = head(task)
@@ -602,17 +620,17 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   ]) {
     await writeFile(review, content)
     await tick()
-    assert.equal(snapshot().rows[0].label, 'Review unverified')
+    assert.equal(row('current').label, 'Review unverified')
     assert.equal(status, 'Mergecraft · Review unverified')
   }
   await rm(review)
   await symlink('absent', review)
   await tick()
-  assert.equal(snapshot().rows[0].label, 'Review unverified')
+  assert.equal(row('current').label, 'Review unverified')
   await rm(review)
   await symlink(join(repo, '.flow/review.md'), review)
   await tick()
-  assert.equal(snapshot().rows[0].label, 'Review unverified')
+  assert.equal(row('current').label, 'Review unverified')
   await rm(review)
 
   const trace = join(root, 'git-trace')
@@ -633,7 +651,7 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   await writeFile(review, evidence(sha, 'CHANGES'))
   await writeFile(trace, '')
   await tick()
-  assert.equal(snapshot().rows[1].label, 'Built')
+  assert.equal(row('base').label, 'Built')
   assert.equal(await readFile(trace, 'utf8'), '', 'warm non-review and unusable review rows should not invoke Git')
 
   await rm(join(task, '.flow/plan.md'))
@@ -646,8 +664,8 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   for (const result of ['FAIL', 'BLOCKED', 'PASS']) {
     await writeFile(latest, report(result) + `A rerun: PASS\nB untouched: ${result} at ${oldBase}\n`)
     await tick()
-    assert.equal(snapshot().rows[0].label, 'No plan')
-    assert.ok(!Object.hasOwn(snapshot().rows[1], 'tester'))
+    assert.equal(row('current').label, 'No plan')
+    assert.ok(!Object.hasOwn(row('base'), 'tester'))
     assert.equal(tester(), result)
   }
   commit(task, '--amend', '--allow-empty', '-m', 'Tester evidence becomes outdated')
