@@ -85,14 +85,16 @@ export function setup(ctx) {
 
 function worktreeRow(row) {
   const tone = { 'review-pass': 'success', changes: 'warning' }[row.phase] || 'neutral'
+  const testerTone = { PASS: 'success', FAIL: 'danger', BLOCKED: 'warning' }[row.tester] || 'neutral'
   const role = row.selected ? 'Current' : row.base ? 'Base' : null
   return <ListItem key={row.id} current={row.selected}>
-    <Row align="center" gap="xs">
+    <Row align="center" gap="xs" wrap>
       <Box grow>
         {role && <Text size="xs" weight="medium">{role}</Text>}
         <Text weight={row.selected ? 'semibold' : 'regular'}>{row.name}</Text>
       </Box>
       <Box shrink={false}><Badge tone={tone}>{row.label}</Badge></Box>
+      {row.tester && <Badge tone={testerTone}>{'Tester ' + row.tester}</Badge>}
     </Row>
   </ListItem>
 }

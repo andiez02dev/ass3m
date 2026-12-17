@@ -11,7 +11,7 @@ Round: <n>
 Previous review: <report or none>
 Previous reviewed SHA: <commit or none>
 Previous review ref: <local ref preserving that SHA before amend/rebase, or none; if unavailable review from Base SHA>
-Report: .flow/review.md
+Report: .flow/review-r<n>.md
 
 ## Scope and acceptance
 - <files/features, acceptance to check>

@@ -1,0 +1,59 @@
+name: Verify
+
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24.22.2'
+          package-manager-cache: false
+
+      - name: Show tested commit and tool versions
+        run: |
+          git rev-parse HEAD
+          git --version
+          zsh --version
+          python3 --version
+          node --version
+
+      - name: Check zsh syntax
+        run: |
+          for f in install.sh bin/mergecraft mergecraft/*.sh; do
+            zsh -n "$f" || exit 1
+          done
+
+      - name: Test Mergecraft scripts and contracts
+        run: python3 tests/verify_mergecraft.py
+
+      - name: Test Tracker worker
+        run: node --test tests/tracker.test.mjs
+
+      - name: Prepare Orca panel test runner
+        working-directory: ${{ runner.temp }}
+        run: |
+          test "$(uname -m)" = arm64
+          curl -fLsS --retry 2 -o Orca.zip https://github.com/stablyai/orca/releases/download/v1.4.312/Orca-1.4.312-arm64-mac.zip
+          echo '926eecb2fefb4b9b9b5f2cc2705911d4ae2041a05bff97c937fb4f246d493ee7  Orca.zip' | shasum -a 256 -c -
+          ditto -x -k Orca.zip extracted
+          cli="$RUNNER_TEMP/extracted/Orca.app/Contents/Resources/bin/orca"
+          version=$("$cli" --version)
+          echo "Orca $version"
+          test "$version" = 1.4.312
+
+      - name: Test Tracker panel
+        run: '"$RUNNER_TEMP/extracted/Orca.app/Contents/Resources/bin/orca" plugin test plugins/mergecraft-tracker --json'

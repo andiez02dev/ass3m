@@ -46,13 +46,13 @@ For changes that need an independent Reviewer, the Builder checks the plan once 
 
 The Lead keeps private notes outside every repo: a cross-repo lessons file (`~/.agents/mergecraft-lessons.md`) and one profile per repo with its environment, Verify and Scoped checks (`~/.agents/mergecraft-repos/<repo folder name>.md`, from `agents/mergecraft/repo-profile.template.md`); see `lead.md` § Plan and § Lessons. It also orders `.flow/pr.md` for review (§ Finish after PASS).
 
-`agents/AGENTS.md` is loaded by every Claude and Codex session. It points each Mergecraft role to `~/.agents/mergecraft/<role>.md` and points agents choosing a new worktree name to the shared naming policy. Each rule lives in one file; `tests/verify_mergecraft.py` fails if a moved rule is copied into another.
+`agents/AGENTS.md` supplies the shared rules when Claude and Codex use the installed instruction links. It points each Mergecraft role to `~/.agents/mergecraft/<role>.md` and points agents choosing a new worktree name to the shared naming policy. Each rule lives in one file; `tests/verify_mergecraft.py` fails if a moved rule is copied into another.
 
 ## Layout
 | Path | Installs to |
 |---|---|
 | `mergecraft/` | `~/.orca/mergecraft/` (layout, tracker, `models.conf`) |
-| `agents/AGENTS.md` | `~/.agents/AGENTS.md`, linked as `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
+| `agents/AGENTS.md` | `~/.agents/AGENTS.md`, with links at `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` on a fresh install |
 | `agents/mergecraft/` | `~/.agents/mergecraft/` (role files `<role>.md`, request templates `<role>-request.template.md`, plan, review and repo-profile templates, `commit-policy.md`) |
 | `skills/` | `~/.agents/skills/` and `~/.claude/skills/` |
 | `bin/mergecraft` | `~/.local/bin/mergecraft` (short commands, see below) |
@@ -60,11 +60,27 @@ The Lead keeps private notes outside every repo: a cross-repo lessons file (`~/.
 `mergecraft/` is installed whole, so it holds only runtime files; `tests/` and the READMEs are not installed.
 
 ## Install
+
+To open a layout, register the Git repository in Orca and make Git, zsh, Python 3 and the `orca` CLI available on PATH. Configure and sign in to the agent CLIs selected for your roles (Claude and Codex by default). Add `~/.local/bin` to PATH for the `mergecraft` command. Run the installer from a checkout you intend to keep when using links.
+
 ```zsh
-./install.sh                      # links to this repo; backs up replaced files, directories and links to other targets
-./install.sh --status             # show where each target points
-./install.sh --copy               # copy instead of linking
+./install.sh                         # link to this checkout
+./install.sh --copy                  # copy package files
+./install.sh --replace-instructions   # back up and replace personal instructions (also accepts --copy)
+./install.sh --status                # inspect installed and preserved entries
+./install.sh --uninstall             # remove unchanged managed entries
+./install.sh --restore <backup-id>    # restore the originals saved by this run
 ```
+
+Both install modes preserve existing personal instructions at `~/.agents/AGENTS.md`, `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, including links. When the shared file is personal, missing agent links stay absent. The installer prints each skip. Other displaced entries are backed up under their original home-relative paths in `~/.mergecraft-backups/<backup-id>/`. Use the exact ID printed during installation.
+
+### Restore a previous installation
+
+To return to personal settings, run `./install.sh --uninstall`, then `./install.sh --restore <backup-id>`. Restore also works directly over an unchanged entry installed by the selected run. It restores only that run’s displaced entries and keeps the backup. For older backups it restores recognized entries into vacant paths.
+
+Uninstall keeps edited copies, unverified entries from previous installers, and instructions needed by personal links. Conflicts print the affected paths and return a nonzero exit code. If the checkout moved or was deleted, use a compatible checkout and retain `~/.mergecraft-install/` for ownership and recovery. After interruption retry the same command. If it reports a changed entry, inspect the named live, staged and backup paths before moving anything.
+
+If you loaded the optional Tracker, unload it with `orca plugin dev unload local.mergecraft-tracker --json`.
 
 ## Commands
 `mergecraft` works in any repo registered in Orca. The repo comes from `-r <name|path>` or the current directory.
@@ -78,7 +94,7 @@ mergecraft set-status <status> [worktree]             # change the plan's Status
 mergecraft model <role> [--for cli|worker-start]      # a role's agent command or worker-start flags for this worktree (see Models)
 mergecraft status                                     # install links
 ```
-`mergecraft set-status review-pass` requires a PASS in `.flow/review.md` with the full SHA of the worktree's current HEAD.
+`mergecraft set-status review-pass` requires a clean checkout and a PASS for the full current HEAD SHA with no blocking findings. Each round preserves a new `.flow/review-r<n>.md`. The gate and both Trackers read the highest numbered round, using `.flow/review.md` only when there are no numbered reports.
 
 For a task without a ticket, use a name such as `mergecraft new explain-model-selection`. Supply the complete name. Mergecraft passes it to Orca, which applies its configured Git branch prefix. See the [naming policy](agents/mergecraft/commit-policy.md#naming) for commit and PR examples.
 
@@ -126,6 +142,18 @@ When your installed launcher includes this change, `mergecraft new` and `mergecr
 To use an existing `mergecraft-builder` Codex profile in the Builder pane, link a compatible Node executable at `${XDG_CONFIG_HOME:-$HOME/.config}/mergecraft/builder-bin/node`. Keep that directory dedicated to Node. On the next `mergecraft open` or `mergecraft new`, a Codex Builder will use that Node and `-p mergecraft-builder` if its Orca account contains `mergecraft-builder.config.toml`. Removing the Node link restores the default launch.
 
 ## Test
-`python3 tests/verify_mergecraft.py` (stubs the Orca boundary; does not run real AI sessions).
+
+Run these commands from the repository root.
+
+```sh
+for f in install.sh bin/mergecraft mergecraft/*.sh; do zsh -n "$f" || exit 1; done
+python3 tests/verify_mergecraft.py
+node --test tests/tracker.test.mjs
+orca plugin test plugins/mergecraft-tracker
+```
+
+The Python suite uses Git and zsh in temporary repositories with stub Orca and agent commands. The Tracker worker tests use Git and Node's built-in test runner. Panel tests need the Orca CLI and its bundled `orca/testing` module. They run headlessly with a mock host and require no agent sign-in or plugin activation. A live build and review round exercises the IDE, account and orchestration integration separately.
+
+The [PR workflow](.github/workflows/verify.yml) selects Node 24.22.2 and the checksum-pinned Orca 1.4.312 arm64 bundle. Check the workflow result for the tested PR commit to confirm all four checks on the hosted macOS runner.
 
 MIT licensed. `tdd` and `diagnosing-bugs` are from [mattpocock/skills](https://github.com/mattpocock/skills), `verification-before-completion` from [obra/superpowers](https://github.com/obra/superpowers), both MIT; see `THIRD_PARTY_NOTICES.md`.

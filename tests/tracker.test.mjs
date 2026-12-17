@@ -378,7 +378,7 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   git('-C', repo, 'worktree', 'add', '-qb', 'feature/current', task)
   for (const path of [repo, task]) await mkdir(join(path, '.flow'))
   const basePlan = join(repo, '.flow/plan.md')
-  const review = join(task, '.flow/review.md')
+  let review = join(task, '.flow/review.md')
   await writeFile(basePlan, 'Status: review-pass\n')
   await writeFile(join(task, '.flow/plan.md'), 'Status: review-pass\nBase branch: ' + baseBranch + '\n')
   const evidence = (sha, verdict = 'PASS') =>
@@ -408,6 +408,14 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   ])
   assert.equal(status, 'Mergecraft · Review passed')
 
+  await writeFile(join(task, '.flow/review-r9.md'), evidence(head(task)))
+  review = join(task, '.flow/review-r10.md')
+  await writeFile(review, evidence(head(task), 'CHANGES'))
+  await tick()
+  assert.equal(snapshot().rows[0].label, 'Review unverified')
+  await writeFile(review, evidence(head(task)))
+  await writeFile(join(task, '.flow/review-r011.md'), '')
+
   // A symbolic HEAD stays unchanged when a commit is made or amended on its branch.
   for (const change of [['--allow-empty', '-m', 'warm HEAD advanced'], ['--amend', '--allow-empty', '-m', 'warm HEAD amended']]) {
     const previous = head(task)
@@ -423,11 +431,13 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
 
   const sha = head(task)
   for (const content of [
+    '',
     evidence(sha, 'CHANGES'),
     evidence(sha + ' + working tree (uncommitted files)'),
     evidence(sha.slice(0, 9)),
     evidence('1'.repeat(sha.length)),
     evidence(sha).replace('Verdict: PASS', 'Verdict: PASS\nVerdict: CHANGES'),
+    '  ##\tChecks\n' + evidence(sha),
     'Blocking findings:\nReviewed SHA: ' + sha + '\nVerdict: PASS\n'
   ]) {
     await writeFile(review, content)
@@ -436,8 +446,10 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
     assert.equal(status, 'Mergecraft · Review unverified')
   }
   await rm(review)
+  await symlink('absent', review)
   await tick()
   assert.equal(snapshot().rows[0].label, 'Review unverified')
+  await rm(review)
   await symlink(join(repo, '.flow/review.md'), review)
   await tick()
   assert.equal(snapshot().rows[0].label, 'Review unverified')
@@ -463,4 +475,37 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   await tick()
   assert.equal(snapshot().rows[1].label, 'Built')
   assert.equal(await readFile(trace, 'utf8'), '', 'warm non-review and unusable review rows should not invoke Git')
+
+  await rm(join(task, '.flow/plan.md'))
+  const tester = () => snapshot().rows.find(row => row.id === 'current').tester
+  const older = join(task, '.flow/test-report-9.md')
+  const latest = join(task, '.flow/test-report-10.md')
+  const report = result => `Tested SHA: ${sha}\nResult: ${result}\n## Cases\n`
+  await writeFile(older, report('PASS'))
+  await writeFile(join(task, '.flow/test-report-011.md'), '')
+  for (const result of ['FAIL', 'BLOCKED', 'PASS']) {
+    await writeFile(latest, report(result) + `A rerun: PASS\nB untouched: ${result} at ${oldBase}\n`)
+    await tick()
+    assert.equal(snapshot().rows[0].label, 'No plan')
+    assert.ok(!Object.hasOwn(snapshot().rows[1], 'tester'))
+    assert.equal(tester(), result)
+  }
+  commit(task, '--amend', '--allow-empty', '-m', 'Tester evidence becomes outdated')
+  await tick()
+  assert.equal(tester(), 'PASS (outdated)')
+  for (const body of ['Overall result: PASS', report('invalid'), '  ## Checks\n' + report('FAIL'),
+    report('PASS').replace('Result:', 'Result: FAIL\nResult:'), report('PASS').replace(sha, '1'.repeat(40)),
+    report('PASS').replace(sha, sha.slice(0, 9)), report('PASS').replace('## Cases', 'x'.repeat(17000))]) {
+    await writeFile(latest, body)
+    await tick()
+    assert.equal(tester(), 'unverified')
+  }
+  await rm(latest)
+  await symlink(older, latest)
+  await tick()
+  assert.equal(tester(), 'unverified')
+  await rm(latest)
+  await rm(older)
+  await tick()
+  assert.equal(tester(), undefined)
 })

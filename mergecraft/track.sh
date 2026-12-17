@@ -24,20 +24,20 @@ while true; do
       ahead=$(git -C "$wt" rev-list --count "origin/$base..HEAD" 2>/dev/null)
       plan=$(awk '/^## /{exit} /^Status:/{sub(/^Status:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit}' "$wt/.flow/plan.md" 2>/dev/null)
       plan=${plan:-no plan}
-      report="$wt/.flow/review.md"
-      review=''
-      if [[ -f $report && ! -L $report && ! -L $wt/.flow ]]; then
-        review=$(awk '/^Verdict:/{sub(/^Verdict:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print; exit}' "$report" 2>/dev/null)
-      fi
-      evidence=''
-      if [[ "$plan" == review-pass || "$review" == PASS ]]; then
-        evidence=$(review_evidence "$wt")
-      fi
+      evidence=$(review_evidence "$wt")
+      case "$evidence" in
+        pass) review=PASS ;;
+        outdated) review='PASS (outdated)' ;;
+        invalid-pass) review='PASS (unverified)' ;;
+        changes) review=CHANGES ;;
+        *) review='' ;;
+      esac
       tone=$cyan
       case "$plan" in
         review-pass)
           if [[ "$evidence" == pass ]]; then tone=$green
-          else plan="review-${evidence:-unverified}"; tone=$yellow; fi ;;
+          elif [[ "$evidence" == outdated ]]; then plan=review-outdated; tone=$yellow
+          else plan=review-unverified; tone=$yellow; fi ;;
         built) tone=$green ;;
         changes) tone=$red ;;
         'no plan') tone=$dim ;;
@@ -52,13 +52,13 @@ while true; do
       if [[ -n "$review" ]]; then
         tone=$yellow
         case "$review" in
-          PASS)
-            if [[ "$evidence" == pass ]]; then tone=$green
-            else review="PASS (${evidence:-unverified})"; fi ;;
+          PASS) tone=$green ;;
           CHANGES) tone=$red ;;
         esac
         printf ' · Review %s%s%s' "$tone" "$review" "$reset"
       fi
+      tester=$(review_evidence "$wt" --tester)
+      [[ -z "$tester" ]] || printf ' · Tester %s' "$tester"
       printf ' · %s commits' "${ahead:-unavailable}"
       [[ "$base" != main ]] && printf ' · vs origin/%s' "$base"
       printf '\n\n'

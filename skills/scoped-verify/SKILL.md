@@ -1,42 +1,29 @@
 ---
 name: scoped-verify
-description: Use when reviewing or re-verifying a commit range (review rounds, re-review after fixes) to pick only the checks the diff can affect instead of the full suite. Uses only tools already in the repo; never installs packages.
+description: Use when reviewing or re-verifying a commit range to choose checks from the diff and the repository's verification commands. Uses existing tools without installing dependencies.
 ---
 
 # Scoped Verify
 
-Pick checks from the diff since the **previous reviewed SHA** (or base SHA on round 1). Never add dependencies to the project to do this.
+## Identify the change
 
-## 1. Get the scope
-```bash
-git diff --name-only <prev_reviewed_sha> <head_sha>
-```
+Run `git diff --name-status <previous_reviewed_sha> <head_sha>`. Use the task base on the first round. After a history rewrite, follow the commit policy for comparing the previous reviewed tree with the new HEAD. Trace changes through their callers, consumers and tests, including deleted or renamed paths.
 
-## 2. Choose checks
+## Select the required coverage
 
-If the plan has a `## Scoped checks` table, use it. Otherwise use this default (layout: `fe/` frontend + Python backend):
+Start with the task plan's **Scoped checks** and **Verify**. Repo rules and explicit user requirements take precedence. If a row is missing or stale, consult the repo profile and confirm its commands against the current checkout's rules, scripts and CI. Record the command source and working directory. If you cannot identify a required check, record the gap and resolve it with the Lead.
 
-The table defines required coverage, not duplicate runs. Apply step 4 before running checks, including DB changes and the final round.
+- For a component change, select its documented checks and affected tests. For documentation, check whether examples, links or other contracts have automated coverage.
+- For a mixed diff, combine the applicable rows. Follow shared interfaces, schema changes and configuration into the components or services they affect. Widen to the component suite when a test cannot be isolated, and to full Verify when the affected scope is unclear.
+- Keep the required runtimes, services, test data, worker and memory limits, and timeouts when running a subset. Stop the servers and watchers you started. Report unavailable prerequisites and any coverage they block.
+- The final round requires full Verify evidence for the final HEAD. Apply the reuse rules below before scheduling checks.
 
-| Changed paths | Run |
-|---|---|
-| Only `fe/**` | in `fe/`: `npm run lint`, `npm run typecheck`, `npx vitest run --changed <prev_reviewed_sha>` |
-| Backend `src/**` or `tests/**` | `pytest` on the matching test files (step 3), SQLite (default env) |
-| Migrations, `models`, `db/`, SQL/query code, `conftest.py`, deps or config (`pyproject.toml`, lockfiles, `Makefile`, CI) | full suite incl. Postgres (repo's full Verify) |
-| Docs / `.flow/` only | no tests; say so |
-| **Final round before merge** | full Verify from the plan, once |
+## Validate evidence and run checks
 
-Mixed diffs: union of the rows. When unsure which row applies, go one level wider.
+Compare the Build log or Tester report with raw output for the exact reviewed SHA. Check the actual commands, flags, exit codes, coverage and relevant environment. Confirm the checkout has no untested changes. A status or summary alone is insufficient. A different SHA or a relevant environment change invalidates the affected evidence.
 
-## 3. Map backend changes to tests (no plugins)
-- Changed test file → run it.
-- Changed `src/<pkg>/<path>/<mod>.py` → `tests/test_<mod>*.py` plus `grep -rl "<mod>" tests/`.
-- No match found → run the whole `tests/` on SQLite (not Postgres).
+Reuse valid results, including required service-backed checks. Independently run the riskiest scoped checks. Rerun missing or invalid checks, or a full run when repo or user rules require an independent one. A final round alone does not require a second full run. For deviations such as a lower worker count, check for omissions and timeouts before accepting the evidence.
 
-## 4. Reuse evidence
-Validate the Build log against raw logs: exact `<head_sha>`, actual commands/flags, exit codes, required test coverage and relevant environment. Confirm the checkout has no untested changes. A `built` status or summary alone is not evidence; a different SHA is not reusable evidence for this HEAD.
+## Report
 
-Reuse valid results, including full Verify/Postgres for DB changes and the final round, and independently run the riskiest scoped checks. A final round alone does not require duplicate full Verify. Rerun missing/invalid checks or those affected by code/environment changes; widen to full Verify if affected scope is unclear or explicit repo/user rules require an independent full run. Record worker-limit deviations and check coverage/timeouts before accepting them; different concurrency alone does not invalidate a complete run.
-
-## 5. Report
-List: scope (files), which row(s) chose the checks, each command + exit code + pass/fail counts, and anything skipped with the reason. Separate reused Builder evidence (SHA and log paths) from checks run by the Reviewer; never describe a reused result as a fresh run. Freshly run scoped checks count as the verification evidence required by `verification-before-completion` for this scope; claims must stay limited to that scope. Repo rules and explicit independent-run requirements override this skill.
+Record the changed paths, the rows or repository rules that selected the checks, commands, exit codes, pass/fail counts, and any skipped checks with reasons. Identify reused evidence by SHA and raw log path. List fresh Reviewer runs separately. Fresh scoped checks count as verification under `verification-before-completion` for the scope they actually exercised.

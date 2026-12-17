@@ -14,10 +14,17 @@ Work in a fresh session. Read the request, the plan if one exists, and the repo 
 
 ## Report
 
-Write a new `.flow/test-report-<n>.md` using the next unused number. Include the tested SHA, mode, and environment, including what was real and what was faked. Use this table for the cases and link to evidence where available. For a partial rerun, cite the Previous report from the request and list the untouched cases whose results still stand, with the SHA each was tested on.
+Write a new `.flow/test-report-<n>.md` using one more than the highest existing positive decimal report number without leading zeros (start at 1). Count matching names of any type and preserve prior reports. Include these two lines exactly once before the first `##` section:
+
+```text
+Tested SHA: <full tested commit SHA>
+Result: <PASS, FAIL or BLOCKED>
+```
+
+Start the body with a `##` heading. Include the tested SHA, mode, and environment, including what was real and what was faked. Use this table for the cases and link to evidence where available. For a partial rerun, cite the Previous report from the request and list the untouched cases whose results still stand, with their individual results and original tested SHA. Supersede a case only with applicable new evidence or a stated reason it no longer applies.
 
 | Case | Expected | Actual | Result | Evidence |
 | --- | --- | --- | --- | --- |
 
-Finish with the overall result (`PASS`, `FAIL` or `BLOCKED`) and what was not tested.
+Compute the header result across all applicable cases, including untouched cases. Use `FAIL` if any failed, otherwise `BLOCKED` if any are blocked or lack evidence, otherwise `PASS` only if all passed. Finish with the same overall result and what was not tested. If the run was invalidated, explain why and omit the result header.
 For `reproduce`, use `FAIL` if the bug occurs on the requested SHA, `PASS` if it does not, and `BLOCKED` if you could not determine the result.

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Check the script → Orca boundary without opening UI or calling a model."""
+import errno
 import json
 import os
 import re
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import tempfile
+import sys
 
 REPO = Path(__file__).resolve().parent.parent
 ROOT = REPO / 'mergecraft'   # runtime folder, installed as ~/.orca/mergecraft/
@@ -299,11 +302,11 @@ else: sys.exit(9)
     (flow / 'layout.sh').chmod(0o755)
     fenv = dict(env, MERGECRAFT_LISTING=json.dumps(listing), MERGECRAFT_NEW_PATH=str(wt_path))
 
-    def mergecraft_cmd(args, cwd, repo=REPO, home=home):
+    def mergecraft_cmd(args, cwd, repo=REPO, home=home, stdin=None):
         log.unlink(missing_ok=True)
         command_log.unlink(missing_ok=True)
         r = subprocess.run(['zsh', str(repo / 'bin/mergecraft'), *args], cwd=cwd, env=dict(fenv, HOME=str(home), PWD=str(cwd)),
-                           capture_output=True, text=True)
+                           input=stdin, capture_output=True, text=True)
         calls = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
         ran = [json.loads(l) for l in command_log.read_text().splitlines()] if command_log.exists() else []
         return r, calls, ran
@@ -502,8 +505,41 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
         assert frame.returncode == 0, frame.stderr
         return frame.stdout
 
+    for boundary in ['## Checks', '  ##\tChecks', '##', 'Blocking findings:']:
+        review.write_text(f'{boundary}\nVerdict: CHANGES\n')
+        frame = tracker_frame()
+        assert 'Review CHANGES' not in frame, frame
+
     review.write_text(evidence)
     assert 'review-pass · Review PASS ·' in tracker_frame()
+    review.write_text(evidence + clear)
+    review.with_name('review-r9.md').write_text(evidence + clear)
+    review = review.with_name('review-r10.md')
+    for body, displayed in [('Verdict: CHANGES\n', ' · Review CHANGES'), ('', ''), ('Verdict: INVALID\n', '')]:
+        review.write_text(body)
+        refuse_review('unverified')
+        frame = tracker_frame()
+        assert f'review-unverified{displayed} ·' in frame and 'Review PASS' not in frame, frame
+    review.unlink()
+    review.symlink_to('absent')
+    refuse_review('unverified')
+    frame = tracker_frame()
+    assert 'review-unverified ·' in frame and 'Review PASS' not in frame, frame
+    review.unlink()
+    publish = ['publish-review', '.flow/review-r10.md']
+    r, _, _ = mergecraft_cmd(publish, linked, stdin=evidence + clear)
+    assert r.returncode == 0 and review.read_text() == evidence + clear, r
+    r, _, _ = mergecraft_cmd(publish, linked, stdin='replacement')
+    assert r.returncode != 0 and review.read_text() == evidence + clear, r
+    dangling = review.with_name('review-r11.md')
+    dangling.symlink_to('absent')
+    r, _, _ = mergecraft_cmd(['publish-review', '.flow/' + dangling.name], linked, stdin='replacement')
+    assert r.returncode != 0 and dangling.is_symlink() and not dangling.exists(), r
+    dangling.unlink()
+    # A noncanonical filename does not start another round.
+    review.with_name('review-r011.md').touch()
+    r, _, _ = mergecraft_cmd(['set-status', 'review-pass'], linked)
+    assert r.returncode == 0 and 'review-pass · Review PASS ·' in tracker_frame(), r
     commit(linked)
     r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], linked)
     assert r.returncode != 0 and not calls and 'outdated' in r.stderr and linked_plan.read_text() == header.format('review-pass') + log_lines, r
@@ -516,9 +552,32 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
     frame = tracker_frame()
     assert 'review-unverified · Review CHANGES ·' in frame, frame
     review.unlink()
+    review.with_name('review-r9.md').unlink()
+    review.with_name('review.md').unlink()
     frame = tracker_frame()
     assert 'review-unverified ·' in frame and 'Review PASS' not in frame, frame
     print('PASS: tracker marks current, outdated, and unverified review evidence')
+
+    tested = git('rev-parse', 'HEAD', cwd=linked).strip()
+    previous = git('rev-parse', 'HEAD^', cwd=linked).strip()
+    older = review.with_name('test-report-9.md')
+    latest = review.with_name('test-report-10.md')
+    assert ' · Tester ' not in tracker_frame()
+    older.write_text(f'Tested SHA: {tested}\nResult: PASS\n')
+    review.with_name('test-report-011.md').touch()
+    for result in ['PASS', 'FAIL', 'BLOCKED']:
+        for sha, suffix in [(tested, ''), (previous, ' (outdated)')]:
+            latest.write_text(f'Tested SHA: {sha}\nResult: {result}\n## Cases\n')
+            assert f' · Tester {result}{suffix} ·' in tracker_frame()
+    for content in ['Overall PASS', f'## Cases\nTested SHA: {tested}\nResult: PASS',
+                    f'Tested SHA: {tested}\nResult: PASS\nResult: FAIL',
+                    'Tested SHA: ' + '0' * 40 + '\nResult: PASS']:
+        latest.write_text(content)
+        assert ' · Tester unverified ·' in tracker_frame()
+    latest.unlink()
+    latest.symlink_to(older)
+    assert ' · Tester unverified ·' in tracker_frame()
+    print('PASS: terminal shows the latest Tester result alongside the phase')
 
     # mergecraft model: the role's agent through its adapter, for a terminal (cli) or worker-start.
     def model(*args):
@@ -619,13 +678,9 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
     def fresh_install_home():
         return Path(tempfile.mkdtemp(prefix='install-', dir=sandbox))
 
-    def run_install(install_home, *args):
-        return subprocess.run(['zsh', str(REPO / 'install.sh'), *args], cwd=sandbox,
-                              env=dict(env, HOME=str(install_home)), capture_output=True, text=True)
-
-    date_stub = sandbox / 'date'
-    date_stub.write_text('#!/bin/sh\necho 20261216120000\n')
-    date_stub.chmod(0o755)
+    def run_install(install_home, *args, checkout=REPO, extra_env=None):
+        return subprocess.run(['zsh', str(checkout / 'install.sh'), *args], cwd=sandbox,
+                              env=dict(env, HOME=str(install_home), **(extra_env or {})), capture_output=True, text=True)
 
     installed_home = fresh_install_home()
     (sandbox / 'foreign.md').touch()
@@ -635,6 +690,11 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
         dst.parent.mkdir()
         dst.symlink_to(target)
     r = run_install(installed_home)
+    assert r.returncode == 0, r.stderr
+    for name, target in foreign_links.items():
+        assert os.readlink(installed_home / name) == target, ('personal link changed', name)
+    assert not (installed_home / '.mergecraft-backups').exists()
+    r = run_install(installed_home, '--replace-instructions')
     assert r.returncode == 0, r.stderr
     backups = list((installed_home / '.mergecraft-backups').glob('*'))
     assert len(backups) == 1, (r.stdout, backups)
@@ -649,19 +709,297 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
     print('PASS: installer backs up foreign and dangling links, keeps repeat installs free of backups, and reports the install')
 
     original = 'Original user instructions\n'
-    saved = {}
-    for second in [('--copy',), ()]:
-        install_home = fresh_install_home()
-        user_file = install_home / '.agents/AGENTS.md'
-        user_file.parent.mkdir()
-        user_file.write_text(original)
-        for args in [('--copy',), second]:
-            r = run_install(install_home, *args)
-            assert r.returncode == 0, (args, r.stdout, r.stderr)
-        saved[second] = [p.read_text() == original for p in
-                         (install_home / '.mergecraft-backups').glob('*/.agents/AGENTS.md')]
-    assert all(len(matches) == 2 and any(matches) for matches in saved.values()), saved
-    print('PASS: copy then copy or link in the same second keeps both backups and preserves the original')
+    home3 = fresh_install_home()
+    common = home3 / '.agents/AGENTS.md'
+    common.parent.mkdir()
+    common.write_text(original)
+    r = run_install(home3, '--copy')
+    assert r.returncode == 0 and common.read_text() == original, r
+    assert not os.path.lexists(home3 / '.codex/AGENTS.md')
+    assert not os.path.lexists(home3 / '.claude/CLAUDE.md')
+    r = run_install(home3, '--copy', '--replace-instructions')
+    assert r.returncode == 0, r
+    first, = (home3 / '.mergecraft-backups').iterdir()
+    assert (first / '.agents/AGENTS.md').read_text() == original
+    inode = common.stat().st_ino
+    assert run_install(home3, '--copy').returncode == 0
+    assert list(first.parent.iterdir()) == [first] and common.stat().st_ino == inode
+    assert run_install(home3).returncode == 0 and common.is_symlink()
+    assert len(list(first.parent.iterdir())) == 2
+    print('PASS: personal common instructions stay local; explicit replacement, repeat copy and mode change')
+
+    def ok_install(h, *args):
+        result = run_install(h, *args)
+        assert result.returncode == 0, (args, result.stdout, result.stderr)
+        return result.stdout
+
+    def refused(h, *args, mentions):
+        result = run_install(h, *args)
+        assert result.returncode != 0 and str(mentions) in result.stderr, (args, result)
+
+    # The older run cannot replace a newer successor. Uninstall keeps the originals available.
+    refused(home3, '--restore', first.name, mentions=common)
+    assert common.is_symlink() and (first / '.agents/AGENTS.md').read_text() == original
+    ok_install(home3, '--uninstall')
+    ok_install(home3, '--uninstall')
+    ok_install(home3, '--restore', first.name)
+    assert common.read_text() == original and (first / '.agents/AGENTS.md').read_text() == original
+    assert not (home3 / '.local/bin/mergecraft').exists()
+    refused(home3, '--uninstall', mentions=common)
+    assert common.read_text() == original
+    for name in foreign_links:
+        assert (installed_home / name).resolve() == REPO / 'agents/AGENTS.md'
+    ok_install(installed_home, '--restore', backups[0].name)
+    ok_install(installed_home, '--restore', backups[0].name)
+    for name, target in foreign_links.items():
+        assert os.readlink(installed_home / name) == os.readlink(backups[0] / name) == target
+    assert (installed_home / '.local/bin/mergecraft').exists()
+    print('PASS: selected restore requires vacancy or its own successor and retains backups')
+
+    edited = fresh_install_home()
+    ok_install(edited, '--copy')
+    ok_install(edited, '--status')
+    extra = edited / '.agents/skills/tdd/personal.txt'
+    extra.write_text('personal')
+    launcher = edited / '.local/bin/mergecraft'
+    launcher.write_text('my launcher')
+    alias = edited / '.claude/CLAUDE.md'
+    alias.unlink()
+    middle = edited / 'instructions'
+    middle.symlink_to('.agents/AGENTS.md')
+    alias.symlink_to('../instructions')
+    refused(edited, '--uninstall', mentions=alias)
+    assert extra.read_text() == 'personal' and launcher.read_text() == 'my launcher'
+    assert alias.read_bytes() == (REPO / 'agents/AGENTS.md').read_bytes()
+    assert not os.path.lexists(edited / '.codex/AGENTS.md')
+    assert not (edited / '.orca/mergecraft').exists()
+
+    protected_home = fresh_install_home()
+    alias = protected_home / '.claude/CLAUDE.md'
+    alias.parent.mkdir()
+    alias.symlink_to('../.agents/AGENTS.md')
+    output = ok_install(protected_home)
+    assert str(alias) in output and alias.is_symlink() and not alias.exists()
+    assert not os.path.lexists(protected_home / '.codex/AGENTS.md')
+    ok_install(protected_home, '--status')
+    print('PASS: uninstall preserves edited copies, foreign aliases and their shared referent')
+
+    for flags in [(), ('--copy',)]:
+        route_home = fresh_install_home()
+        (route_home / 'personal.md').write_text(original)
+        alias = route_home / '.claude/CLAUDE.md'
+        alias.parent.mkdir()
+        alias.symlink_to('../.local/bin/../../personal.md')
+        assert not alias.exists()
+        output = ok_install(route_home, *flags)
+        assert not alias.exists(), 'creating launcher parents activated personal instructions'
+        assert str(alias) in output and str(route_home / '.local/bin/mergecraft') in output
+        assert not (route_home / '.local').exists() and (route_home / '.orca/mergecraft').exists()
+        ok_install(route_home, '--status')
+
+    if hasattr(os, 'chflags') and hasattr(stat, 'UF_HIDDEN'):
+        flags_home = fresh_install_home()
+        dest = flags_home / '.agents/AGENTS.md'
+        dest.parent.mkdir()
+        dest.write_text(original)
+        if sys.platform == 'darwin':
+            subprocess.run(['/bin/chmod', '+a', 'everyone allow readattr', dest], check=True)
+        ok_install(flags_home, '--copy', '--replace-instructions')
+        backup, = (flags_home / '.mergecraft-backups').iterdir()
+        before = dest.lstat()
+        os.chflags(dest, before.st_flags | stat.UF_HIDDEN)
+        assert dest.lstat().st_flags & stat.UF_HIDDEN and dest.lstat().st_mtime_ns == before.st_mtime_ns
+        refused(flags_home, '--restore', backup.name, mentions=dest)
+        refused(flags_home, '--uninstall', mentions=dest)
+        assert dest.lstat().st_ino == before.st_ino and dest.lstat().st_flags & stat.UF_HIDDEN
+        assert (backup / '.agents/AGENTS.md').read_text() == original
+        assert not (flags_home / '.orca/mergecraft').exists()
+        dest.unlink()
+        ok_install(flags_home, '--restore', backup.name)
+        if sys.platform == 'darwin':
+            assert 'allow readattr' in subprocess.check_output(['/bin/ls', '-led', dest], text=True)
+        print('PASS: restore and uninstall preserve a managed copy with only a BSD flag edit')
+    else:
+        print('SKIP: BSD file flags unavailable on this platform')
+
+    attrs_home = fresh_install_home()
+    dest = attrs_home / '.agents/AGENTS.md'
+    dest.parent.mkdir()
+    dest.write_text(original)
+
+    def set_note(path, value):
+        if sys.platform == 'darwin':
+            subprocess.run(['/usr/bin/xattr', '-w', 'com.example.note', value, path], check=True, capture_output=True)
+        else:
+            os.setxattr(path, 'user.mergecraft.note', value.encode())
+
+    def note(path):
+        if sys.platform == 'darwin':
+            return subprocess.check_output(['/usr/bin/xattr', '-p', 'com.example.note', path]).rstrip(b'\n')
+        return os.getxattr(path, 'user.mergecraft.note')
+
+    try:
+        set_note(dest, 'original note')
+    except (AttributeError, OSError, subprocess.CalledProcessError) as error:
+        if isinstance(error, OSError) and error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP):
+            raise
+        if isinstance(error, subprocess.CalledProcessError) and b'not supported' not in error.stderr.lower():
+            raise
+        print('SKIP: extended attributes unavailable on disposable HOME', error)
+    else:
+        ok_install(attrs_home, '--copy', '--replace-instructions')
+        saved, = (attrs_home / '.mergecraft-backups').iterdir()
+        set_note(dest, 'edited note')
+        child = attrs_home / '.agents/skills/tdd/SKILL.md'
+        set_note(child, 'personal skill metadata')
+        refused(attrs_home, '--restore', saved.name, mentions=dest)
+        refused(attrs_home, mentions=child.parent)
+        refused(attrs_home, '--uninstall', mentions=dest)
+        assert note(dest) == b'edited note' and note(child) == b'personal skill metadata'
+        assert note(saved / '.agents/AGENTS.md') == b'original note'
+        dest.unlink()
+        ok_install(attrs_home, '--restore', saved.name)
+        assert dest.read_text() == original and note(dest) == b'original note'
+        print('PASS: managed copies retain xattr-only edits and selected restore preserves original metadata')
+
+    unsafe_home = fresh_install_home()
+    (unsafe_home / '.claude').mkdir()
+    foreign = sandbox / 'other-skills'
+    foreign.mkdir()
+    (unsafe_home / '.claude/skills').symlink_to(foreign)
+    refused(unsafe_home, mentions=unsafe_home / '.claude/skills')
+    assert not list(foreign.iterdir()) and not (unsafe_home / '.orca').exists()
+
+    legacy = fresh_install_home()
+    old = legacy / '.mergecraft-backups/20261216120000-abcdef'
+    (old / '.agents').mkdir(parents=True)
+    (old / '.agents/AGENTS.md').write_text('legacy')
+    (old / '.mystery').write_text('unknown')
+    refused(legacy, '--restore', old.name, mentions='.mystery')
+    assert (legacy / '.agents/AGENTS.md').read_text() == 'legacy'
+    (legacy / '.agents/AGENTS.md').write_text('edited')
+    refused(legacy, '--restore', old.name, mentions=legacy / '.agents/AGENTS.md')
+    assert (legacy / '.agents/AGENTS.md').read_text() == 'edited'
+    assert not (legacy / '.mystery').exists() and (old / '.mystery').is_file()
+    for selector in ('..', '/tmp/run', old.name + '/', ''):
+        refused(legacy, '--restore', selector, mentions='Usage:')
+    print('PASS: unsafe ancestors and selectors are refused; legacy restore uses vacant known destinations')
+
+    legacy_install = fresh_install_home()
+    legacy_link = legacy_install / '.orca/mergecraft'
+    legacy_link.parent.mkdir()
+    legacy_link.symlink_to(REPO / 'mergecraft')
+    legacy_file = legacy_install / '.agents/AGENTS.md'
+    legacy_file.parent.mkdir()
+    shutil.copy2(REPO / 'agents/AGENTS.md', legacy_file)
+    ok_install(legacy_install)
+    refused(legacy_install, '--uninstall', mentions=legacy_file)
+    assert os.readlink(legacy_link) == str(REPO / 'mergecraft')
+    assert legacy_file.read_bytes() == (REPO / 'agents/AGENTS.md').read_bytes()
+    assert not os.path.lexists(legacy_install / '.codex/AGENTS.md')
+
+    mixed = fresh_install_home()
+    claude = mixed / '.claude/CLAUDE.md'
+    claude.mkdir(parents=True)
+    (claude / 'personal').write_text(original)
+    ok_install(mixed, '--copy', '--replace-instructions')
+    backup, = (mixed / '.mergecraft-backups').iterdir()
+    assert (backup / '.claude/CLAUDE.md/personal').read_text() == original
+    claude.unlink()
+    claude.write_text('later edit')
+    refused(mixed, '--restore', backup.name, mentions=claude)
+    assert claude.read_text() == 'later edit' and (backup / '.claude/CLAUDE.md/personal').read_text() == original
+    print('PASS: pre-receipt matches remain unowned and edited instruction successors survive restore')
+
+    checkout = sandbox / 'disposable-install-checkout'
+    shutil.copytree(REPO, checkout, ignore=shutil.ignore_patterns('.git', '.flow'))
+    linked_home = fresh_install_home()
+    assert run_install(linked_home, checkout=checkout).returncode == 0
+    shutil.rmtree(checkout)
+    dangling = linked_home / '.local/bin/mergecraft'
+    assert dangling.is_symlink() and not dangling.exists()
+    ok_install(linked_home, '--uninstall')
+    assert not os.path.lexists(dangling)
+
+    # Stop the child process precisely between saving the original and publishing the replacement.
+    injection = sandbox / 'interrupted-install'
+    injection.mkdir()
+    wrapper = injection / 'python3'
+    wrapper.write_text('#!' + shutil.which('python3') + '\n' + """import os, sys
+from pathlib import Path
+def interrupt(event, args):
+    home = Path(os.environ['HOME'])
+    if '--restore' in sys.argv:
+        if os.environ.get('STOP_AFTER_PUBLISH'):
+            if event == 'os.rename' and list(home.glob('.mergecraft-install/*/previous')):
+                os._exit(71)
+        elif event == 'ctypes.dlopen' and list(home.glob('.mergecraft-install/*/new')):
+            os._exit(71)
+    elif event == 'ctypes.dlopen' and not os.path.lexists(home / '.agents/AGENTS.md'):
+        if list(home.glob('.mergecraft-backups/*/.agents/AGENTS.md')):
+            os._exit(71)
+sys.addaudithook(interrupt)
+sys.argv = sys.argv[sys.argv.index('-'):]
+exec(sys.stdin.read())
+""")
+    wrapper.chmod(0o755)
+    for concurrent in (False, True):
+        interrupted = fresh_install_home()
+        dest = interrupted / '.agents/AGENTS.md'
+        dest.parent.mkdir()
+        dest.write_text(original)
+        result = run_install(interrupted, '--replace-instructions', extra_env={'PATH': str(injection) + os.pathsep + env['PATH']})
+        assert result.returncode == 71 and not os.path.lexists(dest), result
+        saved, = interrupted.glob('.mergecraft-backups/*/.agents/AGENTS.md')
+        assert saved.read_text() == original
+        if concurrent:
+            dest.write_text('new occupant')
+            refused(interrupted, '--replace-instructions', mentions=dest)
+            assert dest.read_text() == 'new occupant' and saved.read_text() == original
+        else:
+            ok_install(interrupted, '--replace-instructions')
+            assert dest.is_symlink() and saved.read_text() == original
+            assert len(list(interrupted.glob('.mergecraft-backups/*/.agents/AGENTS.md'))) == 1
+    print('PASS: uninstall after checkout deletion; interrupted install retries safely or preserves concurrent edits')
+
+    for scenario in ('unchanged', 'changed stage', 'published'):
+        interrupted = fresh_install_home()
+        live = interrupted / '.agents/AGENTS.md'
+        live.parent.mkdir()
+        live.write_text(original)
+        ok_install(interrupted, '--copy', '--replace-instructions')
+        backup, = interrupted.glob('.mergecraft-backups/*/.agents/AGENTS.md')
+        restore = ('--restore', backup.parents[1].name)
+        live_inode = live.lstat().st_ino
+        backup_inode = backup.stat().st_ino
+        inject = {'PATH': str(injection) + os.pathsep + env['PATH'], 'STOP_AFTER_PUBLISH': ''}
+        if scenario == 'published':
+            inject['STOP_AFTER_PUBLISH'] = '1'
+        result = run_install(interrupted, *restore, extra_env=inject)
+        assert result.returncode == 71, result
+        receipt = interrupted / '.mergecraft-install/state.json'
+        pending = receipt.read_bytes()
+        if scenario == 'published':
+            published_inode = live.stat().st_ino
+            assert published_inode != live_inode and live.read_text() == original
+            ok_install(interrupted, *restore)
+            assert live.stat().st_ino == published_inode
+        else:
+            assert live.lstat().st_ino == live_inode
+            staged, = receipt.parent.glob('*/new')
+            if scenario == 'changed stage':
+                staged.chmod(staged.stat().st_mode ^ stat.S_IXUSR)
+                altered = staged.stat()
+                refused(interrupted, *restore, mentions=live)
+                assert os.path.lexists(live) and live.lstat().st_ino == live_inode, 'retry displaced the live successor'
+                assert not os.path.lexists(staged.with_name('previous')) and receipt.read_bytes() == pending
+                assert staged.stat().st_ino == altered.st_ino and staged.stat().st_mode == altered.st_mode
+                assert staged.read_text() == original
+            else:
+                ok_install(interrupted, *restore)
+                assert live.read_text() == original
+        assert backup.read_text() == original and backup.stat().st_ino == backup_inode
+    print('PASS: interrupted restore verifies the staged original before moving the live successor')
 
     for args, want in [(('--help',), 0), (('-h',), 0), (('--stauts',), 1), (('--copy', 'extra'), 1), (('',), 1)]:
         install_home = fresh_install_home()
@@ -765,6 +1103,10 @@ for name, text in texts.items():
         assert (installed[prefix] / name_ref).exists(), (name, prefix + name_ref)
 for role in ['builder', 'tester', 'reviewer']:
     assert f'~/.agents/mergecraft/{role}-request.template.md' in texts['agents/mergecraft/lead.md'], role
+tester = texts['agents/mergecraft/tester.md']
+assert all(field in tester for field in ['Tested SHA:', 'Result:', 'including untouched cases', 'original tested SHA',
+                                          '`FAIL` if any failed', '`BLOCKED` if any are blocked or lack evidence'])
+assert '~/.agents/mergecraft/tester.md' in texts['agents/mergecraft/lead.md'].split('## Plan')[0]
 assert '## Impact' in texts['agents/mergecraft/plan.template.md']
 for phrase in ['duplicate full', 'unpublished', 'two-endpoint', 'merge-base', 'that impact missed', 'fill its impact']:
     found = [n for n, t in texts.items() if phrase in t.lower()]
@@ -777,7 +1119,8 @@ for heading in ['## Environment', '## Verify', '## Scoped checks', '## Pitfalls'
     assert heading in texts['agents/mergecraft/repo-profile.template.md'], heading
 for role in ['agents/mergecraft/reviewer.md', 'agents/mergecraft/lead.md']:
     assert '~/.agents/mergecraft/review.template.md' in texts[role], role
-assert 'Write `.flow/review.md` from ' in texts['agents/mergecraft/reviewer.md'], 'reviewers must use the path checked by the gate'
+assert 'Report: .flow/review-r<n>.md' in texts['agents/mergecraft/reviewer-request.template.md']
+assert 'exact `Report:` path in the request' in texts['agents/mergecraft/reviewer.md']
 for role in ['agents/mergecraft/builder.md', 'agents/mergecraft/reviewer.md', 'agents/mergecraft/lead.md']:
     assert 'mergecraft set-status' in texts[role], role
 hand_set = [n for n, t in texts.items() if re.search(r'Status: (building|built|review-pass|changes)', t)]
