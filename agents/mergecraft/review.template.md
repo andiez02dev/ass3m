@@ -4,10 +4,10 @@ Review type: <Lead | Reviewer>
 <Lead only:> No independent Reviewer ran; this is a Lead review.
 Reviewed SHA: <commit actually reviewed>
 Diff base: <previous reviewed SHA, or Base SHA; both endpoints when history was rewritten>
-Verdict: <PASS | CHANGES>
+Verdict: <PASS | CHANGES. Keep PASS reports within 16 KiB.>
 
 Blocking findings:
-- <file:line — problem — fix>
+- <For PASS, use only `- None` in this section. For CHANGES, list each finding as file:line — problem — fix.>
 
 Optional suggestions:
 - <non-blocking, or none>
