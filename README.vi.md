@@ -7,10 +7,15 @@ Bản tiếng Anh: [README.md](README.md).
 Để mở layout, thêm repo Git vào Orca và bảo đảm có thể gọi Git, zsh, Python 3 và CLI `orca` qua PATH. Cấu hình và đăng nhập các CLI được chọn cho từng vai trò (mặc định là Claude và Codex). Thêm `~/.local/bin` vào PATH để gọi lệnh `mergecraft`. Chạy trình cài đặt từ thư mục gốc của repo. Nếu cài bằng link, hãy giữ lại bản checkout đó. Tracker là plugin tùy chọn, cần Orca từ 1.4.311 trở lên và quyền nạp plugin. [Hướng dẫn bật Tracker](README.md#optional-orca-tracker)
 
 ```sh
-./install.sh            # tạo link tới repo này; sao lưu file, thư mục và link trỏ sang chỗ khác khi thay thế
-./install.sh --status   # xem mỗi vị trí cài đang trỏ tới đâu
-./install.sh --copy     # chép file thay vì tạo link
+./install.sh                         # tạo liên kết tới bản checkout này
+./install.sh --copy                  # chép các tệp của Mergecraft
+./install.sh --replace-instructions   # sao lưu và thay thế chỉ dẫn cá nhân (dùng được cùng --copy)
+./install.sh --status                # kiểm tra các mục đã cài hoặc được giữ lại
+./install.sh --uninstall             # gỡ các mục do trình cài đặt quản lý và chưa bị sửa
+./install.sh --restore <backup-id>    # khôi phục các bản gốc đã lưu trong lần cài này
 ```
+
+Cả hai chế độ cài đều giữ chỉ dẫn cá nhân có sẵn tại `~/.agents/AGENTS.md`, `~/.claude/CLAUDE.md` và `~/.codex/AGENTS.md`, kể cả liên kết. Khi tệp dùng chung là tệp cá nhân, trình cài đặt bỏ qua các liên kết còn thiếu và in từng đường dẫn đã bỏ qua. Các mục khác bị thay thế được sao lưu trong `~/.mergecraft-backups/<backup-id>/` theo đường dẫn tương đối từ thư mục cá nhân. Dùng đúng ID được in khi cài.
 
 ## Lệnh
 
@@ -99,11 +104,9 @@ Muốn quay về thì chạy `git config --unset` với cùng cờ mức. Chạy
 
 ## Khôi phục
 
-Chạy `./install.sh --status` từ bản checkout dùng để cài và kiểm tra từng đích. Khi thay thế file, thư mục hay link có sẵn, trình cài đặt in đường dẫn thư mục sao lưu riêng của lần chạy đó trong `~/.mergecraft-backups/`. Chọn đúng lần cài muốn hoàn tác. Lưu riêng các chỉnh sửa đã thực hiện sau lần cài đó.
+Để trở về cấu hình cá nhân, chạy `./install.sh --uninstall`, sau đó chạy `./install.sh --restore <backup-id>`. Bạn cũng có thể khôi phục trực tiếp nếu mục do lần cài đã chọn tạo ra vẫn nguyên vẹn. Lệnh chỉ khôi phục các mục bị thay thế trong lần cài đó và giữ lại bản sao lưu. Với bản sao lưu cũ, lệnh chỉ khôi phục mục nhận diện được vào đường dẫn còn trống.
 
-- Với đích có bản sao lưu, gỡ link hoặc bản chép đã cài rồi chuyển mục sao lưu về đúng đường dẫn tương đối trong thư mục cá nhân. Ví dụ, chuyển mục `.agents/AGENTS.md` trong bản sao lưu về `~/.agents/AGENTS.md`.
-- Nếu đích được tạo mới trong lần cài đó, gỡ mục đã cài.
-- Link vốn đã trỏ đúng nguồn cài đặt sẽ không có bản sao lưu. Nếu một bản chép đã thay thế link đó, hãy tạo lại link trỏ về nguồn cũ.
+Lệnh gỡ giữ lại các bản chép đã sửa, các mục từ bản cài cũ chưa xác định được quyền quản lý và các chỉ dẫn mà liên kết cá nhân đang trỏ tới. Khi có xung đột, lệnh in đường dẫn và trả mã thoát khác 0. Nếu bản checkout đã bị di chuyển hoặc xóa, dùng một bản checkout tương thích và giữ thư mục `~/.mergecraft-install/` để xác định các mục đã cài và phục hồi khi cần. Nếu thao tác bị gián đoạn, chạy lại cùng lệnh. Nếu lệnh báo một mục đã thay đổi, hãy kiểm tra các đường dẫn hiện tại, bản tạm và bản sao lưu được nêu trước khi di chuyển tệp.
 
 Nếu đã nạp Tracker, gỡ plugin bằng `orca plugin dev unload local.mergecraft-tracker --json`.
 

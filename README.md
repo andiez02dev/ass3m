@@ -12,13 +12,13 @@ Lead / Builder / Tester / Reviewer coding workflow for [Orca](https://github.com
 
 Small, low-risk changes may be reviewed by the Lead instead of a separate Reviewer; the criteria are in `lead.md` § Choose the review path. The Lead keeps private notes outside every repo: a cross-repo lessons file (`~/.agents/mergecraft-lessons.md`) and one profile per repo with its environment, Verify and Scoped checks (`~/.agents/mergecraft-repos/<repo folder name>.md`, from `agents/mergecraft/repo-profile.template.md`); see `lead.md` § Plan and § Lessons. It also orders `.flow/pr.md` for review (§ Finish after PASS).
 
-`agents/AGENTS.md` is loaded by every Claude and Codex session. It points each Mergecraft role to `~/.agents/mergecraft/<role>.md` and points agents choosing a new worktree name to the shared naming policy. Each rule lives in one file; `tests/verify_mergecraft.py` fails if a moved rule is copied into another.
+`agents/AGENTS.md` supplies the shared rules when Claude and Codex use the installed instruction links. It points each Mergecraft role to `~/.agents/mergecraft/<role>.md` and points agents choosing a new worktree name to the shared naming policy. Each rule lives in one file; `tests/verify_mergecraft.py` fails if a moved rule is copied into another.
 
 ## Layout
 | Path | Installs to |
 |---|---|
 | `mergecraft/` | `~/.orca/mergecraft/` (layout, tracker, `models.conf`) |
-| `agents/AGENTS.md` | `~/.agents/AGENTS.md`, linked as `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` |
+| `agents/AGENTS.md` | `~/.agents/AGENTS.md`, with links at `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` on a fresh install |
 | `agents/mergecraft/` | `~/.agents/mergecraft/` (role files `<role>.md`, request templates `<role>-request.template.md`, plan, review and repo-profile templates, `commit-policy.md`) |
 | `skills/` | `~/.agents/skills/` and `~/.claude/skills/` |
 | `bin/mergecraft` | `~/.local/bin/mergecraft` (short commands, see below) |
@@ -30,18 +30,21 @@ Small, low-risk changes may be reviewed by the Lead instead of a separate Review
 To open a layout, register the Git repository in Orca and make Git, zsh, Python 3 and the `orca` CLI available on PATH. Configure and sign in to the agent CLIs selected for your roles (Claude and Codex by default). Add `~/.local/bin` to PATH for the `mergecraft` command. Run the installer from a checkout you intend to keep when using links.
 
 ```zsh
-./install.sh                      # links to this repo; backs up replaced files, directories and links to other targets
-./install.sh --status             # show where each target points
-./install.sh --copy               # copy instead of linking
+./install.sh                         # link to this checkout
+./install.sh --copy                  # copy package files
+./install.sh --replace-instructions   # back up and replace personal instructions (also accepts --copy)
+./install.sh --status                # inspect installed and preserved entries
+./install.sh --uninstall             # remove unchanged managed entries
+./install.sh --restore <backup-id>    # restore the originals saved by this run
 ```
+
+Both install modes preserve existing personal instructions at `~/.agents/AGENTS.md`, `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, including links. When the shared file is personal, missing agent links stay absent. The installer prints each skip. Other displaced entries are backed up under their original home-relative paths in `~/.mergecraft-backups/<backup-id>/`. Use the exact ID printed during installation.
 
 ### Restore a previous installation
 
-Run `./install.sh --status` from the installation checkout to inspect each target. When the installer displaces an existing file, directory or link, it prints the unique backup directory for that run under `~/.mergecraft-backups/`. Choose the run you want to undo. Preserve any edits made since that run.
+To return to personal settings, run `./install.sh --uninstall`, then `./install.sh --restore <backup-id>`. Restore also works directly over an unchanged entry installed by the selected run. It restores only that run’s displaced entries and keeps the backup. For older backups it restores recognized entries into vacant paths.
 
-- For a target with a backup, remove the installed link or copy and move the saved entry back to its home-relative path. For example, restore the backup's `.agents/AGENTS.md` to `~/.agents/AGENTS.md`.
-- For a target first created by that run, remove the installed entry.
-- A link that already pointed to the installation source has no backup. If a copy replaced it, restore the original link to that source.
+Uninstall keeps edited copies, unverified entries from previous installers, and instructions needed by personal links. Conflicts print the affected paths and return a nonzero exit code. If the checkout moved or was deleted, use a compatible checkout and retain `~/.mergecraft-install/` for ownership and recovery. After interruption retry the same command. If it reports a changed entry, inspect the named live, staged and backup paths before moving anything.
 
 If you loaded the optional Tracker, unload it with `orca plugin dev unload local.mergecraft-tracker --json`.
 
