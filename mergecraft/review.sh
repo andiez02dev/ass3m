@@ -1,13 +1,13 @@
 # Keep the review evidence checks in step with reviewPhase in the tracker plugin.
 review_evidence() {
-  python3 -I - "$1" <<'PY'
+  python3 -I - "$@" <<'PY'
 import os
 import re
 import stat
 import subprocess
 import sys
 
-def evidence(root):
+def evidence(root, require_clear_findings):
     flow = os.path.join(root, '.flow')
     if os.path.realpath(flow) != flow:
         return 'unverified'
@@ -16,7 +16,8 @@ def evidence(root):
         if not stat.S_ISREG(os.fstat(report.fileno()).st_mode):
             return 'unverified'
         data = report.read(16385)
-    if len(data) > 16384:
+    truncated = len(data) > 16384
+    if truncated:
         data = data[:16384].rpartition(b'\n')[0]
     lines = re.sub(r'\r\n?|[\u2028\u2029]', '\n', data.decode('utf-8', 'replace'))
     header = re.split(r'^## |^Blocking findings:[ \t]*$', lines, maxsplit=1, flags=re.M)[0]
@@ -35,10 +36,19 @@ def evidence(root):
     revs = os.fsdecode(output).rstrip('\n').split('\n')
     if len(revs) != 3 or not os.path.samefile(revs[0], root) or revs[2] != reviewed:
         return 'unverified'
-    return 'pass' if revs[1] == reviewed else 'outdated'
+    if revs[1] != reviewed:
+        return 'outdated'
+    if require_clear_findings:
+        sections = re.split(r'^(Blocking findings:|Optional suggestions:|Checks:|Limitations:)[ \t]*$',
+                            lines, flags=re.M)
+        findings = [body.strip().lower() for heading, body in zip(sections[1::2], sections[2::2])
+                    if heading == 'Blocking findings:']
+        if truncated or findings != ['- none']:
+            return 'findings'
+    return 'pass'
 
 try:
-    print(evidence(os.path.realpath(sys.argv[1])))
+    print(evidence(os.path.realpath(sys.argv[1]), sys.argv[2:] == ['--require-clear-findings']))
 except (OSError, UnicodeError, subprocess.SubprocessError):
     print('unverified')
 PY
