@@ -251,7 +251,7 @@ export default async function activate(orca) {
         return focusTerminal(input.terminalId)
       }
       if (Object.hasOwn(input, 'workspaceId') && typeof input.workspaceId === 'string' &&
-          snapshot.rows.some(row => row.id === input.workspaceId && row.agents?.some(agent => agent.terminalId === null))) {
+          snapshot.rows.some(row => row.id === input.workspaceId)) {
         try {
           const { opened } = await orca.host.call('workspace.open', { workspaceId: input.workspaceId })
           if (opened) return { ok: true }

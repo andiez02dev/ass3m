@@ -8,7 +8,7 @@ Bản tiếng Anh: [README.md](README.md).
 
 [![Orca với Claude làm Lead bên trái, Codex làm Builder ở giữa và Tracker hiển thị hai worktree đang triển khai bên phải](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
 
-*Từ trái sang phải — Lead, Builder và [bảng Tracker](README.md#optional-orca-tracker) tùy chọn. Bấm **Open plan** để xem kế hoạch của worktree đang chọn. Bấm vào ảnh để xem kích thước đầy đủ.*
+*Từ trái sang phải — Lead, Builder và [bảng Tracker](README.md#optional-orca-tracker) tùy chọn. Bấm **Plan** để xem kế hoạch của worktree đang chọn. Bấm vào ảnh để xem kích thước đầy đủ.*
 
 ## Từ kế hoạch đến pull request
 
@@ -87,7 +87,7 @@ Mặc định mở **một tab: Lead bên trái, Builder (mặc định là Code
 
 Nếu bật [Mergecraft Tracker](README.md#optional-orca-tracker), bấm **Mergecraft** trên thanh trạng thái để mở bảng tiến độ bên phải. Khi Orca báo plugin ở trạng thái running hoặc idle, `mergecraft new` và `mergecraft open` chỉ mở hai pane Lead và Builder. Khi plugin chưa chạy, Mergecraft tự mở pane tracker như cũ. Bạn vẫn có thể chạy `mergecraft track` trong terminal.
 
-Tracker hiển thị trạng thái trực tiếp của từng agent trong worktree. Bấm vào trạng thái để chuyển đến pane tương ứng hoặc bấm **Next** để lần lượt đến các agent đang cần bạn.
+Tracker hiển thị trạng thái trực tiếp của từng agent trong worktree, cùng thanh **Agents** có thể thu gọn và mở rộng để xem các agent đang hoạt động trong khi nút **Next** luôn hiện. Bấm vào tên worktree để mở worktree đó, bấm vào chip agent để chuyển đến pane tương ứng, hoặc bấm **Next** để lần lượt đến các agent đang cần bạn.
 
 Bạn giao việc → Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Reviewer** (hoặc Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Codex và Claude do bạn tự chọn/chuyển trong Orca; Mergecraft không chọn tài khoản.
 

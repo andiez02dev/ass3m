@@ -323,13 +323,14 @@ test('live agent status and focus span tracked worktrees in different repositori
     tooltip: 'Mergecraft — 2 need you · 1 failed · 1 done' })
 
   for (const input of [null, [], {}, { terminalId: 'unknown' }, { terminalId: 1 },
-    { terminalId: 'wait', extra: true }, { workspaceId: 'unknown' }, { workspaceId: 'one' }]) {
+    { terminalId: 'wait', extra: true }, { workspaceId: 'unknown' }, { workspaceId: 'one', extra: true }]) {
     assert.equal((await focus(input)).ok, false)
   }
   assert.deepEqual(focusCalls, [])
   assert.deepEqual(opened, [])
   assert.deepEqual(await focus({ workspaceId: 'two' }), { ok: true })
-  assert.deepEqual(opened, ['two'])
+  assert.deepEqual(await focus({ workspaceId: 'one' }), { ok: true })
+  assert.deepEqual(opened, ['two', 'one'])
   assert.deepEqual(await focus({ terminalId: 'wait' }), { ok: true })
   assert.deepEqual(focusCalls.splice(0), ['wait'])
   focused = false
