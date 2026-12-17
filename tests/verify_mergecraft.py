@@ -64,8 +64,9 @@ with tempfile.TemporaryDirectory(prefix='mergecraft-check-') as tmp:
     flow.mkdir(parents=True)
     shutil.copy(ROOT / 'review.sh', flow / 'review.sh')
     # Distinct per-role values: launchers must pass what the file says, not a hard-coded model.
-    MODELS = {'LEAD': ('t-lead', 'e-lead'), 'REVIEWER': ('t-rev', 'e-rev'), 'BUILDER': ('t-build', 'e-build')}
-    AGENTS = {'LEAD': 'claude', 'REVIEWER': 'claude', 'BUILDER': 'codex'}
+    MODELS = {'LEAD': ('t-lead', 'e-lead'), 'REVIEWER': ('t-rev', 'e-rev'),
+              'BUILDER': ('t-build', 'e-build'), 'TESTER': ('t-tester', 'e-tester')}
+    AGENTS = {'LEAD': 'claude', 'REVIEWER': 'claude', 'BUILDER': 'codex', 'TESTER': 'codex'}
 
     def write_models(**agents):
         a = dict(AGENTS, **agents)
@@ -471,8 +472,8 @@ else: sys.exit(9)
                 assert r.returncode == 0 and r.stdout.split() == [agent, *flags], (R, args, r.stdout, r.stderr)
             r = model(R.lower(), '--for', 'worker-start')
             assert r.returncode == 0 and r.stdout.split() == ['--agent', agent, *claude_flags(R)], (R, r.stdout, r.stderr)
-    (flow / 'models.conf').write_text((flow / 'models.conf').read_text() + 'TESTER_AGENT=codex\nTESTER_MODEL=t\nTESTER_EFFORT=e\n')
-    r = model('tester')
+    (flow / 'models.conf').write_text((flow / 'models.conf').read_text() + 'SCRIBE_AGENT=codex\nSCRIBE_MODEL=t\nSCRIBE_EFFORT=e\n')
+    r = model('scribe')
     assert r.returncode == 0 and r.stdout.split() == ['codex', '-m', 't', '-c', 'model_reasoning_effort=e'], r.stdout
     write_models(BUILDER='vim')
     for args in [['builder'], ['builder', '--for', 'worker-start']]:
@@ -489,13 +490,33 @@ else: sys.exit(9)
     for role in real_roles:
         r = model(role)
         assert r.returncode == 0 and r.stdout.split()[0] == real[role.upper() + '_AGENT'], (role, r.stdout, r.stderr)
+    tester_agent = real['TESTER_AGENT']
+    tester_model = real['TESTER_MODEL']
+    tester_effort = real['TESTER_EFFORT']
+    tester_worker_flags = ['--model', tester_model, '--effort', tester_effort]
+    tester_cli_flags = ['-m', tester_model, '-c', f'model_reasoning_effort={tester_effort}'] if tester_agent == 'codex' else tester_worker_flags
+    r = model('tester')
+    assert r.returncode == 0 and r.stdout.split() == [tester_agent, *tester_cli_flags], (r.stdout, r.stderr)
+    git('config', '--local', 'mergecraft.tester', 'claude/test-override/medium', cwd=fresh)
+    r, calls, _ = mergecraft_cmd(['model', 'tester'], fresh)
+    assert r.returncode == 0 and not calls, (r.stderr, calls)
+    assert r.stdout.split() == ['claude', '--model', 'test-override', '--effort', 'medium'], r.stdout
+    git('config', '--local', '--unset', 'mergecraft.tester', cwd=fresh)
     print('PASS: mergecraft model looks roles up by name, maps each agent through its adapter, refuses unknown roles/agents')
 
     # mergecraft start: one launcher for every role, flags from models.conf, request points to the role file first.
-    write_models()
     (home / '.agents').mkdir()
     (home / '.agents/mergecraft').symlink_to(REPO / 'agents/mergecraft')
     req = wt_path / ".flow/request ' $UNSET `touch INJECTED`.md"
+    shutil.copyfile(REPO / 'agents/mergecraft/tester-request.template.md', req)
+    r, calls, _ = mergecraft_cmd(['start', 'tester', str(req)], sandbox)
+    assert r.returncode == 0 and calls == [['orchestration', 'worker-start', '--agent', tester_agent, *tester_worker_flags,
+                                          '--worktree', 'current', '--spec-file', str(req), '--json']], (r.stderr, calls)
+    req.write_text('# Tester request\n\n' + req.read_text())
+    r, calls, _ = mergecraft_cmd(['start', 'tester', str(req)], sandbox)
+    assert r.returncode == 1 and not calls and 'the first line' in r.stderr, (r.stderr, calls)
+
+    write_models()
     head = lambda role: f'Read `~/.agents/mergecraft/{role}.md` before anything else.\n\nRole: {role}\n'
     for role, agent in [('reviewer', 'claude'), ('builder', 'codex')]:
         req.write_text(head(role))
@@ -615,35 +636,35 @@ else: sys.exit(9)
     (home2 / '.agents').mkdir()
     (home2 / '.orca/mergecraft').symlink_to(copy / 'mergecraft')
     (home2 / '.agents/mergecraft').symlink_to(copy / 'agents/mergecraft')
-    (copy / 'agents/mergecraft/tester.md').write_text('# Mergecraft — Tester\n\nTest the change.\n')
-    (copy / 'agents/mergecraft/tester-request.template.md').write_text(head('tester'))
+    (copy / 'agents/mergecraft/scribe.md').write_text('# Mergecraft — Scribe\n\nTest the change.\n')
+    (copy / 'agents/mergecraft/scribe-request.template.md').write_text(head('scribe'))
     with (copy / 'mergecraft/models.conf').open('a') as f:
-        f.write('TESTER_AGENT=codex\nTESTER_MODEL=t-test\nTESTER_EFFORT=e-test\n')
-    assert roles_and_skills(copy) == roles_and_skills(REPO) | {'tester'}
-    r, calls, _ = mergecraft_cmd(['model', 'tester'], sandbox, copy, home2)
+        f.write('SCRIBE_AGENT=codex\nSCRIBE_MODEL=t-test\nSCRIBE_EFFORT=e-test\n')
+    assert roles_and_skills(copy) == roles_and_skills(REPO) | {'scribe'}
+    r, calls, _ = mergecraft_cmd(['model', 'scribe'], sandbox, copy, home2)
     assert r.returncode == 0 and r.stdout.split() == ['codex', '-m', 't-test', '-c', 'model_reasoning_effort=e-test'], (r.stdout, r.stderr)
-    req.write_text(head('tester'))
-    r, calls, _ = mergecraft_cmd(['start', 'tester', str(req)], sandbox, copy, home2)
+    req.write_text(head('scribe'))
+    r, calls, _ = mergecraft_cmd(['start', 'scribe', str(req)], sandbox, copy, home2)
     assert r.returncode == 0 and calls == [['orchestration', 'worker-start', '--agent', 'codex', '--model', 't-test',
                                             '--effort', 'e-test', '--worktree', 'current', '--spec-file', str(req), '--json']], (r.stderr, calls)
-    (copy / 'agents/mergecraft/tester.md').unlink()
-    r, calls, _ = mergecraft_cmd(['start', 'tester', str(req)], sandbox, copy, home2)
+    (copy / 'agents/mergecraft/scribe.md').unlink()
+    r, calls, _ = mergecraft_cmd(['start', 'scribe', str(req)], sandbox, copy, home2)
     assert r.returncode != 0 and not calls and 'role file' in r.stderr, (r.stderr, calls)
     try:
         roles_and_skills(copy)
         raise SystemExit('FAIL: a models.conf role without a role file passed the extension check')
     except AssertionError:
         pass
-    (copy / 'agents/mergecraft/tester.md').write_text('# Mergecraft — Tester\n')
-    for bad in [None, '# Tester request\n\n' + head('tester'), head('builder')]:
-        t = copy / 'agents/mergecraft/tester-request.template.md'
+    (copy / 'agents/mergecraft/scribe.md').write_text('# Mergecraft — Scribe\n')
+    for bad in [None, '# Scribe request\n\n' + head('scribe'), head('builder')]:
+        t = copy / 'agents/mergecraft/scribe-request.template.md'
         t.unlink() if bad is None else t.write_text(bad)
         try:
             roles_and_skills(copy)
             raise SystemExit('FAIL: a role without a request template opening with its role file passed the extension check')
         except AssertionError:
             pass
-    (copy / 'agents/mergecraft/tester-request.template.md').write_text(head('tester'))
+    (copy / 'agents/mergecraft/scribe-request.template.md').write_text(head('scribe'))
     new_skill = copy / 'skills/new-skill'
     (new_skill / 'agents').mkdir(parents=True)
     (new_skill / 'agents/openai.yaml').write_text('policy:\n  allow_implicit_invocation: true\n')
@@ -680,7 +701,7 @@ assert not stray, ('mergecraft/ is installed whole: only runtime files belong th
 for name, text in texts.items():
     for prefix, name_ref in re.findall(r'(~/\.agents/mergecraft/|~/\.orca/mergecraft/)([\w.-]+)', text):
         assert (installed[prefix] / name_ref).exists(), (name, prefix + name_ref)
-for role in ['builder', 'reviewer']:
+for role in ['builder', 'tester', 'reviewer']:
     assert f'~/.agents/mergecraft/{role}-request.template.md' in texts['agents/mergecraft/lead.md'], role
 assert '## Impact' in texts['agents/mergecraft/plan.template.md']
 for phrase in ['duplicate full', 'unpublished', 'two-endpoint', 'merge-base', 'that impact missed', 'fill its impact']:
@@ -724,7 +745,8 @@ for role in real_roles:   # models.conf picks each role's agent, so a role title
     assert not any(a in title.lower() for a in {v for k, v in real.items() if k.endswith('_AGENT')}), ('agent in role title', title)
 lead = texts['agents/mergecraft/lead.md']
 assert '~/.orca/mergecraft/models.conf' in lead
-for flags in ['mergecraft start reviewer <request-path>', 'mergecraft start --keep-open builder <request-path>',
+for flags in ['mergecraft start reviewer <request-path>', 'mergecraft start tester <request-path>',
+              'mergecraft start --keep-open builder <request-path>',
               '--command "$(mergecraft model builder)"']:
     assert flags in lead, flags
 assert not re.search(r'--agent \w|--command "?(claude|codex)\b', lead), 'agent started without models.conf'

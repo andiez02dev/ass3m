@@ -31,6 +31,11 @@ Rewrite safety: <remote/sharing evidence, target commits, preserved previous-rev
 ## Acceptance
 - [ ] <observable result>
 
+## Test cases
+1. <case and expected result>
+
+Use `none — <reason>` when there are no cases.
+
 ## Verify
 ```
 <exact full-check commands, e.g. make check>

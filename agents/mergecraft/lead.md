@@ -25,6 +25,14 @@ Split work for a second Builder only when the parts touch different files, do no
 
 Before sending a SHA for review, confirm the Builder met `commit-policy.md` (§ Commits, § Rewriting reviewed commits, § Before review): eligible same-change corrections folded, local history cleanup finished, Verify run on the final HEAD.
 
+## Tester (on demand)
+
+- Open a Tester when the user asks or the approved plan lists Test cases that need a running app. Otherwise leave the Tester closed. Do not run those e2e cases in the Lead session.
+- For `e2e`, wait until the Builder has reported `built` and stopped editing. The Tester may run alongside a Reviewer on the same SHA. For `reproduce`, the Tester may start before planning. Never test alongside a Builder who is editing the checkout.
+- Write the request in `.flow/` from `~/.agents/mergecraft/tester-request.template.md`, then run `mergecraft start tester <request-path>` without `--keep-open`.
+- Use a pre-plan reproduction result when writing the plan. For other runs, confirm a `FAIL` is a product bug before sending it to the same Builder. Code changes make affected results stale. Rerun only those cases and put the prior report path in the request. On `BLOCKED`, tell the user and keep the result blocked.
+- Ask for Reviewer consent separately even if the user approved a Tester.
+
 ## Choose the review path
 
 Assess the entire unreviewed diff from the last valid reviewed SHA (or base), including related callers, not just the latest commit; file count alone is not a criterion. A Lead review (no separate Reviewer) is allowed only for small, low-risk changes: copy, docs, styling or a simple display condition with suitable checks; no business/data semantics, API/contracts, DB/migrations, permissions/security, dependencies/configuration or uncertain impact. Repo/user requirements for independent review win. For an eligible change, review it yourself without asking to open a Reviewer: inspect the diff, related code, acceptance and test coverage, and check the plan's Impact as in `reviewer.md` § Check; validate Builder evidence on the reviewed HEAD and run a relevant scoped check per `scoped-verify` (docs-only: `git diff --check`). Record `.flow/review.md` from `~/.agents/mergecraft/review.template.md` with `Review type: Lead`, keeping its line that no independent Reviewer ran. Preserve the previous review evidence when recording a new review. Set the plan status with `mergecraft set-status review-pass` only on PASS, otherwise `mergecraft set-status changes` (never edit the `Status:` line by hand); CHANGES goes to the same Builder. Never carry an old PASS to a new SHA or label a Lead review as independent. Never edit source yourself. Required Verify coverage still applies; this path only avoids creating a separate session.
@@ -45,7 +53,7 @@ After consent:
 
 ## Finish after PASS
 
-For either review path, confirm HEAD = Reviewed SHA and a clean checkout. In `.flow/pr.md`, format the PR title according to `commit-policy.md` § Naming. Include the summary of changes, acceptance, review type, checks run and limitations. In `How to review`, group the changed files in reading order (core change first, then its consequences such as callers, data or API, then tests, then config/glue/generated files last) and explain why each group changed in one line. Tell the user and ask whether to push / open a PR; do it only with consent and per repo rules. Never merge.
+Wait for any running Tester to report. For either review path, confirm HEAD = Reviewed SHA and a clean checkout. In `.flow/pr.md`, format the PR title according to `commit-policy.md` § Naming. Include the summary of changes, acceptance, review type, checks run and limitations. In `How to review`, group the changed files in reading order (core change first, then its consequences such as callers, data or API, then tests, then config/glue/generated files last) and explain why each group changed in one line. Record any unresolved Tester `FAIL` or `BLOCKED` result in `.flow/pr.md` and tell the user before asking whether to push / open a PR. Do it only with consent and per repo rules. Never merge.
 
 ## Lessons
 

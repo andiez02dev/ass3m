@@ -6,6 +6,7 @@ Updated: <YYYY-MM-DD>
 - Runtimes: <language/runtime versions and how to select them>
 - Services: <databases, queues, containers; how to start them>
 - Ports: <ports in use, known clashes>
+- E2E: <existing tool, start commands, and test data; omit credentials>
 
 ## Verify
 ```

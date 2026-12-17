@@ -52,10 +52,13 @@ Quy tắc của từng vai trò chỉ nằm trong các file tiếng Anh, file n�
 
 - Lead: `~/.agents/mergecraft/lead.md` (cách chọn Lead review hay Reviewer riêng, file lessons, hồ sơ repo trong `~/.agents/mergecraft-repos/`, `.flow/pr.md`).
 - Builder: `~/.agents/mergecraft/builder.md`.
+- Tester (khi cần) chạy các ca kiểm thử đầu cuối hoặc tái hiện lỗi đã báo cáo. [Quy tắc của Tester](agents/mergecraft/tester.md)
 - Reviewer: `~/.agents/mergecraft/reviewer.md` (dùng lại bằng chứng của Builder, khi nào chạy lại Verify).
 - Quy tắc đặt tên và commit (tên worktree và nhánh, tiêu đề PR, amend/fixup, viết lại lịch sử): `~/.agents/mergecraft/commit-policy.md`.
 
 Sau khi bạn đồng ý review, Lead mở Reviewer bằng `mergecraft start reviewer .flow/review-request-r2.md`. File request viết từ `~/.agents/mergecraft/reviewer-request.template.md`; dòng đầu của nó phải là `Read ~/.agents/mergecraft/reviewer.md before anything else.`, nếu không lệnh sẽ từ chối. Lệnh không tự hỏi hay kiểm tra sự đồng ý của bạn; việc hỏi trước là luật của Lead. Builder thứ hai được mở bằng `mergecraft start --keep-open builder <request>` để vẫn mở cho các lượt sửa; Reviewer không có cờ này nên tự đóng sau khi báo kết quả.
+
+Khi cần Tester, Lead mở phiên bằng `mergecraft start tester <request-path>` với file request viết từ `~/.agents/mergecraft/tester-request.template.md`.
 
 ## Kiểm tra
 

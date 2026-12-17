@@ -19,6 +19,7 @@ Report: .flow/review.md
 
 ## Verify
 Builder evidence: <tested HEAD, Build log and raw log paths, commands, exit codes, environment and any deviations>
+Tester report: <path or none>
 
 Additional Reviewer checks (risk-focused checks and any missing/invalid checks; explain each choice):
 ```sh
