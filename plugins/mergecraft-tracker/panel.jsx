@@ -1,4 +1,4 @@
-import { atom, Badge, Box, Button, Callout, Heading, IconButton, Input, Link, plugin, read, RelativeTime, Row, Separator, set, Stack, Text } from 'orca'
+import { atom, Badge, Box, Button, Callout, IconButton, Input, Link, plugin, read, RelativeTime, Row, Separator, set, Stack, Text } from 'orca'
 import { countSummary } from './agents.mjs'
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
@@ -12,7 +12,7 @@ const agentsOpen = atom(false)
 const chipStyle = {
   needs: { tone: 'warning', variant: 'solid', icon: 'bell' },
   failed: { tone: 'danger', variant: 'solid', icon: 'error' },
-  working: { tone: 'accent', variant: 'outline', icon: 'activity' },
+  working: { tone: 'accent', variant: 'ghost', icon: 'activity' },
   done: { tone: 'neutral', variant: 'ghost', icon: 'check' },
   stopped: { tone: 'neutral', variant: 'ghost', icon: 'stop' }
 }
@@ -51,24 +51,33 @@ function TrackerActions({ selection, all, project, count }) {
   const running = Boolean(read(pending))
   const result = running ? { ok: true, message: 'Running Tracker action…' } : read(feedback)
   return <Stack gap="xs">
-    <Row justify="between" wrap align="center" gap="xs">
-      <Row gap="xs" align="center" wrap>
-        {!all && <Link onPress={() => set(allWorktrees, true)}>All worktrees</Link>}
-        {!all && <Text muted>/</Text>}
-        <Heading>{all ? 'All worktrees' : project || 'Current repository'}</Heading>
-        <Badge tone="neutral">{String(count)}</Badge>
-        {all && <Link onPress={() => set(allWorktrees, false)}>Current repository</Link>}
+    <Stack gap="xs">
+      <Row align="center" justify="between" gap="xs">
+        <Text size="xs">
+          {all
+            ? <Link onPress={() => set(allWorktrees, false)}>Current repository</Link>
+            : <Link onPress={() => set(allWorktrees, true)}>All worktrees</Link>}
+        </Text>
       </Row>
-      <Row gap="xs" wrap>
-        <Button size="xs" variant="ghost" icon="file-text" tooltip="Open plan" disabled={running || !selection?.plan}
-          onPress={() => invoke('plan', selection)}>Plan</Button>
-        <Button size="xs" variant="ghost" icon="layers" disabled={running || !selection?.linked}
-          tooltip={selection && !selection.linked ? 'Requires a linked worktree' : 'Open layout'}
-          onPress={() => invoke('layout', selection)}>Layout</Button>
-        <Button size="xs" variant="solid" tone="accent" icon="add" disabled={running || !selection}
-          onPress={() => set(draft, open ? null : { ...selection, name: '', base: '' })}>New worktree</Button>
+      <Row justify="between" align="center" gap="xs" wrap>
+        <Box direction="row" align="center" gap="xs" minWidth={0} maxWidth="100%">
+          <Box shrink minWidth={0}>
+            <Text size="md" weight="semibold" truncate>{all ? 'All worktrees' : project || 'Current repository'}</Text>
+          </Box>
+          <Box shrink={false}><Badge tone="neutral">{String(count)}</Badge></Box>
+        </Box>
+        <Row gap="xs" wrap align="center">
+          <Button size="xs" variant="ghost" icon="file-text" tooltip="Open plan" disabled={running || !selection?.plan}
+            onPress={() => invoke('plan', selection)}>Plan</Button>
+          <Button size="xs" variant="ghost" icon="layers" disabled={running || !selection?.linked}
+            tooltip={selection && !selection.linked ? 'Requires a linked worktree' : 'Open layout'}
+            onPress={() => invoke('layout', selection)}>Layout</Button>
+          <Button size="xs" variant="solid" tone="accent" icon="add" disabled={running || !selection}
+            tooltip="New worktree"
+            onPress={() => set(draft, open ? null : { ...selection, name: '', base: '' })}>New</Button>
+        </Row>
       </Row>
-    </Row>
+    </Stack>
     {result && <Callout tone={result.tone || (result.ok ? 'neutral' : 'danger')}>
       <Text size="xs">{result.message}</Text>
     </Callout>}
@@ -81,9 +90,9 @@ function TrackerActions({ selection, all, project, count }) {
       <Input label="Base branch (optional)" value={form.base} disabled={running}
         onChange={base => set(draft, { ...read(draft), base })} />
       <Row gap="xs" wrap>
-        <Button size="sm" variant="solid" disabled={running || !form.name.trim()}
+        <Button size="xs" variant="solid" disabled={running || !form.name.trim()}
           onPress={() => invoke('new', selection, { name: form.name, base: form.base })}>Create and open layout</Button>
-        <Button size="sm" variant="ghost" disabled={running}
+        <Button size="xs" variant="ghost" disabled={running}
           onPress={() => set(draft, null)}>Cancel</Button>
       </Row>
     </Box>}
@@ -114,11 +123,13 @@ export function setup(ctx) {
 function AgentChip({ agent, workspaceId }) {
   const { terminalId, role, title, state, label } = agent
   const { tone, variant, icon } = chipStyle[state]
-  return <Button size="xs" variant={variant} tone={tone} icon={icon}
+  const button = <Button size="xs" variant={variant} tone={tone} icon={icon}
     tooltip={`${title || role} · ${terminalId ? 'click to focus' : 'open worktree'}`}
     onPress={() => focusAgent('tracker.focus', terminalId ? { terminalId } : { workspaceId })}>
     {`${role} · ${label}`}
   </Button>
+  if (state !== 'working') return button
+  return <Box radius="sm" border="accent" background="accent">{button}</Box>
 }
 
 function AgentsBar({ agents, rows }) {
@@ -129,31 +140,51 @@ function AgentsBar({ agents, rows }) {
   const attention = needs + failed
   const open = read(agentsOpen)
   const summary = countSummary({ working, done, stopped })
-  const finished = countSummary({ done, stopped })
+  const activeItems = open
+    ? ['needs', 'failed', 'working'].flatMap(state => rows.flatMap(row =>
+        (row.agents ?? []).filter(agent => agent.state === state).map((agent, index) => ({ row, agent, state, index }))))
+    : []
   return <Box padding="xs" paddingX="sm" gap="xs" radius="md"
     border={attention ? 'warning' : true} background={attention ? 'warning' : 'none'}>
-    <Row align="center" gap="xs" wrap>
-      <IconButton size="xs" variant="ghost" icon={open ? 'collapse' : 'expand'}
-        label={open ? 'Hide agents' : 'Show agents'} onPress={() => set(agentsOpen, !open)} />
-      <Text size="sm" weight="medium">{attention ? countSummary({ needs, failed }) : 'No agent needs you'}</Text>
-      {summary && <Text size="xs" muted>{summary}</Text>}
-      <Box grow />
-      {next && <Text size="xs" muted>
-        {next.state === 'failed' ? 'Failed ' : 'Waiting '}
-        <RelativeTime at={next.since} format="duration" />
-      </Text>}
-      {next && <Button size="sm" icon="next" variant="solid" tone={chipStyle[next.state].tone}
-        tooltip={`Focus the next agent (${queued} in queue)`} onPress={() => focusAgent('tracker.next')}>
-        {`Next: ${next.role} · ${next.name}`}
-      </Button>}
+    <Row align="center" justify="between" gap="xs" wrap>
+      <Box direction="row" align="center" gap="xs" grow minWidth={0} maxWidth="100%">
+        <Box shrink={false}>
+          <IconButton size="xs" variant="ghost" icon={open ? 'collapse' : 'expand'}
+            label={open ? 'Hide agents' : 'Show agents'} onPress={() => set(agentsOpen, !open)} />
+        </Box>
+        <Box direction="row" align="center" gap="sm" wrap grow minWidth={0}>
+          <Text size="sm" weight="medium">{attention ? countSummary({ needs, failed }) : 'No agent needs you'}</Text>
+          {summary && <Text size="xs" muted>{summary}</Text>}
+          {!open && unavailable && !attention && !summary && <Text size="xs" muted>Status partial</Text>}
+        </Box>
+      </Box>
+      {next && <Box direction="row" align="center" gap="xs" wrap maxWidth="100%" minWidth={0}>
+        <Text size="xs" muted>
+          {next.state === 'failed' ? 'Failed ' : 'Waiting '}
+          <RelativeTime at={next.since} format="duration" />
+        </Text>
+        <Button size="xs" icon="next" variant="solid" tone={chipStyle[next.state].tone}
+          tooltip={`Focus ${next.role} · ${next.name} (${queued} in queue)`} onPress={() => focusAgent('tracker.next')}>
+          {`Next: ${next.role}`}
+        </Button>
+        <Box grow minWidth={0} maxWidth="100%">
+          <Text size="xs" muted truncate>{next.name}</Text>
+        </Box>
+      </Box>}
     </Row>
-    {open && ['needs', 'failed', 'working'].flatMap(state => rows.flatMap(row =>
-      (row.agents ?? []).filter(agent => agent.state === state).map((agent, index) =>
-        <Row key={`${row.id}:${state}:${index}`} align="center" gap="xs">
-          <AgentChip agent={agent} workspaceId={row.id} />
-          <Text size="xs" muted>{row.name}</Text>
-        </Row>)))}
-    {open && finished && <Text size="xs" muted>{finished}</Text>}
+    {open && <Separator />}
+    {open && activeItems.length > 0 && <Stack gap="xs">
+      {activeItems.map(({ row, agent, state, index }) =>
+        <Box key={`${row.id}:${state}:${index}`} direction="row" wrap align="center" gap="xs">
+          <Box minWidth={136} maxWidth="100%" align="start">
+            <AgentChip agent={agent} workspaceId={row.id} />
+          </Box>
+          <Box grow minWidth={110} maxWidth="100%">
+            <Text size="xs" muted truncate>{row.name}</Text>
+          </Box>
+        </Box>)}
+    </Stack>}
+    {open && activeItems.length === 0 && !unavailable && <Text size="xs" muted>No active agents.</Text>}
     {open && unavailable && <Text size="xs" muted>Some agent status is unavailable.</Text>}
   </Box>
 }
@@ -173,50 +204,52 @@ const testerBadge = {
   unverified: ['Unverified', 'neutral']
 }
 
-function WorktreeColumns({ selected, children, phase, tester }) {
-  return <Box direction="row" gap="sm" align="stretch" paddingY="xs" radius="sm"
-    background={selected ? 'muted' : 'none'}>
-    <Box width={3} shrink={false} radius="full" background={selected ? 'accent' : 'none'} />
-    <Box direction="row" wrap gap="sm" align="center" grow>
-      <Box grow minWidth={160} gap="xs">{children}</Box>
-      <Box direction="row" gap="sm" shrink={false} align="center">
-        <Box width={120} align="start">{phase}</Box>
-        <Box width={112} align="start">{tester}</Box>
-      </Box>
-    </Box>
-  </Box>
-}
-
-function worktreeRow(row) {
+function WorktreeRow({ row }) {
   const [label, tone] = phaseBadge[row.phase] ?? [row.label, row.phase === 'changes' ? 'warning' : 'neutral']
   const tester = testerBadge[row.tester]
-  return <WorktreeColumns key={row.id} selected={row.selected} phase={<Badge tone={tone}>{label}</Badge>}
-    tester={tester ? <Badge tone={tester[1]}>{tester[0]}</Badge> : <Text size="xs" muted>—</Text>}>
+  const selected = Boolean(row.selected)
+  return <Box paddingX="sm" paddingY="xs" radius="md" gap="xs" minWidth={0}
+    border={selected ? 'accent' : false} background={selected ? 'accent' : 'none'}>
     <Row align="center" gap="xs" wrap>
-      {row.selected ? <Text weight="semibold" truncate>{row.name}</Text> :
-        <Link onPress={() => focusAgent('tracker.focus', { workspaceId: row.id })}>{row.name}</Link>}
-      {row.selected && <Badge tone="accent">Current</Badge>}
+      <Box maxWidth="100%" minWidth={0}>
+        {selected
+          ? <Text weight="semibold" truncate>{row.name}</Text>
+          : <Text truncate><Link onPress={() => focusAgent('tracker.focus', { workspaceId: row.id })}>{row.name}</Link></Text>}
+      </Box>
+      {selected && <Badge tone="accent">Current</Badge>}
       {row.base && <Badge tone="neutral">Base</Badge>}
     </Row>
-    {row.agents?.length > 0 && <Row gap="xs" wrap>
+    <Box direction="row" wrap gap="sm" align="center">
+      <Box direction="row" wrap align="center" gap="xs">
+        <Text size="xs" muted>Phase</Text>
+        <Badge tone={tone}>{label}</Badge>
+      </Box>
+      {tester && <Box direction="row" wrap align="center" gap="xs">
+        <Text size="xs" muted>Tester</Text>
+        <Badge tone={tester[1]}>{tester[0]}</Badge>
+      </Box>}
+    </Box>
+    {row.agents?.length > 0 && <Row align="center" gap="xs" wrap>
       {row.agents.map((agent, index) =>
         <AgentChip key={agent.terminalId ? 'terminal:' + agent.terminalId : 'workspace:' + index}
           agent={agent} workspaceId={row.id} />)}
     </Row>}
-  </WorktreeColumns>
+  </Box>
 }
 
 function RepositoryRows({ rows, heading }) {
-  const list = <Stack gap="xs">
-    <WorktreeColumns phase={<Text size="xs" muted>Phase</Text>} tester={<Text size="xs" muted>Tester</Text>}>
-      <Text size="xs" muted>Worktree</Text>
-    </WorktreeColumns>
-    {rows.map(worktreeRow)}
-  </Stack>
+  const items = []
+  for (const [index, row] of rows.entries()) {
+    if (index > 0 && !rows[index - 1].selected && !row.selected) {
+      items.push(<Separator key={`sep:${row.id}`} />)
+    }
+    items.push(<WorktreeRow key={row.id} row={row} />)
+  }
+  const list = <Stack gap="xs">{items}</Stack>
   if (!heading) return list
-  return <Box padding="xs" border radius="md" background="muted">
-    <Box paddingX="sm" paddingY="xs">
-      <Heading level={2}><Text weight="semibold">{heading}</Text></Heading>
+  return <Box padding="xs" gap="xs" border radius="md" background="card" minWidth={0}>
+    <Box paddingX="sm" paddingY="xs" minWidth={0}>
+      <Text size="sm" weight="semibold" truncate>{heading}</Text>
     </Box>
     <Separator />
     {list}
