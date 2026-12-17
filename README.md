@@ -26,11 +26,24 @@ Small, low-risk changes may be reviewed by the Lead instead of a separate Review
 `mergecraft/` is installed whole, so it holds only runtime files; `tests/` and the READMEs are not installed.
 
 ## Install
+
+To open a layout, register the Git repository in Orca and make Git, zsh, Python 3 and the `orca` CLI available on PATH. Configure and sign in to the agent CLIs selected for your roles (Claude and Codex by default). Add `~/.local/bin` to PATH for the `mergecraft` command. Run the installer from a checkout you intend to keep when using links.
+
 ```zsh
 ./install.sh                      # links to this repo; backs up replaced files, directories and links to other targets
 ./install.sh --status             # show where each target points
 ./install.sh --copy               # copy instead of linking
 ```
+
+### Restore a previous installation
+
+Run `./install.sh --status` from the installation checkout to inspect each target. When the installer displaces an existing file, directory or link, it prints the unique backup directory for that run under `~/.mergecraft-backups/`. Choose the run you want to undo. Preserve any edits made since that run.
+
+- For a target with a backup, remove the installed link or copy and move the saved entry back to its home-relative path. For example, restore the backup's `.agents/AGENTS.md` to `~/.agents/AGENTS.md`.
+- For a target first created by that run, remove the installed entry.
+- A link that already pointed to the installation source has no backup. If a copy replaced it, restore the original link to that source.
+
+If you loaded the optional Tracker, unload it with `orca plugin dev unload local.mergecraft-tracker --json`.
 
 ## Commands
 `mergecraft` works in any repo registered in Orca. The repo comes from `-r <name|path>` or the current directory.
@@ -92,6 +105,18 @@ When your installed launcher includes this change, `mergecraft new` and `mergecr
 To use an existing `mergecraft-builder` Codex profile in the Builder pane, link a compatible Node executable at `${XDG_CONFIG_HOME:-$HOME/.config}/mergecraft/builder-bin/node`. Keep that directory dedicated to Node. On the next `mergecraft open` or `mergecraft new`, a Codex Builder will use that Node and `-p mergecraft-builder` if its Orca account contains `mergecraft-builder.config.toml`. Removing the Node link restores the default launch.
 
 ## Test
-`python3 tests/verify_mergecraft.py` (stubs the Orca boundary; does not run real AI sessions).
+
+Run these commands from the repository root.
+
+```sh
+for f in install.sh bin/mergecraft mergecraft/*.sh; do zsh -n "$f" || exit 1; done
+python3 tests/verify_mergecraft.py
+node --test tests/tracker.test.mjs
+orca plugin test plugins/mergecraft-tracker
+```
+
+The Python suite uses Git and zsh in temporary repositories with stub Orca and agent commands. The Tracker worker tests use Git and Node's built-in test runner. Panel tests need the Orca CLI and its bundled `orca/testing` module. They run headlessly with a mock host and require no agent sign-in or plugin activation. A live build and review round exercises the IDE, account and orchestration integration separately.
+
+The [PR workflow](.github/workflows/verify.yml) selects Node 24.22.2 and the checksum-pinned Orca 1.4.312 arm64 bundle. Check the workflow result for the tested PR commit to confirm all four checks on the hosted macOS runner.
 
 MIT licensed. `tdd` and `diagnosing-bugs` are from [mattpocock/skills](https://github.com/mattpocock/skills), `verification-before-completion` from [obra/superpowers](https://github.com/obra/superpowers), both MIT; see `THIRD_PARTY_NOTICES.md`.

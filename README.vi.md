@@ -4,7 +4,7 @@ Bản tiếng Anh: [README.md](README.md).
 
 ## Cài đặt
 
-Chạy từ thư mục gốc của repo:
+Để mở layout, thêm repo Git vào Orca và bảo đảm có thể gọi Git, zsh, Python 3 và CLI `orca` qua PATH. Cấu hình và đăng nhập các CLI được chọn cho từng vai trò (mặc định là Claude và Codex). Thêm `~/.local/bin` vào PATH để gọi lệnh `mergecraft`. Chạy trình cài đặt từ thư mục gốc của repo. Nếu cài bằng link, hãy giữ lại bản checkout đó. Tracker là plugin tùy chọn, cần Orca từ 1.4.311 trở lên và quyền nạp plugin. [Hướng dẫn bật Tracker](README.md#optional-orca-tracker)
 
 ```sh
 ./install.sh            # tạo link tới repo này; sao lưu file, thư mục và link trỏ sang chỗ khác khi thay thế
@@ -46,7 +46,7 @@ Mặc định mở **một tab: Lead bên trái, Builder (mặc định là Code
 
 Nếu bật [Mergecraft Tracker](README.md#optional-orca-tracker), bấm **Mergecraft** trên thanh trạng thái để mở bảng tiến độ bên phải. Khi Orca báo plugin ở trạng thái running hoặc idle, `mergecraft new` và `mergecraft open` chỉ mở hai pane Lead và Builder. Khi plugin chưa chạy, Mergecraft tự mở pane tracker như cũ. Bạn vẫn có thể chạy `mergecraft track` trong terminal.
 
-Bạn giao việc → Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Reviewer** (hoặc Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Codex và Claude do bạn tự chọn/chuyển trong Orca; Mergecraft không chọn tài khoản. Chạy script cần zsh, python3, Orca, Claude và Codex đã được thiết lập/đăng nhập.
+Bạn giao việc → Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Reviewer** (hoặc Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Codex và Claude do bạn tự chọn/chuyển trong Orca; Mergecraft không chọn tài khoản.
 
 Quy tắc của từng vai trò chỉ nằm trong các file tiếng Anh, file này không chép lại:
 
@@ -65,11 +65,15 @@ Khi cần Tester, Lead mở phiên bằng `mergecraft start tester <request-path
 Từ thư mục gốc của repo:
 
 ```sh
+for f in install.sh bin/mergecraft mergecraft/*.sh; do zsh -n "$f" || exit 1; done
 python3 tests/verify_mergecraft.py
-for f in install.sh bin/mergecraft mergecraft/*.sh; do zsh -n "$f"; done   # verify không kiểm cú pháp riêng từng script
+node --test tests/tracker.test.mjs
+orca plugin test plugins/mergecraft-tracker
 ```
 
-Phần kiểm tra thay Orca bằng stub, không chạy phiên AI thật hay mở UI thật. Nó không chứng minh callback, tài khoản đăng nhập, model thực tế hay cả vòng build/review chạy đúng.
+Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả lập Orca và các agent. Các bài kiểm tra worker của Tracker dùng Git và bộ chạy test tích hợp của Node. Các bài kiểm tra panel cần CLI Orca và mô-đun `orca/testing` đi kèm. Chúng chạy với host giả lập, không cần mở giao diện, đăng nhập agent hay kích hoạt plugin. Để kiểm tra tích hợp IDE, tài khoản và điều phối agent, cần chạy riêng một vòng build và review thực tế.
+
+[Workflow cho PR](.github/workflows/verify.yml) dùng Node 24.22.2 và gói Orca 1.4.312 arm64 có mã SHA-256 cố định. Xem kết quả workflow của đúng commit trên PR để xác nhận cả bốn bước đã chạy thành công trên máy macOS của GitHub.
 
 ## Mở rộng
 
@@ -95,7 +99,13 @@ Muốn quay về thì chạy `git config --unset` với cùng cờ mức. Chạy
 
 ## Khôi phục
 
-`./install.sh` chuyển file, thư mục và link trỏ sang chỗ khác vào `~/.mergecraft-backups/<thời điểm>/` khi thay thế, kể cả link hỏng. Link đã trỏ đúng nguồn cài đặt được thay trực tiếp. Muốn lấy lại bản cũ, chép từ thư mục sao lưu về chỗ cũ.
+Chạy `./install.sh --status` từ bản checkout dùng để cài và kiểm tra từng đích. Khi thay thế file, thư mục hay link có sẵn, trình cài đặt in đường dẫn thư mục sao lưu riêng của lần chạy đó trong `~/.mergecraft-backups/`. Chọn đúng lần cài muốn hoàn tác. Lưu riêng các chỉnh sửa đã thực hiện sau lần cài đó.
+
+- Với đích có bản sao lưu, gỡ link hoặc bản chép đã cài rồi chuyển mục sao lưu về đúng đường dẫn tương đối trong thư mục cá nhân. Ví dụ, chuyển mục `.agents/AGENTS.md` trong bản sao lưu về `~/.agents/AGENTS.md`.
+- Nếu đích được tạo mới trong lần cài đó, gỡ mục đã cài.
+- Link vốn đã trỏ đúng nguồn cài đặt sẽ không có bản sao lưu. Nếu một bản chép đã thay thế link đó, hãy tạo lại link trỏ về nguồn cũ.
+
+Nếu đã nạp Tracker, gỡ plugin bằng `orca plugin dev unload local.mergecraft-tracker --json`.
 
 Với cách cài mặc định bằng link, các vị trí cài trỏ thẳng vào repo, nên quay lại phiên bản trước chỉ cần `git checkout` hoặc `git revert` trong repo. Cài bằng `--copy` thì chạy lại `./install.sh --copy` sau khi quay lại.
 
