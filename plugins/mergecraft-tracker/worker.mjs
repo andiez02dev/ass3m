@@ -7,6 +7,7 @@ import { classify } from './checkout.mjs'
 import { registerActions, safePlan } from './actions.mjs'
 import { attentionQueue, counts, nextTarget, rowAgents, statusItem } from './agents.mjs'
 
+const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 const phases = new Set(['planned', 'building', 'built', 'review-pass', 'changes'])
 const phaseLabel = {
   planned: 'Planned', building: 'Building', built: 'Built', changes: 'Changes requested',
@@ -173,11 +174,10 @@ export default async function activate(orca) {
           project: ws.project?.trim() || null, projectId: ws.projectId ?? null, selected }
         const tester = await testerResult(checkout.root)
         if (tester) row.tester = tester
-        if (selected) {
-          selectedBase = plan.base
-          rows.unshift(row)
-        } else rows.push(row)
+        if (selected) selectedBase = plan.base
+        rows.push(row)
       }
+      rows.sort((a, b) => collator.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       await Promise.all(rows.map(async row => {
         try {
           const { agents } = await orca.host.call('agents.list', { workspaceId: row.id })
@@ -203,9 +203,8 @@ export default async function activate(orca) {
     } catch {
       next = { rows: [], note: 'Orca workspace list unavailable.' }
     }
-    const first = next.rows[0]
     const total = counts(next.rows)
-    const status = statusItem(first?.selected ? first : null, total)
+    const status = statusItem(next.rows.find(row => row.selected) ?? null, total)
     const serialized = JSON.stringify(status)
     if (serialized !== lastStatus) {
       await orca.host.call('statusBar.update', { id: 'phase', ...status })

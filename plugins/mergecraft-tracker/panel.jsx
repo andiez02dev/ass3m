@@ -1,6 +1,7 @@
 import { atom, Badge, Box, Button, Callout, Heading, Input, List, ListItem, plugin, read, RelativeTime, Row, Separator, set, Stack, Text } from 'orca'
 import { countSummary } from './agents.mjs'
 
+const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 const state = atom({ rows: [], note: 'Loading worktrees…' })
 
 const allWorktrees = atom(false)
@@ -143,26 +144,17 @@ function worktreeRow(row) {
 }
 
 function RepositoryRows({ rows, heading }) {
-  const current = rows.find(row => row.selected)
-  const base = current && rows.find(row => row.base && row !== current)
-  const otherRows = rows.filter(row => row !== current && row !== base)
-  const pair = current ? [current, ...(base ? [base] : [])] : []
   if (heading) return <Box padding="xs" border radius="md" background="muted">
     <Box paddingX="sm" paddingY="xs">
       <Heading level={2}><Text weight="semibold">{heading}</Text></Heading>
     </Box>
     <Separator />
-    <List>{[...pair, ...otherRows].map(worktreeRow)}</List>
+    <List>{rows.map(worktreeRow)}</List>
   </Box>
-  return <Stack gap="xs">
-    {current && <Box padding="xs" border radius="md" background="muted">
-      <List>{pair.map(worktreeRow)}</List>
-    </Box>}
-    {otherRows.length > 0 && <List>{otherRows.map(worktreeRow)}</List>}
-  </Stack>
+  return <List>{rows.map(worktreeRow)}</List>
 }
 
-function repositoryGroups(rows, currentId) {
+function repositoryGroups(rows) {
   const byId = new Map()
   for (const row of rows) {
     if (!byId.has(row.projectId)) byId.set(row.projectId, { id: row.projectId, rows: [] })
@@ -171,13 +163,17 @@ function repositoryGroups(rows, currentId) {
     group.rows.push(row)
   }
   const groups = [...byId.values()]
-  if (currentId) groups.sort((a, b) => Number(b.id === currentId) - Number(a.id === currentId))
-  return <Stack gap="md">{groups.map(group => {
+  for (const group of groups) {
     const duplicate = groups.some(other => other !== group && other.name === group.name)
     let heading = group.name || 'Unknown repository'
     if (group.id && (!group.name || duplicate)) heading = (group.name || 'Repository') + ' · ' + group.id
-    return <RepositoryRows key={group.id ?? ''} rows={group.rows} heading={heading} />
-  })}</Stack>
+    group.heading = heading
+  }
+  groups.sort((a, b) => collator.compare(a.heading, b.heading) ||
+    ((a.id ?? '') < (b.id ?? '') ? -1 : (a.id ?? '') > (b.id ?? '') ? 1 : 0))
+  return <Stack gap="md">{groups.map(group =>
+    <RepositoryRows key={group.id ?? ''} rows={group.rows} heading={group.heading} />
+  )}</Stack>
 }
 
 export default function Panel() {
@@ -198,6 +194,6 @@ export default function Panel() {
     <AgentsStrip agents={agents} />
     {note && <Text muted>{note}</Text>}
     {!note && !visible.length && <Text muted>{empty}</Text>}
-    {visible.length > 0 && (all ? repositoryGroups(visible, projectId) : <RepositoryRows rows={visible} />)}
+    {visible.length > 0 && (all ? repositoryGroups(visible) : <RepositoryRows rows={visible} />)}
   </Stack>
 }

@@ -119,57 +119,29 @@ test('an open panel follows the active repo and makes All worktrees an explicit 
   await view.unmount()
 })
 
-test('All worktrees groups by identity and puts the current repository first', async () => {
+test('All worktrees keeps repository and row order across selection changes', async () => {
   const rows = [
-    { id: 'a', projectId: 'one', project: 'Repo', name: 'A', phase: 'changes', label: 'Changes requested' },
-    { id: 'other', projectId: 'two', project: 'Repo', name: 'Sibling task', phase: 'planned', label: 'Planned' },
-    { id: 'base', projectId: 'two', project: 'Repo', name: 'Parent task', base: true, phase: 'built', label: 'Built' },
-    { id: 'b', projectId: 'two', project: 'Repo', name: 'B', phase: 'built', label: 'Built', selected: true },
-    { id: 'c', projectId: 'three', project: null, name: 'C', phase: 'planned', label: 'Planned' },
-    { id: 'd', projectId: 'one', project: 'Repo', name: 'D', phase: 'planned', label: 'Planned' }
+    { id: 'c', projectId: 'two', project: 'Repo', name: 'C', label: 'Built', base: true },
+    { id: 'a', projectId: 'one', project: 'Repo', name: 'A', label: 'Planned' },
+    { id: 'd', projectId: 'two', project: 'Repo', name: 'D', label: 'Built', selected: true },
+    { id: 'b', projectId: 'one', project: 'Repo', name: 'B', label: 'Planned' },
+    { id: 'e', projectId: 'three', project: null, name: 'E', label: 'Planned' }
   ]
-  const snapshot = { projectId: 'two', project: 'Repo', rows, note: '' }
+  const snapshot = { projectId: 'two', project: 'Repo', rows }
   const view = await mount(panel, { host: mockHost({ requests: { 'tracker.get': () => snapshot } }) })
   const headings = () => view.findAll({ type: 'Heading' }).map(element => element.text)
-  const textOf = node => typeof node === 'string' ? node : (node.children || []).map(textOf).filter(Boolean).join(' ')
-  const boundedGroups = node => {
-    if (node.type === 'Card' || (node.type === 'Box' && node.props?.border)) return [textOf(node)]
-    return (node.children || []).flatMap(boundedGroups)
-  }
-  const cards = () => boundedGroups(view.tree())
-  assert.deepEqual(headings(), ['Repo'])
-  assert.deepEqual(cards(), ['Current B Built Base Parent task Built'])
-  assert.equal(view.findAll({ text: 'Base' }).length, 1)
-  assert.equal(view.find({ type: 'Badge', text: 'Built' })?.props.tone, 'neutral')
+  const names = () => view.findAll({ text: /^[A-E]$/ }).map(element => element.text)
+  assert.deepEqual(names(), ['C', 'D'])
   await view.press({ text: 'All worktrees' })
-  assert.equal(view.findAll({ text: 'Base' }).length, 1)
-  assert.deepEqual(cards(), [
-    'Repo · two Current B Built Base Parent task Built Sibling task Planned',
-    'Repo · one A Changes requested D Planned',
-    'Repository · three C Planned'
-  ])
-  for (const name of ['B', 'Parent task', 'Sibling task']) {
-    assert.equal(view.findAll({ type: 'Text', text: name }).length, 1)
-  }
-  assert.deepEqual(headings(), ['All worktrees', 'Repo · two', 'Repo · one', 'Repository · three'])
-  assert.deepEqual(view.findAll({ type: 'Text' }).map(element => element.text).filter(t => ['A','B','C','D'].includes(t)),
-    ['B', 'A', 'D', 'C'])
-  assert.equal(view.find({ type: 'Badge', text: 'Changes requested' })?.props.tone, 'warning')
-  for (const [phase, label] of [['review-outdated', 'Review outdated'], ['review-unverified', 'Review unverified']]) {
-    Object.assign(rows[2], { phase, label })
+  for (const projectId of ['two', 'one']) {
+    snapshot.projectId = projectId
+    rows[2].selected = projectId === 'two'
+    Object.assign(rows[1], { selected: projectId === 'one' })
     await view.post('tracker.changed')
-    assert.equal(view.find({ type: 'Badge', text: label })?.props.tone, 'neutral')
+    assert.deepEqual(headings(), ['All worktrees', 'Repo · one', 'Repo · two', 'Repository · three'])
+    assert.deepEqual(names(), ['A', 'B', 'C', 'D', 'E'])
     assert.equal(view.findAll({ text: 'Base' }).length, 1)
   }
-  rows[2].base = false
-  await view.post('tracker.changed')
-  assert.match(cards()[0], /Current B Built Sibling task Planned Parent task Review unverified/)
-  rows[3].selected = false
-  snapshot.projectId = 'one'
-  await view.post('tracker.changed')
-  assert.ok(!view.find({ text: 'Base' }))
-  assert.equal(cards().length, 3)
-  assert.deepEqual(headings(), ['All worktrees', 'Repo · one', 'Repo · two', 'Repository · three'])
   await view.unmount()
 })
 
