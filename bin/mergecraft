@@ -16,8 +16,11 @@ Usage: mergecraft <command> [args]
                                    (the Reviewer only after you approved the round);
                                    --keep-open keeps it open after it reports (a second Builder)
   ls [-r repo]                     list worktrees (current repo, or all repos outside one)
+  publish-review .flow/review-r<n>.md
+                                   publish a completed report from stdin at an unused round path
   set-status <status> [worktree]   change the Status line of .flow/plan.md (no status: show allowed moves)
-                                   review-pass requires a clean checkout and a PASS report for the current HEAD with no blocking findings
+                                   review-pass requires a clean checkout and PASS for current HEAD with no blocking findings in the
+                                   highest numbered .flow/review-r<n>.md (legacy .flow/review.md if none)
   model <role> [--for cli|worker-start]   print a role's agent command (cli, default) or
                                    worker-start flags for this worktree: git config mergecraft.<role>, else models.conf
   status                           check the Mergecraft install links
@@ -184,6 +187,25 @@ import json, sys
 for w in json.load(sys.stdin)["result"]["worktrees"]:
     br = (w.get("branch") or "").removeprefix("refs/heads/")
     print("%-34s %-40s %s" % (w.get("displayName") or "", br, w["path"]))' ;;
+  publish-review)
+    (( $# == 1 )) && [[ $1 =~ '^\.flow/review-r[1-9][0-9]*\.md$' ]] || die "expected .flow/review-r<n>.md"
+    python3 -I -c '
+import os, secrets, shutil, sys
+try:
+    directory = os.open(".flow", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    os.fchdir(directory)
+    os.close(directory)
+    os.umask(0o077)
+    draft = ".review-" + secrets.token_hex(16)
+    with open(draft, "xb") as report:
+        try:
+            shutil.copyfileobj(sys.stdin.buffer, report)
+            report.flush()
+            os.link(draft, sys.argv[1])
+        finally:
+            os.unlink(draft)
+except OSError as error:
+    sys.exit(f"mergecraft: could not publish review: {error}")' "${1:t}" ;;
   set-status)
     if (( ! $# )); then
       for k in planned changes building built review-pass; do print -r -- "$k -> ${NEXT[$k]// / | }"; done
@@ -203,9 +225,9 @@ for w in json.load(sys.stdin)["result"]["worktrees"]:
       evidence=$(review_evidence "$wt" --require-clear-findings)
       case $evidence in
         pass) ;;
-        outdated) die "refused: .flow/review.md is outdated (PASS is for a different commit)" ;;
-        findings) die "refused: .flow/review.md needs one complete Blocking findings section with only '- None'" ;;
-        *) die "refused: .flow/review.md is unverified (need one PASS and the full SHA of HEAD)" ;;
+        outdated) die "refused: latest review report is outdated (PASS is for a different commit)" ;;
+        findings) die "refused: latest review report needs one complete Blocking findings section with only '- None'" ;;
+        *) die "refused: latest review report is unverified (need one PASS and the full SHA of HEAD)" ;;
       esac
       dirty=$(git --no-optional-locks -C "$wt" status --porcelain=v1 --untracked-files=all) \
         || die "refused: could not check checkout status for $wt"

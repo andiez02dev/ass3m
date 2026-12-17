@@ -44,7 +44,7 @@ mergecraft set-status <status> [worktree]             # change the plan's Status
 mergecraft model <role> [--for cli|worker-start]      # a role's agent command or worker-start flags for this worktree (see Models)
 mergecraft status                                     # install links
 ```
-`mergecraft set-status review-pass` requires a PASS in `.flow/review.md` with the full SHA of the worktree's current HEAD.
+`mergecraft set-status review-pass` requires a clean checkout and a PASS for the full current HEAD SHA with no blocking findings. Each round preserves a new `.flow/review-r<n>.md`. The gate and both Trackers read the highest numbered round, using `.flow/review.md` only when there are no numbered reports.
 
 For a task without a ticket, use a name such as `mergecraft new explain-model-selection`. Supply the complete name. Mergecraft passes it to Orca, which applies its configured Git branch prefix. See the [naming policy](agents/mergecraft/commit-policy.md#naming) for commit and PR examples.
 

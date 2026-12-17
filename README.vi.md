@@ -27,7 +27,7 @@ mergecraft model <role> [--for cli|worker-start]     # in lệnh agent hoặc c�
 mergecraft status                                    # kiểm tra link cài đặt
 ```
 
-`mergecraft set-status review-pass` yêu cầu kết quả PASS trong `.flow/review.md` cùng mã SHA đầy đủ của HEAD hiện tại trong worktree.
+`mergecraft set-status review-pass` yêu cầu worktree sạch và kết quả PASS cho mã SHA đầy đủ của HEAD hiện tại, không còn vấn đề cản trở. Mỗi vòng lưu một báo cáo mới ở `.flow/review-r<n>.md`. Lệnh này và cả hai Tracker đọc báo cáo có số vòng lớn nhất, chỉ dùng `.flow/review.md` khi chưa có báo cáo đánh số.
 
 Với task không có ticket, dùng tên như `mergecraft new explain-model-selection`. Hãy truyền tên đầy đủ. Mergecraft chuyển tên này cho Orca, còn Orca áp dụng tiền tố nhánh Git đã cấu hình. Xem ví dụ về commit và tiêu đề PR trong [quy tắc đặt tên](agents/mergecraft/commit-policy.md#naming).
 

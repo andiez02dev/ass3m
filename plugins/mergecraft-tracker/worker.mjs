@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
-import { lstat, open, realpath } from 'node:fs/promises'
+import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { classify } from './checkout.mjs'
@@ -15,7 +15,7 @@ const phaseLabel = {
 const run = promisify(execFile)
 let timer
 
-async function header(file) {
+async function header(file, boundary = /^## /m) {
   let handle
   try {
     handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -25,7 +25,7 @@ async function header(file) {
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
     const text = bytes.toString('utf8', 0, bytesRead)
     const complete = bytesRead < stat.size ? text.slice(0, text.lastIndexOf('\n') + 1) : text
-    return complete.split(/^## /m, 1)[0]
+    return complete.split(boundary, 1)[0]
   } catch (error) {
     if (error.code === 'ENOENT') return ''
     throw error
@@ -56,7 +56,12 @@ async function reviewPhase(root) {
   try {
     const flow = join(root, '.flow')
     if (await realpath(flow) !== flow) return 'review-unverified'
-    const review = (await header(join(flow, 'review.md'))).split(/^Blocking findings:[ \t]*\r?$/m, 1)[0]
+    let latest = 'review.md'
+    for (const name of await readdir(flow)) {
+      if (/^review-r[1-9][0-9]*\.md$/.test(name) &&
+          (name.length > latest.length || (name.length === latest.length && name > latest))) latest = name
+    }
+    const review = await header(join(flow, latest), /^ {0,3}##(?:[ \t]|$)|^Blocking findings:[ \t]*\r?$/m)
     const verdicts = [...review.matchAll(/^Verdict:[ \t]*(.*)$/gm)]
     const shas = [...review.matchAll(/^Reviewed SHA:[ \t]*(.*)$/gm)]
     const reviewed = shas.length === 1 ? shas[0][1].trim().toLowerCase() : ''

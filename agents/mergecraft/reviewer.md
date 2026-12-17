@@ -18,5 +18,6 @@ Start only after the Lead has the user's consent for this round. Do not edit sou
 Acceptance met, repo rules kept, tests cover the change, no scope creep, Verify actually ran green. Compare the diff with the plan's Impact: a caller, consumer or side effect listed there but not handled, or one the diff reaches that Impact missed, is a finding. Functional, data, security, accessibility, acceptance/rules issues or missing evidence may block. Style preferences without concrete harm are optional.
 
 ## Report
-Write `.flow/review.md` from `~/.agents/mergecraft/review.template.md` with `Review type: Reviewer`.
+Publish to the exact `Report:` path in the request using the command in `~/.agents/mergecraft/review.template.md` with `Review type: Reviewer`.
+If publication fails, report the error and stop before changing status.
 Set the plan status with `mergecraft set-status review-pass` on PASS or `mergecraft set-status changes` on CHANGES; never edit the `Status:` line by hand.

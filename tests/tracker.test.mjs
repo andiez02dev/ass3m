@@ -378,7 +378,7 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   git('-C', repo, 'worktree', 'add', '-qb', 'feature/current', task)
   for (const path of [repo, task]) await mkdir(join(path, '.flow'))
   const basePlan = join(repo, '.flow/plan.md')
-  const review = join(task, '.flow/review.md')
+  let review = join(task, '.flow/review.md')
   await writeFile(basePlan, 'Status: review-pass\n')
   await writeFile(join(task, '.flow/plan.md'), 'Status: review-pass\nBase branch: ' + baseBranch + '\n')
   const evidence = (sha, verdict = 'PASS') =>
@@ -408,6 +408,14 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   ])
   assert.equal(status, 'Mergecraft · Review passed')
 
+  await writeFile(join(task, '.flow/review-r9.md'), evidence(head(task)))
+  review = join(task, '.flow/review-r10.md')
+  await writeFile(review, evidence(head(task), 'CHANGES'))
+  await tick()
+  assert.equal(snapshot().rows[0].label, 'Review unverified')
+  await writeFile(review, evidence(head(task)))
+  await writeFile(join(task, '.flow/review-r011.md'), '')
+
   // A symbolic HEAD stays unchanged when a commit is made or amended on its branch.
   for (const change of [['--allow-empty', '-m', 'warm HEAD advanced'], ['--amend', '--allow-empty', '-m', 'warm HEAD amended']]) {
     const previous = head(task)
@@ -423,11 +431,13 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
 
   const sha = head(task)
   for (const content of [
+    '',
     evidence(sha, 'CHANGES'),
     evidence(sha + ' + working tree (uncommitted files)'),
     evidence(sha.slice(0, 9)),
     evidence('1'.repeat(sha.length)),
     evidence(sha).replace('Verdict: PASS', 'Verdict: PASS\nVerdict: CHANGES'),
+    '  ##\tChecks\n' + evidence(sha),
     'Blocking findings:\nReviewed SHA: ' + sha + '\nVerdict: PASS\n'
   ]) {
     await writeFile(review, content)
@@ -436,8 +446,10 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
     assert.equal(status, 'Mergecraft · Review unverified')
   }
   await rm(review)
+  await symlink('absent', review)
   await tick()
   assert.equal(snapshot().rows[0].label, 'Review unverified')
+  await rm(review)
   await symlink(join(repo, '.flow/review.md'), review)
   await tick()
   assert.equal(snapshot().rows[0].label, 'Review unverified')

@@ -16,5 +16,5 @@ Follow these steps for `Mode: build` or when the request omits `Mode`.
 - A commit hook that already ran a Verify check counts as that run: do not repeat it. This needs the hook's raw log and exit code saved, the same tests covered, the runtime version the plan names (a hook can fall back to another one), and a clean checkout on the commit it created. Record it under Build log with that SHA.
 - Keep the resource limits (workers, heap) written in the plan's commands, also when you run a subset. Stop every dev server, watcher or preview you started once its check is done; never stop one you did not start.
 - After Verify is green and the completed batch is committed under the Commit policy, run `mergecraft set-status built`. Do not push or merge unless the person says so.
-- When `.flow/review.md` says CHANGES: `mergecraft set-status building`, fix each finding, rerun Verify, then `mergecraft set-status built` again.
+- When the report named in the correction request says CHANGES: `mergecraft set-status building`, fix each finding, rerun Verify, then `mergecraft set-status built` again.
 - If dispatched by Orca, follow its preamble and report through orchestration.

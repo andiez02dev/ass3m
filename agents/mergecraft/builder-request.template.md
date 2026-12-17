@@ -17,6 +17,6 @@ Files allowed to change: <paths from the plan>
 ```
 
 ## Correction round (omit in round 1)
-Findings: <blocking findings to fix, or the review report path>
+Report: <exact .flow/review-r<n>.md path containing the blocking findings>
 Verify for this round (picked with `scoped-verify`): <commands>
 Fold corrections into: <existing logical task commit, SHA and subject; `commit-policy.md` decides whether that is safe>

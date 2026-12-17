@@ -299,11 +299,11 @@ else: sys.exit(9)
     (flow / 'layout.sh').chmod(0o755)
     fenv = dict(env, MERGECRAFT_LISTING=json.dumps(listing), MERGECRAFT_NEW_PATH=str(wt_path))
 
-    def mergecraft_cmd(args, cwd, repo=REPO, home=home):
+    def mergecraft_cmd(args, cwd, repo=REPO, home=home, stdin=None):
         log.unlink(missing_ok=True)
         command_log.unlink(missing_ok=True)
         r = subprocess.run(['zsh', str(repo / 'bin/mergecraft'), *args], cwd=cwd, env=dict(fenv, HOME=str(home), PWD=str(cwd)),
-                           capture_output=True, text=True)
+                           input=stdin, capture_output=True, text=True)
         calls = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
         ran = [json.loads(l) for l in command_log.read_text().splitlines()] if command_log.exists() else []
         return r, calls, ran
@@ -502,8 +502,41 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
         assert frame.returncode == 0, frame.stderr
         return frame.stdout
 
+    for boundary in ['## Checks', '  ##\tChecks', '##', 'Blocking findings:']:
+        review.write_text(f'{boundary}\nVerdict: CHANGES\n')
+        frame = tracker_frame()
+        assert 'Review CHANGES' not in frame, frame
+
     review.write_text(evidence)
     assert 'review-pass · Review PASS ·' in tracker_frame()
+    review.write_text(evidence + clear)
+    review.with_name('review-r9.md').write_text(evidence + clear)
+    review = review.with_name('review-r10.md')
+    for body, displayed in [('Verdict: CHANGES\n', ' · Review CHANGES'), ('', ''), ('Verdict: INVALID\n', '')]:
+        review.write_text(body)
+        refuse_review('unverified')
+        frame = tracker_frame()
+        assert f'review-unverified{displayed} ·' in frame and 'Review PASS' not in frame, frame
+    review.unlink()
+    review.symlink_to('absent')
+    refuse_review('unverified')
+    frame = tracker_frame()
+    assert 'review-unverified ·' in frame and 'Review PASS' not in frame, frame
+    review.unlink()
+    publish = ['publish-review', '.flow/review-r10.md']
+    r, _, _ = mergecraft_cmd(publish, linked, stdin=evidence + clear)
+    assert r.returncode == 0 and review.read_text() == evidence + clear, r
+    r, _, _ = mergecraft_cmd(publish, linked, stdin='replacement')
+    assert r.returncode != 0 and review.read_text() == evidence + clear, r
+    dangling = review.with_name('review-r11.md')
+    dangling.symlink_to('absent')
+    r, _, _ = mergecraft_cmd(['publish-review', '.flow/' + dangling.name], linked, stdin='replacement')
+    assert r.returncode != 0 and dangling.is_symlink() and not dangling.exists(), r
+    dangling.unlink()
+    # A noncanonical filename does not start another round.
+    review.with_name('review-r011.md').touch()
+    r, _, _ = mergecraft_cmd(['set-status', 'review-pass'], linked)
+    assert r.returncode == 0 and 'review-pass · Review PASS ·' in tracker_frame(), r
     commit(linked)
     r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], linked)
     assert r.returncode != 0 and not calls and 'outdated' in r.stderr and linked_plan.read_text() == header.format('review-pass') + log_lines, r
@@ -516,6 +549,8 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
     frame = tracker_frame()
     assert 'review-unverified · Review CHANGES ·' in frame, frame
     review.unlink()
+    review.with_name('review-r9.md').unlink()
+    review.with_name('review.md').unlink()
     frame = tracker_frame()
     assert 'review-unverified ·' in frame and 'Review PASS' not in frame, frame
     print('PASS: tracker marks current, outdated, and unverified review evidence')
@@ -777,7 +812,8 @@ for heading in ['## Environment', '## Verify', '## Scoped checks', '## Pitfalls'
     assert heading in texts['agents/mergecraft/repo-profile.template.md'], heading
 for role in ['agents/mergecraft/reviewer.md', 'agents/mergecraft/lead.md']:
     assert '~/.agents/mergecraft/review.template.md' in texts[role], role
-assert 'Write `.flow/review.md` from ' in texts['agents/mergecraft/reviewer.md'], 'reviewers must use the path checked by the gate'
+assert 'Report: .flow/review-r<n>.md' in texts['agents/mergecraft/reviewer-request.template.md']
+assert 'exact `Report:` path in the request' in texts['agents/mergecraft/reviewer.md']
 for role in ['agents/mergecraft/builder.md', 'agents/mergecraft/reviewer.md', 'agents/mergecraft/lead.md']:
     assert 'mergecraft set-status' in texts[role], role
 hand_set = [n for n, t in texts.items() if re.search(r'Status: (building|built|review-pass|changes)', t)]
