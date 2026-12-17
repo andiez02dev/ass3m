@@ -2,7 +2,41 @@
 
 Tiếng Việt: [README.vi.md](README.vi.md).
 
-Lead / Builder / Tester / Reviewer coding workflow for [Orca](https://github.com/stablyai/orca). By default (`mergecraft/models.conf`), the Lead and Reviewer use Claude, and the Builder and Tester use Codex. Hand-offs go through files in `.flow/` in each worktree; opening the layout (`mergecraft new`/`open` or `layout.sh`) keeps `.flow/` out of git by adding `/.flow/` to the repo's shared `info/exclude` unless it is already ignored, never touching `.gitignore`.
+**Plan with Claude, build with Codex, and review the commit you actually ship.** Mergecraft puts both agents in one [Orca](https://github.com/stablyai/orca) tab, with a Git worktree for each task.
+
+[![Orca showing Claude as Lead on the left, Codex as Builder in the middle and the Mergecraft Tracker showing two worktrees building on the right](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
+
+*Left to right — Lead, Builder and the optional [Tracker panel](#optional-orca-tracker). Use **Open plan** for the active worktree. Click the screenshot for full size.*
+
+## From plan to pull request
+
+```mermaid
+flowchart LR
+    L[Lead] -->|Plan| B[Builder]
+    B -->|Run app if needed| T[Tester]
+    T -->|Results| R[Reviewer or Lead]
+    B -->|Commit + checks| R
+    R -->|Changes via Lead| B
+    R -->|PASS on HEAD| A{Your approval}
+    A -->|Push and open| P[PR]
+```
+
+For changes that need an independent Reviewer, the Builder checks the plan once before coding. The Lead asks before each fresh Reviewer session. For small, low-risk changes the Lead can review directly.
+
+## Why Mergecraft vs Superpowers or gstack?
+
+| Choose | When your priority is |
+| --- | --- |
+| [Superpowers](https://github.com/obra/superpowers) | Teaching an agent a repeatable development process, from brainstorming and planning to test-driven development. |
+| [gstack](https://github.com/garrytan/gstack) | Running specialized workflows for product planning, browser QA, code review and shipping. |
+| **Mergecraft** | Coordinating Claude and Codex in Orca and checking that the reviewed commit is still the one in your worktree. |
+
+- **Cross-model handoffs.** Claude plans and reviews. Codex builds and tests. [Change the model for one role](#models) without changing the others.
+- **No workflow files in your diff.** Each worktree keeps its plan, requests and reports in `.flow/`. If needed, Mergecraft adds `/.flow/` to Git’s local `info/exclude` and leaves the project’s `.gitignore` untouched.
+- **A PASS tied to a commit.** Commit a fix after review and the old PASS no longer matches. Even with the right SHA, uncommitted changes or a blocking finding prevent `review-pass`.
+- **Orca integration.** Open a worktree, reuse the Builder pane for corrections and follow progress across tasks from the Tracker. Without the plugin, the tracker runs below the Lead.
+
+## Roles
 
 - **Lead** (`layout.sh`): writes `.flow/plan.md`, starts the Builder automatically, **asks you before every Reviewer**, writes `.flow/pr.md` after PASS and asks before push/PR. Rules: [`agents/mergecraft/lead.md`](agents/mergecraft/lead.md).
 - **Builder**: builds, runs Verify, commits logical changes. Rules: [`agents/mergecraft/builder.md`](agents/mergecraft/builder.md).
@@ -10,7 +44,7 @@ Lead / Builder / Tester / Reviewer coding workflow for [Orca](https://github.com
 - **Reviewer** (fresh session): reviews the diff, reuses valid Builder evidence and runs risk-focused checks with `scoped-verify`. Rules: [`agents/mergecraft/reviewer.md`](agents/mergecraft/reviewer.md).
 - **Naming and commit policy** (all roles): [`agents/mergecraft/commit-policy.md`](agents/mergecraft/commit-policy.md).
 
-Small, low-risk changes may be reviewed by the Lead instead of a separate Reviewer; the criteria are in `lead.md` § Choose the review path. The Lead keeps private notes outside every repo: a cross-repo lessons file (`~/.agents/mergecraft-lessons.md`) and one profile per repo with its environment, Verify and Scoped checks (`~/.agents/mergecraft-repos/<repo folder name>.md`, from `agents/mergecraft/repo-profile.template.md`); see `lead.md` § Plan and § Lessons. It also orders `.flow/pr.md` for review (§ Finish after PASS).
+The Lead keeps private notes outside every repo: a cross-repo lessons file (`~/.agents/mergecraft-lessons.md`) and one profile per repo with its environment, Verify and Scoped checks (`~/.agents/mergecraft-repos/<repo folder name>.md`, from `agents/mergecraft/repo-profile.template.md`); see `lead.md` § Plan and § Lessons. It also orders `.flow/pr.md` for review (§ Finish after PASS).
 
 `agents/AGENTS.md` is loaded by every Claude and Codex session. It points each Mergecraft role to `~/.agents/mergecraft/<role>.md` and points agents choosing a new worktree name to the shared naming policy. Each rule lives in one file; `tests/verify_mergecraft.py` fails if a moved rule is copied into another.
 
@@ -50,7 +84,7 @@ For a task without a ticket, use a name such as `mergecraft new explain-model-se
 
 `mergecraft open` refuses a repo's main checkout: every task runs in its own linked worktree (`mergecraft new <name>`), so its `.flow/` goes away when the worktree is removed.
 
-The default opens one terminal tab: Lead on the left, an idle Builder on the right, and tracker below Lead. When a task is ready, the Lead adopts that same Builder pane through orchestration; it does not open a separate Builder tab. Opening the layout starts both CLIs but dispatches no task. The Reviewer (and any second Builder) starts as a fresh worker with `mergecraft start`, the Reviewer only after your consent; a second Builder gets `--keep-open` so it stays open for fixes, the Reviewer closes after it reports. The Lead starts the on-demand Tester with `mergecraft start tester <request-path>`. The request comes from `~/.agents/mergecraft/<role>-request.template.md`; its first line must be `Read ~/.agents/mergecraft/<role>.md before anything else.`
+The default opens one terminal tab with the Lead on the left and an idle Builder on the right. The terminal tracker appears below the Lead when the plugin is unavailable. When a task is ready, the Lead adopts that same Builder pane through orchestration; it does not open a separate Builder tab. Opening the layout starts both CLIs but dispatches no task. The Reviewer (and any second Builder) starts as a fresh worker with `mergecraft start`, the Reviewer only after your consent; a second Builder gets `--keep-open` so it stays open for fixes, the Reviewer closes after it reports. The Lead starts the on-demand Tester with `mergecraft start tester <request-path>`. The request comes from `~/.agents/mergecraft/<role>-request.template.md`; its first line must be `Read ~/.agents/mergecraft/<role>.md before anything else.`
 
 Bundled skills: `scoped-verify`, `verification-before-completion`, `tdd`, `diagnosing-bugs`. `orchestration`/`orca-cli` come with Orca. Codex/Claude accounts are chosen by you in Orca; the flow never picks accounts. Repo rules always win over this flow.
 
