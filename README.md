@@ -53,7 +53,7 @@ The Lead keeps private notes outside every repo: a cross-repo lessons file (`~/.
 ## Layout
 | Path | Installs to |
 |---|---|
-| `mergecraft/` | `~/.orca/mergecraft/` (layout, tracker, `models.conf`) |
+| `mergecraft/` | `~/.orca/mergecraft/` (layout, tracker, Web UI in `ui/`, `models.conf`) |
 | `agents/AGENTS.md` | `~/.agents/AGENTS.md`, with links at `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` on a fresh install |
 | `agents/mergecraft/` | `~/.agents/mergecraft/` (role files `<role>.md`, request templates `<role>-request.template.md`, plan, review and repo-profile templates, `commit-policy.md`) |
 | `skills/` | `~/.agents/skills/` and `~/.claude/skills/` |
@@ -63,7 +63,7 @@ The Lead keeps private notes outside every repo: a cross-repo lessons file (`~/.
 
 ## Install
 
-To open a layout, register the Git repository in Orca and make Git, zsh, Python 3 and the `orca` CLI available on PATH. Configure and sign in to the agent CLIs selected for your roles (Claude and Codex by default, or Antigravity `agy` when configured). Add `~/.local/bin` to PATH for the `mergecraft` command. Run the installer from a checkout you intend to keep when using links.
+To open a layout, register the Git repository in Orca and make Git, zsh, Python 3 and the `orca` CLI available on PATH (`mergecraft ui` and the optional Orca Tracker also use Node.js 18 or newer). Configure and sign in to the agent CLIs selected for your roles (Claude and Codex by default, or Antigravity `agy` when configured). Add `~/.local/bin` to PATH for the `mergecraft` command. Run the installer from a checkout you intend to keep when using links.
 
 ```zsh
 ./install.sh                         # link to this checkout
@@ -90,6 +90,7 @@ If you loaded the optional Tracker, unload it with `orca plugin dev unload local
 mergecraft new FNX-60-prevent-duplicate-invitations [-b base] [-r repo]  # create a worktree and open Mergecraft
 mergecraft open [worktree]                            # open Mergecraft in a task worktree; worktree = name from `mergecraft ls` or path, default cwd
 mergecraft track [worktree]                           # tracker in this terminal
+mergecraft ui [--port <port>] [--no-open]             # local Web UI dashboard for this repo (127.0.0.1, default port 4173)
 mergecraft start [--keep-open] <role> <request.md> [worktree]   # fresh worker for a role; the Reviewer only after you approved the round; --keep-open keeps it open after it reports (a second Builder)
 mergecraft ls [-r repo]                               # worktrees of the current repo (all repos outside one)
 mergecraft set-status <status> [worktree]             # change the plan's Status line; refuses moves the flow does not allow (no status: list them)
@@ -101,6 +102,8 @@ mergecraft status                                     # install links
 For a task without a ticket, use a name such as `mergecraft new explain-model-selection`. Supply the complete name. Mergecraft passes it to Orca, which applies its configured Git branch prefix. See the [naming policy](agents/mergecraft/commit-policy.md#naming) for commit and PR examples.
 
 `mergecraft open` refuses a repo's main checkout: every task runs in its own linked worktree (`mergecraft new <name>`), so its `.flow/` goes away when the worktree is removed.
+
+`mergecraft ui` starts a zero-dependency, read-only local dashboard bound strictly to `127.0.0.1` (default port `4173`; pass `--port 0` for an ephemeral OS port or `--no-open` to skip opening the browser). It lists all worktrees of the current Git repository with live SSE refresh and lets you inspect each worktree's `.flow/plan.md`, numbered review rounds (`.flow/review-r<n>.md`), test reports and `.flow/test/` raster screenshots, and effective role configurations (`MERGECRAFT_<ROLE>`, `git config`, `models.conf`).
 
 The default opens one terminal tab with the Lead on the left and an idle Builder on the right. The terminal tracker appears below the Lead when the plugin is unavailable. When a task is ready, the Lead adopts that same Builder pane through orchestration; it does not open a separate Builder tab. Opening the layout starts both CLIs but dispatches no task. The Reviewer (and any second Builder) starts as a fresh worker with `mergecraft start`, the Reviewer only after your consent; a second Builder gets `--keep-open` so it stays open for fixes, the Reviewer closes after it reports. The Lead starts the on-demand Tester with `mergecraft start tester <request-path>`. The request comes from `~/.agents/mergecraft/<role>-request.template.md`; its first line must be `Read ~/.agents/mergecraft/<role>.md before anything else.`
 
@@ -158,12 +161,13 @@ for f in install.sh bin/mergecraft mergecraft/*.sh; do zsh -n "$f" || exit 1; do
 python3 tests/verify_mergecraft.py
 node --test tests/tracker.test.mjs
 node --test tests/agents.test.mjs
+node --test tests/ui.test.mjs
 orca plugin validate plugins/mergecraft-tracker
 orca plugin check plugins/mergecraft-tracker
 orca plugin test plugins/mergecraft-tracker
 ```
 
-The Python suite uses Git and zsh in temporary repositories with stub Orca and agent commands. The Tracker worker and agent tests use Node's built-in test runner, with temporary Git repositories for the worker suite. Plugin validation, mount checks and panel tests need the Orca CLI and its bundled `orca/testing` module. They run headlessly with a mock host and require no running Orca app, agent sign-in or plugin activation. A live build and review round exercises the IDE, account and orchestration integration separately.
+The Python suite uses Git and zsh in temporary repositories with stub Orca and agent commands. The Tracker worker, agent and Web UI tests use Node's built-in test runner, with temporary Git repositories for the worker and Web UI suites. Plugin validation, mount checks and panel tests need the Orca CLI and its bundled `orca/testing` module. They run headlessly with a mock host and require no running Orca app, agent sign-in or plugin activation. A live build and review round exercises the IDE, account and orchestration integration separately.
 
 The [PR workflow](.github/workflows/verify.yml) cancels superseded runs on the same pull request and runs two jobs in parallel with Node 24.22.2: `Verify (Linux)` on `ubuntu-latest` runs the zsh syntax check, Python suite and Node tests, and `Verify (macOS · Orca plugin)` on `macos-15` uses the checksum-pinned Orca 1.4.312 arm64 bundle to run `orca plugin validate`, `orca plugin check` and `orca plugin test`. Check both job results for the tested PR commit.
 

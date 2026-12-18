@@ -1185,8 +1185,16 @@ assert set(re.findall(r'mergecraft/([\w.-]+\.md)', agents)) == {'commit-policy.m
 docs = [REPO / 'README.md', REPO / 'README.vi.md', *sorted((REPO / 'agents').rglob('*.md'))]
 texts = {d.relative_to(REPO).as_posix(): d.read_text() for d in docs}
 installed = {'~/.agents/mergecraft/': REPO / 'agents/mergecraft', '~/.orca/mergecraft/': ROOT}
-stray = sorted(p.name for p in ROOT.iterdir() if p.suffix != '.sh' and p.name != 'models.conf')
+stray = sorted(p.name for p in ROOT.iterdir() if p.suffix != '.sh' and p.name not in ('models.conf', 'ui'))
 assert not stray, ('mergecraft/ is installed whole: only runtime files belong there', stray)
+ui_dir = ROOT / 'ui'
+assert ui_dir.is_dir() and not ui_dir.is_symlink(), 'mergecraft/ui/ must be a runtime directory'
+ui_stray = sorted(
+    p.relative_to(ROOT).as_posix()
+    for p in ui_dir.rglob('*')
+    if p.name.startswith('.') or p.is_symlink() or (not p.is_dir() and p.suffix not in ('.mjs', '.html', '.css', '.js'))
+)
+assert not ui_stray, ('mergecraft/ui/ holds only runtime web assets', ui_stray)
 for name, text in texts.items():
     for prefix, name_ref in re.findall(r'(~/\.agents/mergecraft/|~/\.orca/mergecraft/)([\w.-]+)', text):
         assert (installed[prefix] / name_ref).exists(), (name, prefix + name_ref)
@@ -1229,7 +1237,11 @@ assert 'Ticket: <uppercase key or none>' in texts['agents/mergecraft/plan.templa
 print('PASS: ticketed and ticketless naming examples and the Lead handoff use the shared policy')
 
 # Models: only models.conf names a role's model or effort; every agent the Lead starts takes the helper's flags.
-code = {p.relative_to(REPO).as_posix(): p.read_text() for p in [REPO / 'bin/mergecraft', *sorted(ROOT.glob('*.sh'))]}
+code = {p.relative_to(REPO).as_posix(): p.read_text() for p in [
+    REPO / 'bin/mergecraft',
+    *sorted(ROOT.glob('*.sh')),
+    *sorted(p for p in ui_dir.rglob('*') if p.is_file()),
+]}
 for name, text in {**texts, **code}.items():
     for model_id in {v for k, v in real.items() if k.endswith('_MODEL')}:
         assert model_id not in text, ('model id outside models.conf', name, model_id)
