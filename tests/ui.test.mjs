@@ -1,0 +1,1068 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { createServer } from 'node:http'
+import http from 'node:http'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { CONTENT_SECURITY_POLICY, createUiServer, openBrowser } from '../mergecraft/ui/server.mjs'
+
+const TEST_DIR = dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = resolve(TEST_DIR, '..')
+const BIN_MERGECRAFT = join(REPO_ROOT, 'bin', 'mergecraft')
+const INSTALL_SH = join(REPO_ROOT, 'install.sh')
+const MARKDOWN_JS_PATH = join(REPO_ROOT, 'mergecraft', 'ui', 'static', 'markdown.js')
+const { renderMarkdown, sanitizeUrl } = await import(
+  `data:text/javascript;base64,${(await readFile(MARKDOWN_JS_PATH)).toString('base64')}`
+)
+
+// Minimal valid 1x1 transparent PNG
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+  'base64'
+)
+
+function isolatedGitEnv(home) {
+  return {
+    PATH: process.env.PATH,
+    HOME: home,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: join(home, '.gitconfig')
+  }
+}
+
+function git(...args) {
+  return execFileSync('git', args, { stdio: 'pipe', encoding: 'utf8' }).trim()
+}
+
+function commitEmpty(cwd, message = 'commit', amend = false) {
+  const extra = amend ? ['--amend'] : []
+  git('-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', ...extra, '-m', message)
+  return git('-C', cwd, 'rev-parse', 'HEAD')
+}
+
+function httpRequest(port, path, { method = 'GET', headers = {}, body } = {}) {
+  return new Promise((resolveReq, rejectReq) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path,
+        method,
+        headers: {
+          Host: `127.0.0.1:${port}`,
+          Connection: 'close',
+          ...(body === undefined ? {} : { 'Content-Length': Buffer.byteLength(body) }),
+          ...headers
+        }
+      },
+      res => {
+        const chunks = []
+        res.on('data', chunk => chunks.push(chunk))
+        res.on('end', () => {
+          const buffer = Buffer.concat(chunks)
+          const text = buffer.toString('utf8')
+          let json = null
+          if ((res.headers['content-type'] || '').includes('application/json') && text) {
+            try {
+              json = JSON.parse(text)
+            } catch {
+              json = null
+            }
+          }
+          resolveReq({
+            status: res.statusCode,
+            headers: res.headers,
+            buffer,
+            text,
+            json
+          })
+        })
+      }
+    )
+    req.on('error', rejectReq)
+    req.end(body)
+  })
+}
+
+function runCliSync(binPath, args, options = {}) {
+  return new Promise(resolveProc => {
+    const child = spawn('zsh', [binPath, ...args], {
+      cwd: options.cwd || REPO_ROOT,
+      env: options.env || process.env,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', d => {
+      stdout += d.toString('utf8')
+    })
+    child.stderr.on('data', d => {
+      stderr += d.toString('utf8')
+    })
+    child.on('close', code => {
+      resolveProc({ code, stdout, stderr })
+    })
+  })
+}
+
+test('localhost binding, Host/Origin/method guards, static allowlist, and CSP headers', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-sec-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const repo = join(root, 'sec-repo')
+  git('init', '-q', '-b', 'main', repo)
+  commitEmpty(repo, 'init')
+
+  const ui = await createUiServer({ cwd: repo, port: 0, pollIntervalMs: 0 })
+  t.after(() => ui.close())
+
+  assert.equal(ui.host, '127.0.0.1')
+  const addr = ui.server.address()
+  assert.equal(addr.address, '127.0.0.1')
+  assert.ok(ui.port > 0)
+
+  // Valid GET & HEAD requests on static allowlist and API
+  for (const route of ['/', '/static/styles.css', '/static/app.js', '/static/markdown.js', '/api/worktrees']) {
+    const getRes = await httpRequest(ui.port, route)
+    assert.equal(getRes.status, 200, `GET ${route}`)
+    assert.equal(getRes.headers['content-security-policy'], CONTENT_SECURITY_POLICY)
+    assert.ok(!getRes.headers['content-security-policy'].includes('unsafe-inline'))
+    assert.equal(getRes.headers['x-content-type-options'], 'nosniff')
+    assert.equal(getRes.headers['referrer-policy'], 'no-referrer')
+    assert.equal(getRes.headers['access-control-allow-origin'], undefined)
+    assert.ok(getRes.buffer.length > 0)
+
+    const headRes = await httpRequest(ui.port, route, { method: 'HEAD' })
+    assert.equal(headRes.status, 200, `HEAD ${route}`)
+    assert.equal(headRes.buffer.length, 0)
+  }
+
+  const logo = await httpRequest(ui.port, '/static/mergecraft-logo.svg')
+  assert.equal(logo.headers['content-type'], 'image/svg+xml')
+  assert.deepEqual(logo.buffer, await readFile(join(REPO_ROOT, 'assets', 'mergecraft-logo.svg')))
+
+  const fav = await httpRequest(ui.port, '/favicon.ico')
+  assert.equal(fav.status, 204)
+  assert.equal(fav.headers['content-security-policy'], CONTENT_SECURITY_POLICY)
+
+  // localhost:<port> Host header is also permitted
+  const localHostRes = await httpRequest(ui.port, '/api/worktrees', {
+    headers: { Host: `localhost:${ui.port}` }
+  })
+  assert.equal(localHostRes.status, 200)
+
+  // DNS-rebinding Host header mismatches must return 403
+  for (const badHost of ['evil.example', `evil.example:${ui.port}`, '127.0.0.1:1', `127.0.0.1.evil:${ui.port}`]) {
+    const res = await httpRequest(ui.port, '/api/worktrees', {
+      headers: { Host: badHost }
+    })
+    assert.equal(res.status, 403, `Host: ${badHost}`)
+    assert.equal(res.headers['x-content-type-options'], 'nosniff')
+  }
+
+  // Cross-origin Origin headers must return 403; matching localhost Origins return 200
+  for (const badOrigin of ['http://evil.example', 'https://127.0.0.1:' + ui.port, 'null', 'http://127.0.0.1:9999']) {
+    const res = await httpRequest(ui.port, '/api/worktrees', {
+      headers: { Origin: badOrigin }
+    })
+    assert.equal(res.status, 403, `Origin: ${badOrigin}`)
+  }
+  for (const goodOrigin of [`http://127.0.0.1:${ui.port}`, `http://localhost:${ui.port}`]) {
+    const res = await httpRequest(ui.port, '/api/worktrees', {
+      headers: { Origin: goodOrigin }
+    })
+    assert.equal(res.status, 200, `Origin: ${goodOrigin}`)
+    assert.equal(res.headers['access-control-allow-origin'], undefined)
+  }
+
+  // Non-GET/HEAD methods must return 405
+  for (const method of ['POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS']) {
+    const res = await httpRequest(ui.port, '/api/worktrees', { method })
+    assert.equal(res.status, 405, `Method: ${method}`)
+    assert.equal(res.headers.allow, 'GET, HEAD')
+  }
+
+  // Non-allowlisted static paths and traversal rejected
+  for (const missing of ['/static/index.html', '/static/other.js', '/static/../server.mjs', '/static/%2e%2e%2fmodels.conf']) {
+    const res = await httpRequest(ui.port, missing)
+    assert.ok(res.status === 403 || res.status === 404, `${missing} -> ${res.status}`)
+  }
+})
+
+test('worktree discovery, collator ordering, and review/tester evidence parity', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-flow-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const mainRepo = join(root, 'alpha-main')
+  git('init', '-q', '-b', 'main', mainRepo)
+  const initSha = commitEmpty(mainRepo, 'initial')
+
+  const wt10 = join(root, 'wt-10')
+  const wt2 = join(root, 'wt-2')
+  const wtA = join(root, 'wt-a')
+  const wtSymlink = join(root, 'wt-symlink')
+
+  git('-C', mainRepo, 'worktree', 'add', '-qb', 'feat/ten', wt10)
+  git('-C', mainRepo, 'worktree', 'add', '-qb', 'feat/two', wt2)
+  git('-C', mainRepo, 'worktree', 'add', '-q', '--detach', wtA)
+  git('-C', mainRepo, 'worktree', 'add', '-qb', 'feat/sym', wtSymlink)
+
+  // wt-2: active planned task with metadata
+  await mkdir(join(wt2, '.flow'))
+  await writeFile(
+    join(wt2, '.flow/plan.md'),
+    '# AND-2 — Feature two\n\nStatus: building\nTicket: AND-2\nRound: 1\nBase branch: refs/heads/main\nBase SHA: ' +
+      initSha +
+      '\n\n## Goal\nShip feature two.\n## Build log\nStatus: changes\n'
+  )
+
+  // wt-10: review-pass with numbered rounds r9 & r10 + noncanonical r011 ignored
+  await mkdir(join(wt10, '.flow'))
+  const wt10Head = git('-C', wt10, 'rev-parse', 'HEAD')
+  await writeFile(
+    join(wt10, '.flow/plan.md'),
+    '# AND-10 — Web UI\n\nStatus: review-pass\nTicket: AND-10\nRound: 10\nBase branch: main\n\n## Goal\nBuild UI.\n'
+  )
+  const makeReview = (sha, verdict = 'PASS', type = 'Reviewer') =>
+    `# Review\n\nReview type: ${type}\nReviewed SHA: ${sha}\nDiff base: ${initSha}\nVerdict: ${verdict}\n\nBlocking findings:\n- None\n`
+
+  await writeFile(join(wt10, '.flow/review-r9.md'), makeReview(wt10Head, 'CHANGES', 'Lead'))
+  await writeFile(join(wt10, '.flow/review-r10.md'), makeReview(wt10Head, 'PASS', 'Reviewer'))
+  await writeFile(join(wt10, '.flow/review-r011.md'), makeReview(wt10Head, 'CHANGES', 'Reviewer'))
+
+  // wt-a: detached HEAD, no plan.md inside .flow, numbered tester reports 9 & 10 + 011 ignored
+  await mkdir(join(wtA, '.flow'))
+  const wtAHead = git('-C', wtA, 'rev-parse', 'HEAD')
+  await writeFile(join(wtA, '.flow/test-report-9.md'), `Tested SHA: ${wtAHead}\nResult: FAIL\n## Cases\nOld fail\n`)
+  await writeFile(join(wtA, '.flow/test-report-10.md'), `Tested SHA: ${wtAHead}\nResult: PASS\n## Cases\nAll good\n`)
+  await writeFile(join(wtA, '.flow/test-report-011.md'), '')
+
+  // wt-symlink: symlinked .flow pointing to wt-2/.flow -> must be rejected as unavailable
+  await symlink(join(wt2, '.flow'), join(wtSymlink, '.flow'))
+
+  const ui = await createUiServer({ cwd: wt2, port: 0, pollIntervalMs: 0 })
+  t.after(() => ui.close())
+
+  const listRes = await httpRequest(ui.port, '/api/worktrees')
+  assert.equal(listRes.status, 200)
+  assert.equal(listRes.json.repo.name, 'alpha-main')
+
+  // Verify natural collator sort: alpha-main, wt-2, wt-10, wt-a, wt-symlink
+  assert.deepEqual(
+    listRes.json.worktrees.map(w => w.name),
+    ['alpha-main', 'wt-2', 'wt-10', 'wt-a', 'wt-symlink']
+  )
+
+  const byName = name => listRes.json.worktrees.find(w => w.name === name)
+
+  assert.equal(byName('alpha-main').isMain, true)
+  assert.equal(byName('alpha-main').phase, 'no plan')
+  assert.equal(byName('alpha-main').needsAttention, false)
+
+  assert.equal(byName('wt-2').isMain, false)
+  assert.equal(byName('wt-2').phase, 'building')
+  assert.equal(byName('wt-2').phaseLabel, 'Building')
+  assert.equal(byName('wt-2').ticket, 'AND-2')
+  assert.equal(byName('wt-2').round, 1)
+  assert.equal(byName('wt-2').baseBranch, 'main')
+  assert.equal(byName('wt-2').needsAttention, false)
+
+  assert.equal(byName('wt-10').phase, 'review-pass')
+  assert.equal(byName('wt-10').phaseLabel, 'Review passed')
+  assert.equal(byName('wt-10').reviewVerdict, 'PASS')
+  assert.equal(byName('wt-10').reviewCount, 2)
+  assert.equal(byName('wt-10').needsAttention, false)
+
+  assert.equal(byName('wt-a').detached, true)
+  assert.equal(byName('wt-a').branch, null)
+  assert.equal(byName('wt-a').phase, 'no plan')
+  assert.equal(byName('wt-a').testerResult, 'PASS')
+  assert.equal(byName('wt-a').testReportCount, 2)
+
+  // Symlinked .flow must never leak wt-2's building plan
+  assert.equal(byName('wt-symlink').hasFlow, false)
+  assert.equal(byName('wt-symlink').phase, 'unavailable')
+  assert.equal(byName('wt-symlink').phaseLabel, 'Unavailable')
+  assert.equal(byName('wt-symlink').needsAttention, true)
+
+  const symPlan = await httpRequest(ui.port, `/api/worktrees/${byName('wt-symlink').id}/plan`)
+  assert.equal(symPlan.status, 200)
+  assert.equal(symPlan.json.exists, false)
+  assert.equal(symPlan.json.invalid, true)
+  assert.equal(symPlan.json.markdown, '')
+
+  // Plan detail endpoint on wt-2
+  const planRes = await httpRequest(ui.port, `/api/worktrees/${byName('wt-2').id}/plan`)
+  assert.equal(planRes.status, 200)
+  assert.equal(planRes.json.exists, true)
+  assert.equal(planRes.json.metadata.status, 'building')
+  assert.equal(planRes.json.metadata.ticket, 'AND-2')
+  assert.equal(planRes.json.metadata.round, 1)
+  assert.equal(planRes.json.metadata.baseBranch, 'main')
+  assert.match(planRes.json.markdown, /Ship feature two/)
+
+  // Reviews detail endpoint on wt-10
+  const wt10Id = byName('wt-10').id
+  const revList = await httpRequest(ui.port, `/api/worktrees/${wt10Id}/reviews`)
+  assert.equal(revList.status, 200)
+  assert.equal(revList.json.latest, 'review-r10.md')
+  assert.deepEqual(
+    revList.json.rounds.map(r => [r.name, r.round, r.verdict, r.isLatest]),
+    [
+      ['review-r10.md', 10, 'PASS', true],
+      ['review-r9.md', 9, 'CHANGES', false]
+    ]
+  )
+
+  const r10Detail = await httpRequest(ui.port, `/api/worktrees/${wt10Id}/reviews/review-r10.md`)
+  assert.equal(r10Detail.status, 200)
+  assert.equal(r10Detail.json.verdict, 'PASS')
+  assert.equal(r10Detail.json.reviewType, 'Reviewer')
+  assert.equal(r10Detail.json.freshness, 'current')
+
+  const badRevName = await httpRequest(ui.port, `/api/worktrees/${wt10Id}/reviews/review-r011.md`)
+  assert.equal(badRevName.status, 400)
+
+  // Advancing HEAD on wt-10 makes review-r10 outdated -> review-outdated
+  const newWt10Head = commitEmpty(wt10, 'post-review fix')
+  assert.notEqual(newWt10Head, wt10Head)
+
+  let refreshed = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees.find(w => w.id === wt10Id)
+  assert.equal(refreshed.phase, 'review-outdated')
+  assert.equal(refreshed.phaseLabel, 'Review outdated')
+  assert.equal(refreshed.reviewVerdict, 'PASS (outdated)')
+  assert.equal(refreshed.needsAttention, true)
+
+  // Malformed review reports -> review-unverified
+  for (const invalidBody of [
+    makeReview(newWt10Head, 'CHANGES'),
+    makeReview(newWt10Head.slice(0, 8), 'PASS'),
+    makeReview('f'.repeat(40), 'PASS'),
+    `## Premature heading\n` + makeReview(newWt10Head, 'PASS'),
+    `Blocking findings:\nReviewed SHA: ${newWt10Head}\nVerdict: PASS\n`
+  ]) {
+    await writeFile(join(wt10, '.flow/review-r10.md'), invalidBody)
+    refreshed = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees.find(w => w.id === wt10Id)
+    assert.equal(refreshed.phase, 'review-unverified')
+    assert.equal(refreshed.phaseLabel, 'Review unverified')
+  }
+
+  // Tester outdated & unverified transitions on wt-a
+  const wtAId = byName('wt-a').id
+  const newWtAHead = commitEmpty(wtA, 'advance wt-a')
+  let wtAState = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees.find(w => w.id === wtAId)
+  assert.equal(wtAState.testerResult, 'PASS (outdated)')
+
+  await writeFile(join(wtA, '.flow/test-report-10.md'), `Tested SHA: ${newWtAHead}\nResult: FAIL\n## Cases\nBroken\n`)
+  wtAState = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees.find(w => w.id === wtAId)
+  assert.equal(wtAState.testerResult, 'FAIL')
+  assert.equal(wtAState.needsAttention, true)
+
+  // Incomplete >16KiB tester header before ## must become unverified
+  await writeFile(
+    join(wtA, '.flow/test-report-10.md'),
+    `Tested SHA: ${newWtAHead}\nResult: PASS\n` + 'x'.repeat(17000) + '\n## Cases\n'
+  )
+  wtAState = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees.find(w => w.id === wtAId)
+  assert.equal(wtAState.testerResult, 'unverified')
+
+  const testDetail = await httpRequest(ui.port, `/api/worktrees/${wtAId}/tests/test-report-9.md`)
+  assert.equal(testDetail.status, 200)
+  assert.equal(testDetail.json.number, 9)
+
+  // Deleting a linked worktree directory without `git worktree prune` marks it unavailable gracefully
+  const wtGone = join(root, 'wt-gone')
+  git('-C', mainRepo, 'worktree', 'add', '-qb', 'feat/gone', wtGone)
+  await rm(wtGone, { recursive: true, force: true })
+  const withGone = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees.find(w => w.name === 'wt-gone')
+  assert.equal(withGone.phase, 'unavailable')
+  assert.equal(withGone.needsAttention, true)
+
+  // Unborn repository (no initial commit yet) works cleanly without crashing
+  const unbornRepo = join(root, 'unborn-repo')
+  git('init', '-q', '-b', 'main', unbornRepo)
+  const unbornUi = await createUiServer({ cwd: unbornRepo, port: 0, pollIntervalMs: 0 })
+  t.after(() => unbornUi.close())
+  const unbornList = await httpRequest(unbornUi.port, '/api/worktrees')
+  assert.equal(unbornList.status, 200)
+  assert.equal(unbornList.json.worktrees.length, 1)
+  assert.equal(unbornList.json.worktrees[0].branch, 'main')
+  assert.equal(unbornList.json.worktrees[0].headSha, null)
+
+  // Unsupported platform opener returns false cleanly without throwing
+  assert.equal(openBrowser('http://127.0.0.1:4173', 'freebsd'), false)
+})
+
+test('path-traversal, symlink-escape, and media-type protection on .flow/test/ assets', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-assets-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const repo = join(root, 'asset-repo')
+  const outsideDir = join(root, 'outside')
+  await mkdir(outsideDir)
+  const outsidePng = join(outsideDir, 'secret.png')
+  await writeFile(outsidePng, TINY_PNG)
+
+  git('init', '-q', '-b', 'main', repo)
+  commitEmpty(repo, 'init')
+
+  const testDir = join(repo, '.flow', 'test')
+  await mkdir(join(testDir, 'nested'), { recursive: true })
+  await writeFile(join(repo, '.flow', 'plan.md'), 'Status: built\n')
+  await writeFile(join(testDir, 'shot.png'), TINY_PNG)
+  await writeFile(join(testDir, 'nested', 'mobile.webp'), TINY_PNG)
+  await writeFile(join(testDir, 'vector.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+  await writeFile(join(testDir, 'notes.txt'), 'private notes')
+  await writeFile(join(testDir, 'page.html'), '<h1>xss</h1>')
+  await symlink(outsidePng, join(testDir, 'escape.png'))
+  await symlink(outsideDir, join(testDir, 'dir-link'))
+
+  const ui = await createUiServer({ cwd: repo, port: 0, pollIntervalMs: 0 })
+  t.after(() => ui.close())
+
+  const wtId = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees[0].id
+
+  // Tests listing includes only safe raster files (shot.png and nested/mobile.webp), never .svg or symlinks
+  const testsList = await httpRequest(ui.port, `/api/worktrees/${wtId}/tests`)
+  assert.equal(testsList.status, 200)
+  assert.deepEqual(
+    testsList.json.images.map(img => img.relPath),
+    ['nested/mobile.webp', 'shot.png']
+  )
+
+  // Valid raster assets stream cleanly
+  const okPng = await httpRequest(ui.port, `/api/worktrees/${wtId}/assets/shot.png`)
+  assert.equal(okPng.status, 200)
+  assert.equal(okPng.headers['content-type'], 'image/png')
+  assert.equal(okPng.headers['x-content-type-options'], 'nosniff')
+  assert.deepEqual(okPng.buffer, TINY_PNG)
+
+  const okWebp = await httpRequest(ui.port, `/api/worktrees/${wtId}/assets/nested/mobile.webp`)
+  assert.equal(okWebp.status, 200)
+  assert.equal(okWebp.headers['content-type'], 'image/webp')
+
+  // Traversal, malformed URI, null-byte, backslash, symlink escapes, and disallowed extensions rejected
+  const blockedCases = [
+    [`/api/worktrees/${wtId}/assets/../plan.md`, [403]],
+    [`/api/worktrees/${wtId}/assets/%2e%2e%2fplan.md`, [403]],
+    [`/api/worktrees/${wtId}/assets/%2e%2e/plan.md`, [403]],
+    [`/api/worktrees/${wtId}/assets/nested/../../plan.md`, [403]],
+    [`/api/worktrees/${wtId}/assets/%00shot.png`, [400]],
+    [`/api/worktrees/${wtId}/assets/nested%5cmobile.webp`, [400]],
+    [`/api/worktrees/${wtId}/assets/%E0%A4%A`, [400]],
+    [`/api/worktrees/${wtId}/assets/escape.png`, [403]],
+    [`/api/worktrees/${wtId}/assets/dir-link/secret.png`, [403]],
+    [`/api/worktrees/${wtId}/assets/vector.svg`, [415]],
+    [`/api/worktrees/${wtId}/assets/notes.txt`, [415]],
+    [`/api/worktrees/${wtId}/assets/page.html`, [415]],
+    [`/api/worktrees/${wtId}/assets/missing.png`, [404]],
+    ['/api/worktrees/deadbeef0000/assets/shot.png', [404]]
+  ]
+
+  for (const [reqPath, allowedCodes] of blockedCases) {
+    const res = await httpRequest(ui.port, reqPath)
+    assert.ok(
+      allowedCodes.includes(res.status),
+      `Expected ${reqPath} to return one of ${allowedCodes.join('/')}, got ${res.status}`
+    )
+    assert.ok(!res.text.includes('Status: built'))
+    assert.ok(!res.text.includes('private notes'))
+    assert.ok(!res.text.includes('<svg'))
+  }
+
+  // Replacing .flow/test itself with a symlink must be rejected with 403
+  await rm(testDir, { recursive: true, force: true })
+  await symlink(outsideDir, testDir)
+  const symDirRes = await httpRequest(ui.port, `/api/worktrees/${wtId}/assets/secret.png`)
+  assert.equal(symDirRes.status, 403)
+})
+
+test('role config resolution precedence, agy normalization, custom roles, and malformed overrides', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-cfg-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const mainRepo = join(root, 'cfg-repo')
+  const linkedWt = join(root, 'cfg-wt')
+  git('init', '-q', '-b', 'main', mainRepo)
+  commitEmpty(mainRepo, 'init')
+  git('-C', mainRepo, 'worktree', 'add', '-qb', 'feat/cfg', linkedWt)
+
+  const sentinel = join(root, 'MUST_NOT_EXIST')
+  const modelsConf = join(root, 'models.conf')
+  await writeFile(
+    modelsConf,
+    [
+      '# Test models.conf (pure JS parser must never execute shell syntax)',
+      `LEAD_AGENT=claude`,
+      `LEAD_MODEL="m-lead-default $(touch ${sentinel})"`,
+      `LEAD_EFFORT=tier-a`,
+      `REVIEWER_AGENT=claude`,
+      `REVIEWER_MODEL=m-rev-default # inline comment`,
+      `REVIEWER_EFFORT=tier-b`,
+      `BUILDER_AGENT=codex`,
+      `BUILDER_MODEL='m-build-default'`,
+      `BUILDER_EFFORT=tier-c`,
+      `TESTER_AGENT=agy`,
+      `TESTER_MODEL=m-test-default`,
+      `TESTER_EFFORT=tier-d`,
+      `SCRIBE_AGENT=antigravity`,
+      `SCRIBE_MODEL=org/m-scribe`,
+      `SCRIBE_EFFORT=tier-e`
+    ].join('\n')
+  )
+
+  const globalGitConfig = join(root, 'global.gitconfig')
+  await writeFile(
+    globalGitConfig,
+    '[mergecraft]\n\tbuilder = codex/m-global/e-global\n\treviewer = codex/m-rev-global/e-rev-global\n'
+  )
+
+  const isolatedEnv = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('MERGECRAFT_'))),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: globalGitConfig,
+    MERGECRAFT_TESTER: 'agy/org/m-env/e-env',
+    MERGECRAFT_REVIEWER: '' // empty env must fall through to git config
+  }
+
+  git('-C', mainRepo, 'config', '--local', 'mergecraft.builder', 'claude/m-local/e-local')
+  git('-C', mainRepo, 'config', 'extensions.worktreeConfig', 'true')
+  git('-C', linkedWt, 'config', '--worktree', 'mergecraft.builder', 'agy/vendor/m-wt/e-wt')
+
+  const ui = await createUiServer({
+    cwd: mainRepo,
+    port: 0,
+    modelsConfPath: modelsConf,
+    env: isolatedEnv,
+    pollIntervalMs: 0
+  })
+  t.after(() => ui.close())
+
+  const wts = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees
+  const mainId = wts.find(w => w.isMain).id
+  const linkedId = wts.find(w => !w.isMain).id
+
+  const linkedCfg = (await httpRequest(ui.port, `/api/worktrees/${linkedId}/config`)).json
+  assert.equal(linkedCfg.modelsConfPath, modelsConf)
+  assert.deepEqual(
+    linkedCfg.roles.map(r => r.role),
+    ['lead', 'builder', 'tester', 'reviewer', 'scribe']
+  )
+
+  const roleIn = (cfg, name) => cfg.roles.find(r => r.role === name)
+
+  // Lead comes from models.conf with literal string (no shell execution!)
+  assert.equal(roleIn(linkedCfg, 'lead').source, 'models.conf')
+  assert.equal(roleIn(linkedCfg, 'lead').agent, 'claude')
+  assert.equal(roleIn(linkedCfg, 'lead').cliBin, 'claude')
+  assert.ok(roleIn(linkedCfg, 'lead').model.includes('$(touch'))
+  await assert.rejects(realpath(sentinel))
+
+  // Builder in linkedWt comes from git:worktree (agy -> antigravity, cliBin agy, slash in model)
+  assert.deepEqual(roleIn(linkedCfg, 'builder'), {
+    role: 'builder',
+    agent: 'antigravity',
+    cliBin: 'agy',
+    model: 'vendor/m-wt',
+    effort: 'e-wt',
+    source: 'git:worktree',
+    sourceDetail: 'git: worktree',
+    error: null
+  })
+
+  // Builder in mainRepo comes from git:local
+  const mainCfg = (await httpRequest(ui.port, `/api/worktrees/${mainId}/config`)).json
+  assert.equal(roleIn(mainCfg, 'builder').source, 'git:local')
+  assert.equal(roleIn(mainCfg, 'builder').model, 'm-local')
+
+  // Reviewer had MERGECRAFT_REVIEWER="" so it fell through to git:global
+  assert.equal(roleIn(linkedCfg, 'reviewer').source, 'git:global')
+  assert.equal(roleIn(linkedCfg, 'reviewer').model, 'm-rev-global')
+
+  // Tester overridden by MERGECRAFT_TESTER env
+  assert.deepEqual(roleIn(linkedCfg, 'tester'), {
+    role: 'tester',
+    agent: 'antigravity',
+    cliBin: 'agy',
+    model: 'org/m-env',
+    effort: 'e-env',
+    source: 'env',
+    sourceDetail: 'env: MERGECRAFT_TESTER',
+    error: null
+  })
+
+  // Custom role scribe from models.conf
+  assert.equal(roleIn(linkedCfg, 'scribe').agent, 'antigravity')
+  assert.equal(roleIn(linkedCfg, 'scribe').cliBin, 'agy')
+  assert.equal(roleIn(linkedCfg, 'scribe').model, 'org/m-scribe')
+
+  // Malformed git override returns structured role error with HTTP 200
+  git('-C', linkedWt, 'config', '--worktree', 'mergecraft.scribe', 'unknowncli/m-bad/e-bad')
+  git('-C', linkedWt, 'config', '--worktree', 'mergecraft.lead', 'missing-parts')
+  const errCfgRes = await httpRequest(ui.port, `/api/worktrees/${linkedId}/config`)
+  assert.equal(errCfgRes.status, 200)
+  assert.match(roleIn(errCfgRes.json, 'scribe').error, /Unknown agent 'unknowncli'/)
+  assert.match(roleIn(errCfgRes.json, 'lead').error, /must be <agent>\/<model>\/<effort>/)
+})
+
+test('XSS-safe Markdown rendering neutralizes HTML and unsafe schemes while rendering GFM', () => {
+  const malicious = [
+    '# Heading <script>alert(1)</script>',
+    '',
+    'Paragraph with <img src=x onerror=alert(1)> and [bad](javascript:alert(1)) and [bad2](JaVaScRiPt:evil()) and [file](file:///etc/passwd).',
+    '',
+    '![badimg](data:text/html,<script>alert(1)</script>)',
+    '',
+    '- [x] Checked task',
+    '- [ ] Pending task with `inline <script>tag</script>`',
+    '',
+    '| Check | Command | Payload |',
+    '| :--- | :---: | ---: |',
+    '| 1 | `zsh -n "$f" || exit 1` | <img src=x onerror=alert(1)> \\| escaped |',
+    '',
+    '```js" onclick="alert(1)',
+    'const x = "<script>nope</script>";',
+    '```',
+    '',
+    '> Quoted [safe](https://example.com/docs) and ![shot](.flow/test/shot.png)'
+  ].join('\n')
+
+  const html = renderMarkdown(malicious, { assetBaseUrl: '/api/worktrees/abcdef012345/assets' })
+  assert.equal(sanitizeUrl('javascript:alert(1)'), null)
+  assert.equal(sanitizeUrl('data:text/html,<h1>x</h1>', { forImage: true }), null)
+  assert.equal(sanitizeUrl('file:///etc/passwd'), null)
+  assert.equal(sanitizeUrl('https://example.com/ok'), 'https://example.com/ok')
+
+  // Must not contain any executable HTML tags, event handlers on real tags, or dangerous URI schemes
+  const realTags = html.match(/<[^>]+>/g) || []
+  assert.ok(realTags.length > 0)
+  for (const tag of realTags) {
+    assert.ok(!/^<\/?script\b/i.test(tag), `Unexpected script tag: ${tag}`)
+    assert.ok(!/\bon[a-z]+\s*=/i.test(tag), `Unexpected event handler in tag: ${tag}`)
+    assert.ok(!/\sstyle\s*=/i.test(tag), `Unexpected inline style in tag: ${tag}`)
+  }
+  assert.ok(!/<script/i.test(html))
+  assert.ok(!/javascript:/i.test(html))
+  assert.ok(!/data:text\/html/i.test(html))
+  assert.ok(!/file:\/\//i.test(html))
+
+  // Must preserve escaped literals and render clean GFM structures
+  assert.match(html, /<h1 class="md-h md-h1">Heading &lt;script&gt;alert\(1\)&lt;\/script&gt;<\/h1>/)
+  assert.match(html, /<input type="checkbox" class="md-checkbox" disabled checked>/)
+  assert.match(html, /<input type="checkbox" class="md-checkbox" disabled>/)
+  assert.match(html, /<table class="md-table">/)
+  assert.match(html, /<td class="align-center"><code class="md-code">zsh -n &quot;\$f&quot; \|\| exit 1<\/code><\/td>/)
+  assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt; \| escaped/)
+  assert.match(html, /<a class="md-link" href="https:\/\/example\.com\/docs" target="_blank" rel="noopener noreferrer">safe<\/a>/)
+  assert.match(html, /<img class="md-img" src="\/api\/worktrees\/abcdef012345\/assets\/shot\.png" alt="shot" loading="lazy">/)
+})
+
+test('flow Markdown renders report-relative raster evidence through the worktree asset route', () => {
+  const assetBaseUrl = '/api/worktrees/abcdef012345/assets'
+  for (const prefix of ['test/', './test/', '.flow/test/', './.flow/test/']) {
+    const markdown = `[Evidence](${prefix}nested/Run%201.PNG) ![Screenshot](${prefix}shot.webp)`
+    const html = renderMarkdown(markdown, { assetBaseUrl })
+    assert.ok(html.includes(`href="${assetBaseUrl}/nested/Run%201.PNG"`), html)
+    assert.ok(html.includes(`src="${assetBaseUrl}/shot.webp"`), html)
+    assert.doesNotMatch(renderMarkdown(markdown), /<(a|img)\b/)
+  }
+
+  for (const url of ['test/../plan.md', './test/%2e%2e/shot.png', 'test/nested%2fshot.png',
+    'test/details.log', './test/vector.svg', 'notes/shot.png']) {
+    assert.doesNotMatch(renderMarkdown(`[Evidence](${url}) ![Screenshot](${url})`, { assetBaseUrl }), /<(a|img)\b/)
+  }
+  const other = renderMarkdown('[Anchor](#screenshots) [External](https://example.com/) ![Static](/static/shot.png)', { assetBaseUrl })
+  assert.match(other, /href="#screenshots"/)
+  assert.match(other, /href="https:\/\/example\.com\/"/)
+  assert.match(other, /src="\/static\/shot\.png"/)
+})
+
+test('SSE /api/events streams ready and live .flow/ change notifications and closes cleanly', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-sse-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const repo = join(root, 'sse-repo')
+  git('init', '-q', '-b', 'main', repo)
+  commitEmpty(repo, 'init')
+  await mkdir(join(repo, '.flow'))
+  const planPath = join(repo, '.flow', 'plan.md')
+  await writeFile(planPath, 'Status: planned\n')
+
+  const ui = await createUiServer({
+    cwd: repo,
+    port: 0,
+    debounceMs: 30,
+    pollIntervalMs: 150
+  })
+  t.after(() => ui.close())
+
+  let sseRes
+  let rawStream = ''
+  let onChunk = null
+
+  await new Promise((resolveReady, rejectReady) => {
+    const req = http.get(
+      {
+        host: '127.0.0.1',
+        port: ui.port,
+        path: '/api/events',
+        headers: { Host: `127.0.0.1:${ui.port}` }
+      },
+      res => {
+        sseRes = res
+        assert.equal(res.statusCode, 200)
+        assert.equal(res.headers['content-type'], 'text/event-stream; charset=utf-8')
+        res.setEncoding('utf8')
+        res.on('data', chunk => {
+          rawStream += chunk
+          if (rawStream.includes('event: ready\n')) {
+            resolveReady()
+          }
+          if (onChunk) onChunk()
+        })
+      }
+    )
+    req.on('error', rejectReady)
+  })
+
+  const changeArrived = new Promise((resolveChange, rejectChange) => {
+    const timer = setTimeout(() => rejectChange(new Error(`Timed out waiting for SSE change: ${rawStream}`)), 4000)
+    onChunk = () => {
+      if (rawStream.includes('event: change\n')) {
+        clearTimeout(timer)
+        resolveChange()
+      }
+    }
+  })
+
+  await writeFile(planPath, 'Status: building\n')
+  await changeArrived
+
+  const after = await httpRequest(ui.port, '/api/worktrees')
+  assert.equal(after.json.worktrees[0].phase, 'building')
+
+  // Closing the server must terminate active SSE connections promptly
+  await ui.close()
+  sseRes.destroy()
+})
+
+test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME copy and symlink installs', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-cli-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+
+  const repo = join(root, 'cli-repo')
+  const nonGit = join(root, 'not-a-repo')
+  await mkdir(nonGit)
+  git('init', '-q', '-b', 'main', repo)
+  commitEmpty(repo, 'init')
+
+  // Invalid CLI flags fail fast before starting a server
+  for (const badArgs of [
+    ['ui', '--port', 'abc'],
+    ['ui', '--port', '-1'],
+    ['ui', '--port', '70000'],
+    ['ui', '--port='],
+    ['ui', '--port'],
+    ['ui', '--unknown'],
+    ['ui', 'positional']
+  ]) {
+    const res = await runCliSync(BIN_MERGECRAFT, badArgs, { cwd: repo })
+    assert.notEqual(res.code, 0, `Expected failure for ${badArgs.join(' ')}`)
+    assert.equal(res.stdout, '')
+    assert.ok(res.stderr.length > 0)
+  }
+
+  // Outside a Git repository exits non-zero
+  const outsideRes = await runCliSync(BIN_MERGECRAFT, ['ui', '--port', '0', '--no-open'], { cwd: nonGit })
+  assert.notEqual(outsideRes.code, 0)
+  assert.match(outsideRes.stderr, /not inside a Git repository/i)
+
+  // EADDRINUSE fails fast with clear port message (D1)
+  const blocker = createServer()
+  await new Promise(r => blocker.listen(0, '127.0.0.1', r))
+  t.after(() => blocker.close())
+  const busyPort = blocker.address().port
+
+  const busyRes = await runCliSync(BIN_MERGECRAFT, ['ui', '--port', String(busyPort), '--no-open'], { cwd: repo })
+  assert.notEqual(busyRes.code, 0)
+  assert.match(busyRes.stderr, /already in use/i)
+
+  // Helper to spawn CLI server, wait for listening line, verify HTTP 200, and terminate cleanly
+  async function verifyLiveCli(binPath, env) {
+    const child = spawn('zsh', [binPath, 'ui', '--port', '0', '--no-open'], {
+      cwd: repo,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+
+    let stdout = ''
+    let stderr = ''
+    child.stderr.on('data', d => {
+      stderr += d.toString('utf8')
+    })
+
+    const port = await new Promise((resolvePort, rejectPort) => {
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL')
+        rejectPort(new Error(`CLI startup timed out. stdout=${stdout} stderr=${stderr}`))
+      }, 5000)
+
+      child.stdout.on('data', d => {
+        stdout += d.toString('utf8')
+        const match = /http:\/\/127\.0\.0\.1:(\d+)/.exec(stdout)
+        if (match) {
+          clearTimeout(timer)
+          resolvePort(Number.parseInt(match[1], 10))
+        }
+      })
+
+      child.on('exit', code => {
+        clearTimeout(timer)
+        rejectPort(new Error(`CLI exited prematurely (${code}): ${stderr}`))
+      })
+    })
+
+    assert.ok(port > 0)
+    const logo = await httpRequest(port, '/static/mergecraft-logo.svg')
+    assert.equal(logo.status, 200)
+    const guides = await httpRequest(port, '/api/guides')
+    assert.ok(guides.json.guides.some(guide => guide.name === 'lead.md'))
+    const apiRes = await httpRequest(port, '/api/worktrees')
+    assert.equal(apiRes.status, 200)
+    assert.equal(apiRes.json.repo.name, 'cli-repo')
+
+    const wtId = apiRes.json.worktrees[0].id
+    const cfgRes = await httpRequest(port, `/api/worktrees/${wtId}/config`)
+    assert.equal(cfgRes.status, 200)
+    assert.ok(cfgRes.json.roles.length >= 4)
+
+    const exitCode = await new Promise(resolveExit => {
+      child.on('close', code => resolveExit(code))
+      child.kill('SIGTERM')
+    })
+    assert.equal(exitCode, 0)
+  }
+
+  // 1. Direct repo checkout in disposable empty HOME (falls back to repo models.conf)
+  const bareHome = join(root, 'bare-home')
+  await mkdir(bareHome)
+  const cleanEnv = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('MERGECRAFT_'))),
+    HOME: bareHome,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: join(root, 'empty.gitconfig')
+  }
+  await verifyLiveCli(BIN_MERGECRAFT, cleanEnv)
+
+  // 2. Disposable HOME `--copy` install via install.sh (uses ~/.local/bin/mergecraft -> ~/.orca/mergecraft/ui/server.mjs)
+  const copyHome = join(root, 'copy-home')
+  await mkdir(copyHome)
+  const installEnv = { ...cleanEnv, HOME: copyHome }
+  const installRes = await runCliSync(INSTALL_SH, ['--copy'], { cwd: root, env: installEnv })
+  assert.equal(installRes.code, 0, installRes.stderr)
+
+  const installedBin = join(copyHome, '.local', 'bin', 'mergecraft')
+  await verifyLiveCli(installedBin, installEnv)
+
+  const linkHome = join(root, 'link-home')
+  await mkdir(linkHome)
+  const linkEnv = { ...cleanEnv, HOME: linkHome }
+  const linkInstall = await runCliSync(INSTALL_SH, [], { cwd: root, env: linkEnv })
+  assert.equal(linkInstall.code, 0, linkInstall.stderr)
+  await verifyLiveCli(join(linkHome, '.local', 'bin', 'mergecraft'), linkEnv)
+})
+
+async function controlFixture(t, { bare = false } = {}) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-control-')))
+  const home = join(root, 'home')
+  const repo = join(root, 'repo')
+  const modelsConfPath = join(home, 'models.conf')
+  const guidesDir = join(root, 'guides')
+  await mkdir(home)
+  await mkdir(guidesDir)
+  const env = isolatedGitEnv(home)
+  const tools = join(root, 'bin')
+  await mkdir(tools)
+  await writeFile(join(tools, 'orca'), `#!/bin/sh
+if [ "$1" = plugin ] && [ "$2" = list ]; then
+  printf '%s\\n' '{"ok":true,"result":{"plugins":[{"pluginKey":"local.mergecraft-tracker","status":"running","needsReconsent":false}]}}'
+else
+  printf '%s\\n' 'orca fixture'
+fi
+`, { mode: 0o755 })
+  env.PATH = `${tools}:${env.PATH}`
+  const fixtureGit = (...args) => execFileSync('git', args, { encoding: 'utf8', env }).trim()
+  fixtureGit('init', '-q', '-b', 'main', repo)
+  fixtureGit('-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'initial', '--allow-empty')
+  const commonRepo = bare ? join(root, 'repo.git') : repo
+  const cwd = bare ? join(root, 'linked-main') : repo
+  if (bare) {
+    fixtureGit('clone', '-q', '--bare', repo, commonRepo)
+    fixtureGit('-C', commonRepo, 'worktree', 'add', '-q', cwd, 'main')
+  }
+  await writeFile(modelsConfPath, '# Keep this comment\nBUILDER_AGENT=codex\nBUILDER_MODEL=default\nBUILDER_EFFORT=medium\nEXTRA=value\n')
+  const ui = await createUiServer({ cwd, port: 0, modelsConfPath, guidesDir, env, pollIntervalMs: 0 })
+  t.after(async () => {
+    await ui.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  const html = await httpRequest(ui.port, '/')
+  const token = /name="mc-csrf" content="([a-f0-9]{64})"/.exec(html.text)?.[1]
+  assert.ok(token)
+  const request = (path, method = 'GET', payload, headers) => httpRequest(ui.port, path, {
+    method,
+    headers: { Origin: ui.url, 'X-Mergecraft-Token': token, 'Content-Type': 'application/json', ...headers },
+    body: payload === undefined ? undefined : JSON.stringify(payload)
+  })
+  return { root, home, repo: commonRepo, cwd, modelsConfPath, guidesDir, fixtureGit, request, ui }
+}
+
+test('role writes reject invalid requests and persist with CLI-compatible scope precedence', async t => {
+  const { root, repo, fixtureGit, request, ui } = await controlFixture(t)
+  const worktree = join(root, 'worktree')
+  fixtureGit('-C', repo, 'worktree', 'add', '-qb', 'feat/worktree', worktree)
+  const dashboard = await request('/api/worktrees')
+  const worktreeId = dashboard.json.worktrees.find(wt => wt.path === worktree).id
+  const payload = { role: 'builder', agent: 'codex', model: 'org/build-v2', effort: 'high', worktreeId }
+  const put = (scope, overrides) => request('/api/config', 'PUT', { ...payload, scope, ...overrides })
+
+  for (const [headers, status] of [
+    [{ Host: 'example.org' }, 403],
+    [{ Origin: ui.url.replace('127.0.0.1', 'localhost') }, 403],
+    [{ Origin: '' }, 403],
+    [{ 'X-Mergecraft-Token': 'wrong' }, 403],
+    [{ 'Content-Type': 'text/plain' }, 415]
+  ]) {
+    assert.equal((await request('/api/config', 'PUT', { ...payload, scope: 'local' }, headers)).status, status)
+  }
+  assert.equal((await put('invalid')).status, 400)
+  assert.equal((await put('worktree', { role: '../builder' })).status, 400)
+  assert.equal((await put('worktree', { agent: 'other' })).status, 400)
+  assert.equal((await put('worktree', { effort: 'invalid' })).status, 400)
+  assert.equal((await put('worktree', { model: 'id;other' })).status, 400)
+  assert.equal((await put('worktree', { worktreeId: '' })).status, 400)
+  assert.equal((await put('worktree', { worktreeId: 'fedcba987654' })).status, 404)
+  assert.equal((await put('global', { model: 'machine' })).status, 200)
+  assert.equal((await put('local', { model: 'repository' })).status, 200)
+  assert.equal((await put('worktree')).status, 200)
+  assert.equal(fixtureGit('-C', repo, 'config', '--local', '--bool', '--get', 'extensions.worktreeConfig'), 'true')
+  assert.equal(fixtureGit('-C', worktree, 'config', '--show-scope', '--get', 'mergecraft.builder'), 'worktree\tcodex/org/build-v2/high')
+  assert.equal(fixtureGit('-C', repo, 'config', '--get', 'mergecraft.builder'), 'codex/repository/high')
+  let result = await request(`/api/config?worktreeId=${worktreeId}`)
+  assert.equal(result.json.roles.find(role => role.role === 'builder').source, 'git:worktree')
+  assert.equal((await request('/api/config', 'DELETE', { scope: 'worktree', role: 'builder', worktreeId })).status, 200)
+  assert.equal(fixtureGit('-C', worktree, 'config', '--get', 'mergecraft.builder'), 'codex/repository/high')
+  assert.equal((await request('/api/config', 'DELETE', { scope: 'local', role: 'builder', worktreeId })).status, 200)
+  assert.equal(fixtureGit('-C', worktree, 'config', '--get', 'mergecraft.builder'), 'codex/machine/high')
+  result = await request('/api/config', 'DELETE', { scope: 'global', role: 'builder', worktreeId })
+  assert.equal(result.json.config.roles.find(role => role.role === 'builder').source, 'models.conf')
+
+  await rename(worktree, join(root, 'moved'))
+  fixtureGit('init', '-q', '-b', 'main', worktree)
+  assert.equal((await put('local')).status, 409)
+})
+
+test('worktree role saves refuse to enable config when a shared Git setting needs migration', async t => {
+  for (const bare of [true, false]) {
+    await t.test(bare ? 'shared core.bare' : 'shared core.worktree', async t => {
+      const { root, repo, cwd, fixtureGit, request } = await controlFixture(t, { bare })
+      const otherWorktree = join(root, 'other')
+      fixtureGit('-C', cwd, 'worktree', 'add', '-qb', 'other', otherWorktree)
+      if (!bare) fixtureGit('-C', repo, 'config', '--local', 'core.worktree', repo)
+
+      const gitDir = bare ? repo : join(repo, '.git')
+      const sharedConfig = join(gitDir, 'config')
+      const configBefore = await readFile(sharedConfig)
+      const refsBefore = fixtureGit('-C', repo, 'show-ref')
+      const worktreeConfig = fixtureGit('-C', otherWorktree, 'rev-parse', '--path-format=absolute', '--git-path', 'config.worktree')
+      for (const path of [cwd, otherWorktree]) assert.equal(fixtureGit('-C', path, 'status', '--porcelain'), '')
+
+      const dashboard = await request('/api/worktrees')
+      assert.equal(dashboard.status, 200)
+      const worktreeId = dashboard.json.worktrees.find(wt => wt.path === otherWorktree).id
+      const update = { scope: 'worktree', worktreeId, role: 'builder', agent: 'codex', model: 'fixture', effort: 'high' }
+      const result = await request('/api/config', 'PUT', update)
+      assert.equal(result.status, 409, 'Worktree save should refuse automatic enablement')
+      assert.match(result.json.error, bare ? /core\.bare.*manually/ : /core\.worktree.*manually/)
+      assert.deepEqual(await readFile(sharedConfig), configBefore)
+      await assert.rejects(readFile(worktreeConfig), { code: 'ENOENT' })
+      assert.equal(fixtureGit('-C', repo, 'show-ref'), refsBefore)
+      for (const path of [cwd, otherWorktree]) assert.equal(fixtureGit('-C', path, 'status', '--porcelain'), '')
+
+      if (bare) {
+        fixtureGit('-C', repo, 'config', '--file', join(repo, 'config.worktree'), 'core.bare', 'true')
+        fixtureGit('-C', repo, 'config', '--local', '--unset', 'core.bare')
+        fixtureGit('-C', repo, 'config', '--local', 'extensions.worktreeConfig', 'true')
+        const migratedConfig = await readFile(sharedConfig)
+        const saved = await request('/api/config', 'PUT', update)
+        assert.equal(saved.status, 200, saved.text)
+        assert.equal(fixtureGit('-C', otherWorktree, 'config', '--show-scope', '--get', 'mergecraft.builder'), 'worktree\tcodex/fixture/high')
+        assert.deepEqual(await readFile(sharedConfig), migratedConfig)
+        assert.equal(fixtureGit('-C', repo, 'show-ref'), refsBefore)
+        for (const path of [cwd, otherWorktree]) assert.equal(fixtureGit('-C', path, 'status', '--porcelain'), '')
+      }
+    })
+  }
+})
+
+test('models.conf updates the effective assignment while preserving unrelated bytes and Lead defaults', async t => {
+  const { modelsConfPath, request } = await controlFixture(t)
+  const original = '# defaults\r\nBUILDER_AGENT=codex\r\nBUILDER_MODEL=original\r\nBUILDER_MODEL="last" # keep\r\nBUILDER_EFFORT=medium\r\nEXTRA=value\r\n'
+  await writeFile(modelsConfPath, original)
+  const update = { scope: 'models.conf', role: 'builder', agent: 'codex', model: 'org/build-v3', effort: 'medium' }
+  assert.equal((await request('/api/config', 'PUT', { ...update, role: 'lead' })).status, 403)
+  const saved = await request('/api/config', 'PUT', update)
+  assert.equal(saved.status, 200)
+  assert.equal(saved.json.config.roles.find(role => role.role === 'builder').model, 'org/build-v3')
+  assert.equal(await readFile(modelsConfPath, 'utf8'), original.replace('"last"', 'org/build-v3'))
+})
+
+test('Guides serves only bundled guide names and refuses symlinked documents', async t => {
+  const { guidesDir, root, request } = await controlFixture(t)
+  await writeFile(join(guidesDir, 'lead.md'), '# Lead\n\nUse the plan.')
+  await writeFile(join(guidesDir, 'private.md'), '# Private')
+  await writeFile(join(root, 'outside.md'), '# Outside')
+  await symlink(join(root, 'outside.md'), join(guidesDir, 'tester.md'))
+  const index = await request('/api/guides')
+  assert.deepEqual(index.json.guides.map(guide => guide.name), ['lead.md'])
+  assert.match((await request('/api/guides/lead.md')).json.markdown, /Use the plan/)
+  assert.equal((await request('/api/guides/private.md')).status, 404)
+  assert.equal((await request('/api/guides/tester.md')).status, 403)
+  assert.equal((await request('/api/guides/%2e%2e%2foutside.md')).status, 403)
+  assert.equal((await request('/api/guides/lead.md', 'PUT', {})).status, 405)
+})
+
+test('Doctor only deletes a confirmed, unchanged, merged branch with no checkout', async t => {
+  const { fixtureGit, repo, root, request } = await controlFixture(t)
+  const gitAt = (dir, ...args) => fixtureGit('-C', dir, ...args)
+  const tip = gitAt(repo, 'rev-parse', 'HEAD')
+  gitAt(repo, 'branch', 'merged')
+  gitAt(repo, 'worktree', 'add', '-qb', 'checked-out', join(root, 'checked'))
+  gitAt(repo, 'worktree', 'add', '-qb', 'unmerged', join(root, 'unmerged'))
+  gitAt(join(root, 'unmerged'), '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'ahead', '--allow-empty')
+  const unmergedTip = gitAt(join(root, 'unmerged'), 'rev-parse', 'HEAD')
+  gitAt(repo, 'worktree', 'remove', join(root, 'unmerged'))
+  const doctor = (await request('/api/doctor')).json
+  assert.ok(doctor.installLinks.some(link => link.status === 'missing'))
+  assert.ok(doctor.clis.some(cli => cli.name === 'git' && cli.found))
+  assert.equal(doctor.plugin.valid, true)
+  assert.equal(doctor.plugin.hostStatus, 'running')
+  assert.deepEqual(doctor.mergedBranches.branches.map(branch => [branch.name, branch.checkedOut]), [
+    ['checked-out', true], ['merged', false]
+  ])
+
+  const removeBranch = (payload) => request('/api/hygiene/delete-branch', 'POST', payload)
+  assert.equal((await removeBranch({ branch: 'merged' })).status, 400)
+  const confirmation = { branch: 'merged', headSha: tip, confirmed: true }
+  assert.equal((await removeBranch({ ...confirmation, headSha: unmergedTip })).status, 409)
+  assert.equal((await removeBranch({ ...confirmation, branch: 'checked-out' })).status, 409)
+  assert.equal((await removeBranch({ ...confirmation, branch: 'unmerged', headSha: unmergedTip })).status, 409)
+  assert.equal((await removeBranch({ ...confirmation, branch: 'main' })).status, 400)
+  assert.equal(gitAt(repo, 'branch', '--list', 'merged'), 'merged')
+  assert.equal((await removeBranch(confirmation)).status, 200)
+  assert.equal(gitAt(repo, 'branch', '--list', 'merged'), '')
+  assert.equal(gitAt(repo, 'branch', '--list', 'checked-out', 'unmerged'), '+ checked-out\n  unmerged')
+})

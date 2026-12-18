@@ -40,7 +40,7 @@ Với thay đổi cần Reviewer độc lập, Builder soát kế hoạch một 
 
 ## Cài đặt
 
-Để mở layout, thêm repo Git vào Orca và bảo đảm có thể gọi Git, zsh, Python 3 và CLI `orca` qua PATH. Cấu hình và đăng nhập các CLI được chọn cho từng vai trò (mặc định là Claude và Codex, hoặc Antigravity `agy` nếu cấu hình). Thêm `~/.local/bin` vào PATH để gọi lệnh `mergecraft`. Chạy trình cài đặt từ thư mục gốc của repo. Nếu cài bằng link, hãy giữ lại bản checkout đó. Tracker là plugin tùy chọn, cần Orca từ 1.4.311 trở lên và quyền nạp plugin. [Hướng dẫn bật Tracker](README.md#optional-orca-tracker)
+Để mở layout, thêm repo Git vào Orca và bảo đảm có thể gọi Git, zsh, Python 3 và CLI `orca` qua PATH (`mergecraft ui` và plugin Tracker tùy chọn cần thêm Node.js 18 trở lên). Cấu hình và đăng nhập các CLI được chọn cho từng vai trò (mặc định là Claude và Codex, hoặc Antigravity `agy` nếu cấu hình). Thêm `~/.local/bin` vào PATH để gọi lệnh `mergecraft`. Chạy trình cài đặt từ thư mục gốc của repo. Nếu cài bằng link, hãy giữ lại bản checkout đó. Tracker là plugin tùy chọn, cần Orca từ 1.4.311 trở lên và quyền nạp plugin. [Hướng dẫn bật Tracker](README.md#optional-orca-tracker)
 
 ```sh
 ./install.sh                         # tạo liên kết tới bản checkout này
@@ -61,6 +61,7 @@ Lệnh ngắn `mergecraft` (cài ở `~/.local/bin/mergecraft`), dùng cho mọi
 mergecraft new FNX-60-prevent-duplicate-invitations [-b base] [-r repo]  # tạo worktree và mở Mergecraft
 mergecraft open [worktree]                           # mở Mergecraft trong worktree của task; worktree = tên trong `mergecraft ls` hoặc đường dẫn, mặc định thư mục hiện tại
 mergecraft track [worktree]                          # tracker ngay trong terminal này
+mergecraft ui [--port <port>] [--no-open]            # mở giao diện Web cục bộ cho repo hiện tại (127.0.0.1, mặc định cổng 4173)
 mergecraft start [--keep-open] <role> <request.md> [worktree]   # mở worker mới cho một vai trò; Reviewer chỉ sau khi bạn đồng ý; --keep-open giữ worker mở sau khi báo kết quả (Builder thứ hai)
 mergecraft ls [-r repo]                              # liệt kê worktree
 mergecraft set-status <status> [worktree]            # đổi dòng Status trong plan; từ chối bước chuyển không hợp lệ (không có status: in bảng)
@@ -74,6 +75,8 @@ mergecraft doctor                                     # kiểm tra công cụ v�
 Với task không có ticket, dùng tên như `mergecraft new explain-model-selection`. Hãy truyền tên đầy đủ. Mergecraft chuyển tên này cho Orca, còn Orca áp dụng tiền tố nhánh Git đã cấu hình. Xem ví dụ về commit và tiêu đề PR trong [quy tắc đặt tên](agents/mergecraft/commit-policy.md#naming).
 
 `mergecraft open` từ chối bản checkout chính của repo: mỗi task chạy trong worktree liên kết riêng (`mergecraft new <tên>`), nên `.flow/` của task biến mất khi xoá worktree.
+
+`mergecraft ui` mở Mergecraft Console, không phụ thuộc thư viện ngoài (cài trong `~/.orca/mergecraft/ui`), chỉ lắng nghe trên `127.0.0.1` (mặc định cổng `4173`; dùng `--port 0` để hệ điều hành cấp cổng tự động hoặc `--no-open` nếu không muốn tự mở trình duyệt). Giao diện liệt kê mọi worktree của repo Git hiện tại, tự làm mới trực tiếp qua SSE và hiển thị `.flow/plan.md`, các vòng review đánh số (`.flow/review-r<n>.md`), báo cáo kiểm thử cùng ảnh chụp màn hình trong `.flow/test/`, và cấu hình vai trò hiệu lực (`MERGECRAFT_<ROLE>`, `git config`, `models.conf`). Trong **Models & Roles**, bạn có thể xem trước và lưu thay đổi ở cấp worktree, repo, máy hoặc tệp mặc định. **Guides & Rules** hiển thị hướng dẫn và mẫu đi kèm Mergecraft. **Doctor & Hygiene** kiểm tra bản cài đặt và cho phép xóa nhánh cục bộ đã hợp nhất vào `main` sau khi xác nhận, nếu không có worktree nào đang dùng nhánh đó.
 
 Các script gốc bên dưới vẫn dùng được trực tiếp.
 
@@ -113,15 +116,16 @@ for f in install.sh bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw; do 
 python3 tests/verify_mergecraft.py
 node --test tests/tracker.test.mjs
 node --test tests/agents.test.mjs
+node --test tests/ui.test.mjs
 node --test tests/e2e-harness.test.mjs
 orca plugin validate plugins/mergecraft-tracker
 orca plugin check plugins/mergecraft-tracker
 orca plugin test plugins/mergecraft-tracker
 ```
 
-Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả lập Orca và các agent. Các bài kiểm tra worker và trạng thái agent của Tracker dùng bộ chạy test tích hợp của Node (riêng bài kiểm tra worker tạo thêm repo Git tạm). Các bước kiểm tra manifest, nạp thử giao diện và kiểm thử panel cần CLI Orca cùng mô-đun `orca/testing` đi kèm. Chúng chạy độc lập với host giả lập, không cần mở ứng dụng Orca, đăng nhập agent hay kích hoạt plugin. Để kiểm tra tích hợp IDE, tài khoản và điều phối agent, cần chạy riêng một vòng build và review thực tế.
+Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả lập Orca và các agent. Các bài kiểm tra worker, trạng thái agent của Tracker và giao diện Web (`mergecraft ui`) dùng bộ chạy test tích hợp của Node (riêng bài kiểm tra worker và Web UI tạo thêm repo Git tạm). Các bước kiểm tra manifest, nạp thử giao diện và kiểm thử panel cần CLI Orca cùng mô-đun `orca/testing` đi kèm. Chúng chạy độc lập với host giả lập, không cần mở ứng dụng Orca, đăng nhập agent hay kích hoạt plugin. Để kiểm tra tích hợp IDE, tài khoản và điều phối agent, cần chạy riêng một vòng build và review thực tế.
 
-[Workflow cho PR](.github/workflows/verify.yml) tự hủy các lượt chạy cũ khi cùng PR có commit mới và chạy song song hai job với Node 24.22.2: `Verify (Linux)` trên `ubuntu-latest` kiểm tra cú pháp zsh, bộ kiểm tra Python và các bài test Node; `Verify (macOS · Orca plugin)` trên `macos-15` tải gói Orca 1.4.312 arm64 có mã SHA-256 cố định để chạy `orca plugin validate`, `orca plugin check` và `orca plugin test`. Xem kết quả cả hai job của đúng commit trên PR để xác nhận toàn bộ bảy bước kiểm tra đã qua.
+[Workflow cho PR](.github/workflows/verify.yml) tự hủy các lượt chạy cũ khi cùng PR có commit mới và chạy song song hai job với Node 24.22.2: `Verify (Linux)` trên `ubuntu-latest` kiểm tra cú pháp zsh, bộ kiểm tra Python và các bài test Node; `Verify (macOS · Orca plugin)` trên `macos-15` tải gói Orca 1.4.312 arm64 có mã SHA-256 cố định để chạy `orca plugin validate`, `orca plugin check` và `orca plugin test`. Xem kết quả cả hai job của đúng commit trên PR để xác nhận toàn bộ tám bước kiểm tra đã qua.
 
 ## Mở rộng
 
