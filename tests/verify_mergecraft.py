@@ -745,6 +745,115 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
     assert not (wt_path / 'INJECTED').exists() and not (sandbox / 'INJECTED').exists()
     print('PASS: mergecraft start passes the role flags, the request and --keep-open only when asked, refuses unknown roles and requests not opening with the role file')
 
+    e2e = REPO / 'agents/mergecraft/e2e'
+    e2e_bin = sandbox / 'e2e-bin'
+    e2e_bin.mkdir()
+    pw_log = sandbox / 'pw.jsonl'
+
+    def tool(directory, name, script):
+        path = directory / name
+        path.write_text(script)
+        path.chmod(0o755)
+
+    tool(e2e_bin, 'node', '#!/bin/sh\nprintenv NODE_VERSION\n')
+    tool(e2e_bin, 'playwright-cli', """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ['PW_LOG'], 'a') as f:
+    print(json.dumps([sys.argv[1:], os.getcwd(), *[os.environ.get(k) for k in (
+        'PLAYWRIGHT_MCP_CONFIG', 'PLAYWRIGHT_MCP_OUTPUT_DIR', 'PLAYWRIGHT_CLI_SESSION',
+    )]]), file=f)
+if sys.argv[1:] == ['--version']:
+    print(os.environ['PW_VERSION'])
+""")
+    e2e_env = dict(env, PATH=str(e2e_bin) + os.pathsep + env['PATH'],
+                   NODE_VERSION='v24.22.2', PW_VERSION='0.1.26', PW_LOG=str(pw_log))
+    pw_worktree = sandbox / 'Web worktree!'
+    git('init', '-q', str(pw_worktree), cwd=sandbox)
+    sub = pw_worktree / 'sub'
+    sub.mkdir()
+    (pw_worktree / '.flow').mkdir()
+
+    def run_pw(args, cwd=sub, **overrides):
+        pw_log.unlink(missing_ok=True)
+        r = subprocess.run([e2e / 'pw', *args], cwd=cwd, env=dict(e2e_env, **overrides),
+                           capture_output=True, text=True)
+        calls = [json.loads(line) for line in pw_log.read_text().splitlines()] if pw_log.exists() else []
+        return r, calls
+
+    r, calls = run_pw(['t1', 'open', 'http://localhost:3000/?label=a b'])
+    assert r.returncode == 0, r.stderr
+    evidence = pw_worktree / '.flow/test/evidence/t1'
+    assert calls[0][0] == ['--version'], calls
+    assert calls[1] == [['open', 'http://localhost:3000/?label=a b', f'--config={e2e / "playwright-cli.json"}'],
+                        str(pw_worktree),
+                        str(e2e / 'playwright-cli.json'), str(evidence), calls[1][-1]], calls
+    assert re.fullmatch(r'Web-worktree--[0-9a-f]{16}-t1', calls[1][-1]), calls
+    same_name = sandbox / 'other' / pw_worktree.name
+    same_name.mkdir(parents=True)
+    git('init', '-q', str(same_name), cwd=sandbox)
+    (same_name / '.flow').mkdir()
+    r, same_name_calls = run_pw(['t1', 'open'], same_name)
+    assert r.returncode == 0 and same_name_calls[-1][-1] != calls[-1][-1], (r, same_name_calls)
+    assert stat.S_IMODE(evidence.stat().st_mode) == 0o700
+    r, calls = run_pw(['t1', 'close'], PW_VERSION='99.0.0')
+    assert r.returncode == 0 and [call[0] for call in calls] == [['close']], (r, calls)
+    for args, cwd, overrides, message in [
+        (['t2', 'open'], sub, {'NODE_VERSION': 'v18.20.2'}, 'Node'),
+        (['t2', 'open'], sub, {'PW_VERSION': '99.0.0'}, '0.1.26'),
+        (['../escape', 'open'], sub, {}, 'run id'),
+        (['t2'], sub, {}, 'usage'),
+        (['t2', 'open'], sandbox, {}, 'git worktree'),
+        (['t2', 'open'], fresh, {}, '.flow'),
+    ]:
+        r, calls = run_pw(args, cwd, **overrides)
+        want = [['--version']] if 'PW_VERSION' in overrides else []
+        assert r.returncode == 1 and message in r.stderr and [call[0] for call in calls] == want, (r, calls)
+    assert not (evidence.parent / 't2').exists()
+    print('PASS: pw isolates its worktree session and evidence, enforces pins, and rejects invalid runs')
+
+    doctor_bin = sandbox / 'doctor-bin'
+    doctor_bin.mkdir()
+    doctor_home = sandbox / 'doctor-home'
+    doctor_home.mkdir()
+    sdk = sandbox / 'android sdk'
+    (sdk / 'emulator').mkdir(parents=True)
+    tool(doctor_bin, 'uname', '#!/bin/sh\necho Linux\n')
+    doctor_env = dict(env, PATH=str(doctor_bin), HOME=str(doctor_home), ANDROID_HOME=str(sdk),
+                      NODE_VERSION='v24.22.2', PW_VERSION='0.1.26', FIXTURE_MAESTRO_VERSION='2.13.0',
+                      JAVA_VERSION='17.0.12')
+
+    def doctor(*args, **overrides):
+        return subprocess.run([REPO / 'bin/mergecraft', 'doctor', *args], cwd=sandbox,
+                              env=dict(doctor_env, **overrides), capture_output=True, text=True)
+
+    def doctor_status(result):
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        return {tool: status for status, tool, _ in (line.split(' ', 2) for line in result.stdout.splitlines())}
+
+    doctor_tools = {'node', 'playwright-cli', 'Chrome', 'maestro', 'Java', 'adb', 'AVDs'}
+    missing = doctor_status(doctor())
+    assert missing == dict.fromkeys(doctor_tools, 'missing') | {'iOS': 'skipped'}, missing
+    for name, script in [
+        ('node', 'echo "$NODE_VERSION"'),
+        ('playwright-cli', 'echo "$PW_VERSION"'),
+        ('google-chrome', 'echo "Google Chrome 159"'),
+        ('maestro', 'echo "Upgrade notice"; echo "$FIXTURE_MAESTRO_VERSION"'),
+        ('java', r'echo "java version \"$JAVA_VERSION\"" >&2'),
+        ('adb', 'echo "Android Debug Bridge"'),
+    ]:
+        tool(doctor_bin, name, '#!/bin/sh\n' + script + '\n')
+    tool(sdk / 'emulator', 'emulator', '#!/bin/sh\necho other-avd\necho mergecraft-e2e\n')
+
+    installed = doctor_status(doctor())
+    assert installed == dict.fromkeys(doctor_tools, 'ok') | {'iOS': 'skipped'}, installed
+    changed = doctor_status(doctor(NODE_VERSION='v18.20.2', PW_VERSION='0.1.27',
+                                  FIXTURE_MAESTRO_VERSION='2.14.0', JAVA_VERSION='21.0.1'))
+    assert changed == installed | dict.fromkeys(['node', 'playwright-cli', 'maestro', 'Java'], 'mismatch'), changed
+    bad = doctor('--typo')
+    assert bad.returncode == 1 and 'usage' in bad.stderr and not bad.stdout, bad
+    assert not list(doctor_home.iterdir())
+    print('PASS: doctor reports ok, missing, mismatch and skipped without changing HOME')
+
     def fresh_install_home():
         return Path(tempfile.mkdtemp(prefix='install-', dir=sandbox))
 
@@ -763,6 +872,8 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
     assert r.returncode == 0, r.stderr
     for name, target in foreign_links.items():
         assert os.readlink(installed_home / name) == target, ('personal link changed', name)
+    linked_pw = installed_home / '.agents/mergecraft/e2e/pw'
+    assert linked_pw.resolve() == (e2e / 'pw').resolve() and os.access(linked_pw, os.X_OK)
     assert not (installed_home / '.mergecraft-backups').exists()
     r = run_install(installed_home, '--replace-instructions')
     assert r.returncode == 0, r.stderr
@@ -785,6 +896,11 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
     common.write_text(original)
     r = run_install(home3, '--copy')
     assert r.returncode == 0 and common.read_text() == original, r
+    copied_pw = home3 / '.agents/mergecraft/e2e/pw'
+    assert copied_pw.is_file() and not copied_pw.is_symlink() and os.access(copied_pw, os.X_OK)
+    assert copied_pw.read_bytes() == linked_pw.read_bytes()
+    status = run_install(home3, '--status')
+    assert status.returncode == 0, (status.stdout, status.stderr)
     assert not os.path.lexists(home3 / '.codex/AGENTS.md')
     assert not os.path.lexists(home3 / '.claude/CLAUDE.md')
     r = run_install(home3, '--copy', '--replace-instructions')
@@ -1204,6 +1320,9 @@ for role in ['builder', 'tester', 'reviewer']:
 tester = texts['agents/mergecraft/tester.md']
 assert all(field in tester for field in ['Tested SHA:', 'Result:', 'including untouched cases', 'original tested SHA',
                                           '`FAIL` if any failed', '`BLOCKED` if any are blocked or lack evidence'])
+tool_rules = tester.split('## Tools\n', 1)[1].split('## Report\n', 1)[0]
+for phrase in ['~/.agents/mergecraft/e2e/pw', 'mergecraft doctor', '.flow/test/evidence/']:
+    assert phrase in tool_rules, phrase
 assert '~/.agents/mergecraft/tester.md' in texts['agents/mergecraft/lead.md'].split('## Plan')[0]
 assert '## Impact' in texts['agents/mergecraft/plan.template.md']
 for phrase in ['duplicate full', 'unpublished', 'two-endpoint', 'merge-base', 'that impact missed', 'fill its impact']:

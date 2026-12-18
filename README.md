@@ -42,7 +42,7 @@ For changes that need an independent Reviewer, the Builder checks the plan once 
 
 - **Lead** (`layout.sh`): writes `.flow/plan.md`, starts the Builder automatically, **asks you before every Reviewer**, writes `.flow/pr.md` after PASS and asks before push/PR. Rules: [`agents/mergecraft/lead.md`](agents/mergecraft/lead.md).
 - **Builder**: builds, runs Verify, commits logical changes. Rules: [`agents/mergecraft/builder.md`](agents/mergecraft/builder.md).
-- **Tester** (on demand): runs end-to-end cases or reproduces a reported bug. [Tester rules](agents/mergecraft/tester.md)
+- **Tester** (on demand): runs end-to-end cases or reproduces a reported bug. [Tester rules](agents/mergecraft/tester.md) For Playwright CLI and Maestro setup, see the [E2E toolset guide](agents/mergecraft/e2e/README.md).
 - **Reviewer** (fresh session): reviews the diff, reuses valid Builder evidence and runs risk-focused checks with `scoped-verify`. Rules: [`agents/mergecraft/reviewer.md`](agents/mergecraft/reviewer.md).
 - **Naming and commit policy** (all roles): [`agents/mergecraft/commit-policy.md`](agents/mergecraft/commit-policy.md).
 
@@ -96,6 +96,7 @@ mergecraft ls [-r repo]                               # worktrees of the current
 mergecraft set-status <status> [worktree]             # change the plan's Status line; refuses moves the flow does not allow (no status: list them)
 mergecraft model <role> [--for cli|worker-start]      # a role's agent command or worker-start flags for this worktree: MERGECRAFT_<ROLE>, git config, else models.conf (see Models)
 mergecraft status                                     # install links
+mergecraft doctor                                     # report E2E tools and devices
 ```
 `mergecraft set-status review-pass` requires a clean checkout and a PASS for the full current HEAD SHA with no blocking findings. Each round preserves a new `.flow/review-r<n>.md`. The gate and both Trackers read the highest numbered round, using `.flow/review.md` only when there are no numbered reports.
 
@@ -157,11 +158,12 @@ To use an existing `mergecraft-builder` Codex profile in the Builder pane, link 
 Run these commands from the repository root.
 
 ```sh
-for f in install.sh bin/mergecraft mergecraft/*.sh; do zsh -n "$f" || exit 1; done
+for f in install.sh bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw; do zsh -n "$f" || exit 1; done
 python3 tests/verify_mergecraft.py
 node --test tests/tracker.test.mjs
 node --test tests/agents.test.mjs
 node --test tests/ui.test.mjs
+node --test tests/e2e-harness.test.mjs
 orca plugin validate plugins/mergecraft-tracker
 orca plugin check plugins/mergecraft-tracker
 orca plugin test plugins/mergecraft-tracker

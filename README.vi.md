@@ -67,6 +67,7 @@ mergecraft ls [-r repo]                              # liệt kê worktree
 mergecraft set-status <status> [worktree]            # đổi dòng Status trong plan; từ chối bước chuyển không hợp lệ (không có status: in bảng)
 mergecraft model <role> [--for cli|worker-start]     # in lệnh agent hoặc cờ worker-start của một vai trò: MERGECRAFT_<ROLE>, git config, rồi models.conf (xem phần Model)
 mergecraft status                                    # kiểm tra link cài đặt
+mergecraft doctor                                     # kiểm tra công cụ và thiết bị E2E
 ```
 
 `mergecraft set-status review-pass` yêu cầu worktree sạch và kết quả PASS cho mã SHA đầy đủ của HEAD hiện tại, không còn vấn đề cản trở. Mỗi vòng lưu một báo cáo mới ở `.flow/review-r<n>.md`. Lệnh này và cả hai Tracker đọc báo cáo có số vòng lớn nhất, chỉ dùng `.flow/review.md` khi chưa có báo cáo đánh số.
@@ -98,7 +99,7 @@ Quy tắc của từng vai trò chỉ nằm trong các file tiếng Anh, file n�
 
 - Lead: `~/.agents/mergecraft/lead.md` (cách chọn Lead review hay Reviewer riêng, file lessons, hồ sơ repo trong `~/.agents/mergecraft-repos/`, `.flow/pr.md`).
 - Builder: `~/.agents/mergecraft/builder.md`.
-- Tester (khi cần) chạy các ca kiểm thử đầu cuối hoặc tái hiện lỗi đã báo cáo. [Quy tắc của Tester](agents/mergecraft/tester.md)
+- Tester (khi cần) chạy các ca kiểm thử đầu cuối hoặc tái hiện lỗi đã báo cáo. [Quy tắc của Tester](agents/mergecraft/tester.md) Xem [hướng dẫn bộ công cụ E2E](agents/mergecraft/e2e/README.md) để cài đặt Playwright CLI và Maestro.
 - Reviewer: `~/.agents/mergecraft/reviewer.md` (dùng lại bằng chứng của Builder, khi nào chạy lại Verify).
 - Quy tắc đặt tên và commit (tên worktree và nhánh, tiêu đề PR, amend/fixup, viết lại lịch sử): `~/.agents/mergecraft/commit-policy.md`.
 
@@ -111,11 +112,12 @@ Khi cần Tester, Lead mở phiên bằng `mergecraft start tester <request-path
 Từ thư mục gốc của repo:
 
 ```sh
-for f in install.sh bin/mergecraft mergecraft/*.sh; do zsh -n "$f" || exit 1; done
+for f in install.sh bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw; do zsh -n "$f" || exit 1; done
 python3 tests/verify_mergecraft.py
 node --test tests/tracker.test.mjs
 node --test tests/agents.test.mjs
 node --test tests/ui.test.mjs
+node --test tests/e2e-harness.test.mjs
 orca plugin validate plugins/mergecraft-tracker
 orca plugin check plugins/mergecraft-tracker
 orca plugin test plugins/mergecraft-tracker
