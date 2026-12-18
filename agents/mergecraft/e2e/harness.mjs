@@ -112,19 +112,26 @@ function seedCommand([command, run, ...extra]) {
   const dir = join(worktree, '.flow/test/seed');
   const file = join(dir, `${run}.json`);
   if (command === 'clean') {
-    if (!existsSync(dir)) return;
-    if (dir !== realpathSync(dir)) throw new Error('Refusing a symlinked seed directory');
+    const directory = lstatSync(dir, { throwIfNoEntry: false });
+    if (!directory) return;
+    if (!directory.isDirectory() || dir !== realpathSync(dir) || (directory.mode & 0o077)) {
+      throw new Error('Seed directory must be private (0700) and within the worktree');
+    }
+    const seed = lstatSync(file, { throwIfNoEntry: false });
+    if (!seed) return;
+    if (!seed.isFile() || seed.uid !== process.getuid() || seed.nlink !== 1 || (seed.mode & 0o077)) {
+      throw new Error('Seed must be an owned, private regular file (0600) without links');
+    }
+    const tracked = execFileSync('git', ['ls-files', '--', file], { cwd: worktree, encoding: 'utf8' });
+    if (tracked) throw new Error('Refusing to remove a tracked file');
+    rmSync(file, { force: true });
+    return;
   }
   try {
     execFileSync('git', ['check-ignore', '-q', '--', file], { cwd: worktree, stdio: 'ignore' });
   } catch {
     throw new Error('Git ignore rules must exclude the seed file');
   }
-  if (command === 'clean') {
-    rmSync(file, { force: true });
-    return;
-  }
-
   const state = storageState(readFileSync(0, 'utf8'));
   flowDir(worktree, 'test', 'seed');
   if (lstatSync(dir).mode & 0o077) throw new Error('Seed directory must be private (0700)');

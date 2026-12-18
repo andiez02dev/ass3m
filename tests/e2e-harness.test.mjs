@@ -72,13 +72,34 @@ test('seed CLI validates stdin, creates a private file once, and cleans it', (t)
   assert.equal(statSync(join(seed, '..')).mode & 0o777, 0o700);
   assert.equal(invoke('seed', '{"cookies":[{}],"origins":[]}').status, 1);
   assert.equal(readFileSync(seed, 'utf8').trim(), state);
-  assert.equal(invoke('clean').status, 0);
+  chmodSync(seed, 0o644);
+  assert.equal(invoke('clean').status, 1);
+  assert.equal(readFileSync(seed, 'utf8').trim(), state);
+  chmodSync(seed, 0o600);
+  chmodSync(join(seed, '..'), 0o755);
+  assert.equal(invoke('clean').status, 1);
+  assert.ok(existsSync(seed));
+  chmodSync(join(seed, '..'), 0o700);
+  writeFileSync(exclude, '!/.flow/\n');
+  execFileSync('git', ['add', '--', seed], { cwd: worktree });
+  assert.equal(invoke('clean').status, 1);
+  assert.ok(existsSync(seed));
+  execFileSync('git', ['rm', '--cached', '--', seed], { cwd: worktree });
+  const cleaned = invoke('clean');
+  assert.equal(cleaned.status, 0, cleaned.stderr);
   assert.equal(invoke('clean').status, 0);
   assert.ok(!existsSync(seed));
+  writeFileSync(exclude, '/.flow/\n');
+  const foreign = join(sub, 't1.json');
+  writeFileSync(foreign, state, { mode: 0o600 });
+  symlinkSync(foreign, seed);
+  assert.equal(invoke('clean').status, 1);
+  assert.ok(existsSync(seed));
   rmSync(join(seed, '..'), { recursive: true });
   symlinkSync(sub, join(seed, '..'));
   assert.equal(invoke('seed', state).status, 1);
-  assert.ok(!existsSync(join(sub, 't1.json')));
+  assert.equal(invoke('clean').status, 1);
+  assert.equal(readFileSync(foreign, 'utf8'), state);
 });
 
 test('applySeed refuses exposed files and installs cookies and origin-scoped storage', async (t) => {
