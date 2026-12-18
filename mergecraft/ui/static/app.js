@@ -5,6 +5,21 @@ const TAB_ORDER = ['plan', 'reviews', 'tests', 'config']
 const AGENT_OPTIONS = ['claude', 'codex', 'antigravity']
 const EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'minimal', 'max', 'none']
 
+const ROLE_NAMES = new Map([
+  ['lead', 'Tech Lead'],
+  ['builder', 'Builder'],
+  ['tester', 'QA Tester'],
+  ['reviewer', 'Code Reviewer']
+])
+const REVIEW_TYPE_NAMES = new Map([
+  ['Lead', ROLE_NAMES.get('lead')],
+  ['Reviewer', ROLE_NAMES.get('reviewer')]
+])
+
+function roleName(role) {
+  return ROLE_NAMES.get(role) ?? role
+}
+
 const CSRF_TOKEN = document.querySelector('meta[name="mc-csrf"]')?.getAttribute('content') || ''
 
 const state = {
@@ -585,7 +600,7 @@ async function loadReviewsTab(wt, seq) {
 
   const shaShort = reportMeta.reviewedSha ? reportMeta.reviewedSha.slice(0, 12) : 'missing'
   const typeBadge = reportMeta.reviewType
-    ? `<span class="badge badge-neutral">${escapeHtml(reportMeta.reviewType)}</span>`
+    ? `<span class="badge badge-neutral">${escapeHtml(REVIEW_TYPE_NAMES.get(reportMeta.reviewType) ?? reportMeta.reviewType)}</span>`
     : ''
 
   dom.contents.reviews.innerHTML = `
@@ -753,7 +768,7 @@ async function loadConfigTab(wt, seq) {
       <div class="alert-banner alert-danger" role="alert">
         <strong>Invalid role configuration override${errored.length > 1 ? 's' : ''}:</strong>
         <ul class="config-error-list">
-          ${errored.map(r => `<li><strong>${escapeHtml(r.role)}</strong> (${escapeHtml(r.sourceDetail)}): ${escapeHtml(r.error)}</li>`).join('')}
+          ${errored.map(r => `<li><strong>${escapeHtml(roleName(r.role))}</strong> (${escapeHtml(r.sourceDetail)}): ${escapeHtml(r.error)}</li>`).join('')}
         </ul>
       </div>
     `
@@ -763,7 +778,7 @@ async function loadConfigTab(wt, seq) {
     const badgeCls = sourceBadgeClass(r.source, Boolean(r.error))
     return `
       <tr>
-        <td class="role-name">${escapeHtml(r.role)}</td>
+        <td class="role-name">${escapeHtml(roleName(r.role))}</td>
         <td>${r.agent ? `<span class="badge badge-neutral">${escapeHtml(r.agent)}</span>` : '—'}</td>
         <td>${r.cliBin ? `<code class="md-code">${escapeHtml(r.cliBin)}</code>` : '—'}</td>
         <td>${r.model ? `<code class="md-code">${escapeHtml(r.model)}</code>` : '—'}</td>
@@ -993,7 +1008,7 @@ function renderModelsTable() {
   renderModelsScopeBar()
   dom.mobileRole.replaceChildren()
   for (const role of roles) {
-    dom.mobileRole.add(new Option(role.role, role.role, false, role.role === state.modelsEditor.mobileRole))
+    dom.mobileRole.add(new Option(roleName(role.role), role.role, false, role.role === state.modelsEditor.mobileRole))
   }
   dom.mobileRole.disabled = loading || busy || roles.length === 0
 
@@ -1008,6 +1023,7 @@ function renderModelsTable() {
     const draft = drafts.get(roleObj.role) || base
     const modified = isRoleDraftModified(roleObj, scope, drafts.get(roleObj.role))
     const statusInfo = scopeStatusNote(roleObj, scope, modified)
+    const displayName = escapeHtml(roleName(roleObj.role))
 
     const agentOpts = AGENT_OPTIONS.map(a => {
       const sel = draft.agent === a ? ' selected' : ''
@@ -1038,12 +1054,12 @@ function renderModelsTable() {
     return `
       <tr data-role-row="${escapeHtml(roleObj.role)}" class="${roleObj.role === dom.mobileRole.value ? 'is-mobile-role' : ''}">
         <td>
-          <span class="role-name">${escapeHtml(roleObj.role)}</span>
+          <span class="role-name">${displayName}</span>
           <span class="role-status-note${statusInfo.isDraft ? ' is-draft' : ''}" data-role-note="${escapeHtml(roleObj.role)}">${escapeHtml(statusInfo.text)}</span>
         </td>
         <td>
           <span class="mobile-only field-label">Agent</span>
-          <select class="form-select${editClass}" data-role-field="agent" data-role="${escapeHtml(roleObj.role)}" aria-label="Agent for ${escapeHtml(roleObj.role)}"${locked ? ' disabled' : ''}>
+          <select class="form-select${editClass}" data-role-field="agent" data-role="${escapeHtml(roleObj.role)}" aria-label="Agent for ${displayName}"${locked ? ' disabled' : ''}>
             ${agentOpts}
           </select>
         </td>
@@ -1057,13 +1073,13 @@ function renderModelsTable() {
             value="${escapeHtml(draft.model)}"
             placeholder="model-id"
             spellcheck="false"
-            aria-label="Model for ${escapeHtml(roleObj.role)}"
+            aria-label="Model for ${displayName}"
             ${locked ? 'disabled' : ''}
           >
         </td>
         <td>
           <span class="mobile-only field-label">Effort</span>
-          <select class="form-select${editClass}" data-role-field="effort" data-role="${escapeHtml(roleObj.role)}" aria-label="Effort for ${escapeHtml(roleObj.role)}"${locked ? ' disabled' : ''}>
+          <select class="form-select${editClass}" data-role-field="effort" data-role="${escapeHtml(roleObj.role)}" aria-label="Effort for ${displayName}"${locked ? ' disabled' : ''}>
             ${effortOpts}
           </select>
         </td>

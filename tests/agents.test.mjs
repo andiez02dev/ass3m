@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { attentionQueue, counts, nextTarget, paneRole, paneState, rowAgents, statusItem } from '../plugins/mergecraft-tracker/agents.mjs'
+import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from '../plugins/mergecraft-tracker/agents.mjs'
 
 test('agent states and outcomes map to Tracker states', () => {
   for (const [outcome, finished] of [
@@ -17,8 +17,17 @@ test('agent states and outcomes map to Tracker states', () => {
     ['lead · agy --model m --effort e', 'antigravity', 'lead'],
     ['builder · agy (main)', 'antigravity', 'builder'],
     ['REVIEWER · task', 'claude', 'reviewer'], ['tester · task', null, 'tester'],
+    ['scribe · task', 'codex', 'codex'], ['a pane', 'lead', 'lead'],
     ['a pane', 'codex', 'codex'], ['a pane', 'antigravity', 'antigravity'], [null, null, 'agent']
   ]) assert.equal(paneRole(title, agent), role)
+})
+
+test('role labels preserve custom keys and fallback agent names', () => {
+  assert.deepEqual(['lead', 'builder', 'tester', 'reviewer'].map(roleName),
+    ['Tech Lead', 'Builder', 'QA Tester', 'Code Reviewer'])
+  for (const fallback of ['scribe', 'codex', 'agent', 'constructor', 'toString', 'Lead']) {
+    assert.equal(roleName(fallback), fallback)
+  }
 })
 
 test('rows keep role and title order and use outcomes from finished events', () => {

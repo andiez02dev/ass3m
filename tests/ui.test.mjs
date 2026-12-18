@@ -306,6 +306,8 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
 
   // Reviews detail endpoint on wt-10
   const wt10Id = byName('wt-10').id
+  const misnamed = join(wt10, '.flow/review-2.md')
+  await writeFile(misnamed, makeReview(wt10Head, 'PASS', 'Reviewer'))
   const revList = await httpRequest(ui.port, `/api/worktrees/${wt10Id}/reviews`)
   assert.equal(revList.status, 200)
   assert.equal(revList.json.latest, 'review-r10.md')
@@ -316,6 +318,8 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
       ['review-r9.md', 9, 'CHANGES', false]
     ]
   )
+
+  await rm(misnamed)
 
   const r10Detail = await httpRequest(ui.port, `/api/worktrees/${wt10Id}/reviews/review-r10.md`)
   assert.equal(r10Detail.status, 200)

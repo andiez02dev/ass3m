@@ -626,21 +626,21 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
     previous = git('rev-parse', 'HEAD^', cwd=linked).strip()
     older = review.with_name('test-report-9.md')
     latest = review.with_name('test-report-10.md')
-    assert ' · Tester ' not in tracker_frame()
+    assert ' · QA Tester ' not in tracker_frame()
     older.write_text(f'Tested SHA: {tested}\nResult: PASS\n')
     review.with_name('test-report-011.md').touch()
     for result in ['PASS', 'FAIL', 'BLOCKED']:
         for sha, suffix in [(tested, ''), (previous, ' (outdated)')]:
             latest.write_text(f'Tested SHA: {sha}\nResult: {result}\n## Cases\n')
-            assert f' · Tester {result}{suffix} ·' in tracker_frame()
+            assert f' · QA Tester {result}{suffix} ·' in tracker_frame()
     for content in ['Overall PASS', f'## Cases\nTested SHA: {tested}\nResult: PASS',
                     f'Tested SHA: {tested}\nResult: PASS\nResult: FAIL',
                     'Tested SHA: ' + '0' * 40 + '\nResult: PASS']:
         latest.write_text(content)
-        assert ' · Tester unverified ·' in tracker_frame()
+        assert ' · QA Tester unverified ·' in tracker_frame()
     latest.unlink()
     latest.symlink_to(older)
-    assert ' · Tester unverified ·' in tracker_frame()
+    assert ' · QA Tester unverified ·' in tracker_frame()
     print('PASS: terminal shows the latest Tester result alongside the phase')
 
     # mergecraft model: the role's agent through its adapter, for a terminal (cli) or worker-start.
@@ -1383,6 +1383,11 @@ for key, label in display_names.items():
 for doc in ['README.md', 'README.vi.md']:
     assert all(f'**{label}** (`{key}`' in texts[doc] for key, label in display_names.items()), doc
     assert not any(f'**{label}**' in texts[doc] for label in ['Lead', 'Tester', 'Reviewer']), doc
+
+for surface in ['mergecraft/ui/static/app.js', 'plugins/mergecraft-tracker/agents.mjs']:
+    source = (REPO / surface).read_text()
+    for key, label in display_names.items():
+        assert f"['{key}', '{label}']" in source, (surface, key, label)
 
 # Models: only models.conf names a role's model or effort; every agent the Lead starts takes the helper's flags.
 code = {p.relative_to(REPO).as_posix(): p.read_text() for p in [

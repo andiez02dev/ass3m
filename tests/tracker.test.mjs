@@ -586,6 +586,17 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   ])
   assert.equal(status, 'Mergecraft · Review passed')
 
+  const firstRound = join(task, '.flow/review-r1.md')
+  const misnamed = join(task, '.flow/review-2.md')
+  await writeFile(firstRound, evidence(head(task), 'CHANGES'))
+  await tick()
+  assert.equal(row('current').label, 'Review unverified')
+  await writeFile(misnamed, evidence(head(task)))
+  await tick()
+  assert.equal(row('current').label, 'Review unverified')
+  await rm(misnamed)
+  await rm(firstRound)
+
   await writeFile(join(task, '.flow/review-r9.md'), evidence(head(task)))
   review = join(task, '.flow/review-r10.md')
   await writeFile(review, evidence(head(task), 'CHANGES'))
