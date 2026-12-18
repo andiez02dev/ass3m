@@ -319,6 +319,15 @@ def require_dependencies(changes, protected_routes):
             require(path.is_file() and os.access(path, mode), f'{home / canonical} requires an accessible {path}')
 
 
+def config_bytes(path):
+    try:
+        if path.is_file():
+            return path.read_bytes()
+    except OSError:
+        pass
+    return None
+
+
 def preserve_runtime():
     live = home / runtime
     if not lexists(live):
@@ -331,10 +340,17 @@ def preserve_runtime():
     if not matches_install(live, src, link):
         current, candidate = live / 'models.conf', src / 'models.conf'
         message = f'cannot verify matching model settings in {current} and {candidate}; retained {live}'
-        try:
-            require(current.is_file() and candidate.is_file() and current.read_bytes() == candidate.read_bytes(), message)
-        except OSError as error:
-            raise ValueError(message) from error
+        prior = config_bytes(current)
+        require(prior is not None and prior == config_bytes(candidate), message)
+
+
+def runtime_config(entry, live):
+    # A moved relative link must be interpreted from its original runtime directory.
+    if entry != live and entry.is_symlink():
+        target = Path(os.readlink(entry))
+        if not target.is_absolute():
+            return live.parent / target / 'models.conf'
+    return entry / 'models.conf'
 
 
 def restore_entries():
@@ -376,12 +392,13 @@ def finish(pending, resuming=False):
         require(token is None or isinstance(token, list) and valid_record([run, *token]), f'invalid fingerprint for {path}')
     require((after is None) == (action == 'uninstall') and action != 'status', f'invalid pending action at {path}')
     staged = work / 'new'
+    replacing_runtime = action == 'install' and name == runtime and before is not None
     outgoing = backups / run / name if action == 'install' and before else work / 'previous'
     for leaf in (path, staged, outgoing):
         safe_path(leaf)
     require(work.is_dir() and not work.is_symlink(), f'missing staging directory: {work}')
     routes = {}
-    if resuming or (action == 'install' and name == canonical):
+    if resuming or replacing_runtime or (action == 'install' and name == canonical):
         for instruction in instructions:
             safe_path(home / instruction)
             if instruction != name and (home / instruction).is_symlink() and not owned(instruction):
@@ -401,18 +418,40 @@ def finish(pending, resuming=False):
     if action == 'restore':
         previous = state['backups'].get(args[1], {}).get(name, [None, None])[1]
     message = f'interrupted or changed at {path}; inspect {work}, {outgoing} and {receipt}'
+    def compare_runtime(prior, replacement):
+        if not replacing_runtime:
+            return
+        old_config = runtime_config(prior, path)
+        new_config = runtime_config(replacement, path)
+        old_bytes = config_bytes(old_config)
+        if old_bytes is not None and old_bytes == config_bytes(new_config):
+            return
+        if replacement == path and old_bytes is not None:
+            require(identity(path) == after and identity(outgoing) == before, message)
+            place(path, staged)
+            require(identity(staged) == after and identity(outgoing) == before, message)
+            require(config_bytes(old_config) is not None, f'cannot read {old_config}; {message}')
+            place(outgoing, path)
+        raise ValueError(f'cannot verify matching model settings in {old_config} and {new_config}; '
+                         f'inspect {work}, {outgoing} and {receipt}; retry the same invocation once settings agree')
+
     current = identity(path) if lexists(path) else None
     if before is not None and not lexists(outgoing):
         replacement = identity(staged) if lexists(staged) else None
         require(current == before and replacement == after, message)
+        compare_runtime(path, staged)
         place(path, outgoing)
         current = None
     saved = identity(outgoing) if lexists(outgoing) else None
     require(saved == before, message)
     if lexists(staged):
         require(current is None and identity(staged) == after, message)
+        compare_runtime(outgoing, staged)
         place(staged, path)
     require((identity(path) if lexists(path) else None) == after, message)
+    if replacing_runtime:
+        require(identity(outgoing) == before, message)
+        compare_runtime(outgoing, path)
     old = state['owned'].pop(name, None)
     if action == 'install' and before:
         prior = old if old and old[1:] == before else None
@@ -618,6 +657,24 @@ def main():
 try:
     main()
 except (OSError, ValueError, RuntimeError, shutil.Error, subprocess.CalledProcessError) as error:
+    pending = state['pending']
+    if action == 'install' and isinstance(pending, dict) and pending.get('name') == runtime and pending.get('before'):
+        live = home / runtime
+        active = 'active runtime could not be verified'
+        try:
+            safe_path(live)
+            if not lexists(live):
+                active = 'no runtime is active'
+            else:
+                fingerprint = identity(live)
+                if fingerprint == pending.get('after'):
+                    active = 'replacement runtime is active'
+                elif fingerprint == pending['before']:
+                    active = 'prior runtime is active'
+        except (OSError, ValueError, RuntimeError):
+            pass
+        sys.exit(f'Installer: {error}; {active} at {live}; pending retained in {receipt}; '
+                 'retry the same invocation after resolving the reported conflict')
     sys.exit(f'Installer: {error}')
 sys.exit(1 if problems else 0)
 PY

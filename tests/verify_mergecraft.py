@@ -1220,6 +1220,23 @@ from pathlib import Path
 def interrupt(event, args):
     home = Path(os.environ['HOME'])
     canonical = home / '.local/bin/ass3m'
+    runtime = home / '.orca/mergecraft'
+    runtime_stop = os.environ.get('STOP_RUNTIME')
+    if runtime_stop and event in ('ctypes.dlopen', 'os.rename', 'open'):
+        if runtime_stop == 'read' and event == 'open' and str(args[0]) == os.environ['FAIL_CONFIG']:
+            raise PermissionError('fixture config read failure')
+        if event == 'ctypes.dlopen':
+            import json
+            pending = json.loads((home / '.mergecraft-install/state.json').read_bytes())['pending']
+            if pending and pending['name'] == '.orca/mergecraft':
+                staged = home / '.mergecraft-install' / pending['work'] / 'new'
+                stage = ('old-live' if runtime.is_symlink() else 'old-saved') if staged.is_symlink() else 'published'
+                if runtime_stop == stage:
+                    os._exit(71)
+        if (event == 'os.rename' and runtime_stop == 'published' and runtime.is_symlink()
+                and list(home.glob('.mergecraft-backups/*/.orca/mergecraft'))
+                and not list(home.glob('.mergecraft-install/*/new'))):
+            os._exit(71)
     stop = os.environ.get('STOP_CANONICAL')
     if stop:
         if event == 'ctypes.dlopen' and stop == 'staged':
@@ -1242,6 +1259,100 @@ sys.argv = sys.argv[sys.argv.index('-'):]
 exec(sys.stdin.read())
 """)
     wrapper.chmod(0o755)
+    prior_source = sandbox / 'prior-runtime-source'
+    candidate_source = sandbox / 'candidate-runtime-source'
+    for source in (prior_source, candidate_source):
+        shutil.copytree(REPO, source, symlinks=True, ignore=shutil.ignore_patterns('.git', '.flow'))
+    prior_config = prior_source / 'mergecraft/models.conf'
+    candidate_config = candidate_source / 'mergecraft/models.conf'
+    runtime_defaults = prior_config.read_bytes()
+    audit = {'PATH': str(injection) + os.pathsep + env['PATH']}
+    for phase, variant in [('old-live', 'prior'), ('old-saved', 'prior'), ('old-saved', 'candidate'),
+                           ('old-saved', 'missing'), ('old-saved', 'unreadable'), ('published', 'prior'),
+                           ('published', 'candidate'), ('published', 'candidate-missing'),
+                           ('published', 'missing'), ('published', 'unreadable'),
+                           ('published', 'recovery-interrupted'), ('published', 'protected'), ('published', 'occupied')]:
+        h = fresh_install_home()
+        installed = run_install(h, checkout=prior_source)
+        assert installed.returncode == 0, installed
+        alias = h / '.local/bin/ass3m'
+        alias.unlink()
+        receipt = h / '.mergecraft-install/state.json'
+        state = json.loads(receipt.read_bytes())
+        del state['owned']['.local/bin/ass3m']
+        receipt.write_text(json.dumps(state))
+        live = h / '.orca/mergecraft'
+        # Model a pre-receipt relative link without inventing an ownership fingerprint.
+        if phase == 'old-saved' and variant == 'prior':
+            live.unlink()
+            live.symlink_to(os.path.relpath(prior_config.parent, live.parent))
+            del state['owned']['.orca/mergecraft']
+            receipt.write_text(json.dumps(state))
+        old_inode = live.lstat().st_ino
+        stopped = run_install(h, checkout=candidate_source, extra_env={**audit, 'STOP_RUNTIME': phase})
+        assert stopped.returncode == 71, (phase, stopped)
+        pending_bytes = receipt.read_bytes()
+        pending = json.loads(pending_bytes)['pending']
+        stage = receipt.parent / pending['work'] / 'new'
+        backup = h / '.mergecraft-backups' / pending['run'] / '.orca/mergecraft'
+        replacement_inode = (live if phase == 'published' else stage).lstat().st_ino
+        retry_env = {}
+        instruction = h / '.claude/CLAUDE.md'
+        if variant == 'protected':
+            instruction.unlink()
+            instruction.symlink_to(live / 'models.conf')
+        if variant == 'occupied':
+            stage.write_text(original)
+        if variant == 'missing':
+            prior_config.unlink()
+        elif variant == 'candidate-missing':
+            candidate_config.unlink()
+        elif variant == 'unreadable':
+            retry_env = {**audit, 'STOP_RUNTIME': 'read', 'FAIL_CONFIG': str(backup / 'models.conf')}
+        else:
+            edited_config = candidate_config if variant == 'candidate' else prior_config
+            edited_config.write_bytes(runtime_defaults + b'\n# fixture settings\n')
+        if variant == 'recovery-interrupted':
+            retry_env = {**audit, 'STOP_RUNTIME': 'old-saved'}
+        retry = run_install(h, checkout=candidate_source, extra_env=retry_env)
+        assert retry.returncode == (71 if variant == 'recovery-interrupted' else 1), (phase, variant, retry)
+        assert receipt.read_bytes() == pending_bytes and not os.path.lexists(alias)
+        if variant in ('protected', 'occupied') or (phase == 'published' and variant in ('missing', 'unreadable')):
+            assert live.lstat().st_ino == replacement_inode and backup.lstat().st_ino == old_inode
+            assert 'replacement runtime is active' in retry.stderr, retry.stderr
+        elif phase == 'old-saved' or variant == 'recovery-interrupted':
+            assert not os.path.lexists(live) and backup.lstat().st_ino == old_inode
+            assert stage.lstat().st_ino == replacement_inode
+        else:
+            assert live.lstat().st_ino == old_inode and stage.lstat().st_ino == replacement_inode
+            assert not os.path.lexists(backup)
+            assert (live / 'models.conf').read_bytes() == prior_config.read_bytes()
+        if variant not in ('protected', 'occupied', 'recovery-interrupted'):
+            assert 'models.conf' in retry.stderr and 'retry' in retry.stderr, retry.stderr
+        if variant == 'protected':
+            assert os.readlink(instruction) == str(live / 'models.conf')
+            instruction.unlink()
+        if variant == 'occupied':
+            assert stage.read_text() == original
+            stage.unlink()
+        prior_config.write_bytes(runtime_defaults)
+        candidate_config.write_bytes(runtime_defaults)
+        finished = run_install(h, checkout=candidate_source)
+        assert finished.returncode == 0 and alias.exists(), finished
+        assert live.lstat().st_ino == replacement_inode and backup.lstat().st_ino == old_inode
+        final_receipt = receipt.read_bytes()
+        assert json.loads(final_receipt)['pending'] is None
+        models = []
+        for command in (alias, alias.with_name('mergecraft')):
+            model = subprocess.run([command, 'model', 'builder'], cwd=sandbox, capture_output=True,
+                                   env=dict(env, HOME=str(h)))
+            assert model.returncode == 0 and model.stdout, model
+            models.append(model.stdout)
+        assert models[0] == models[1] and (live / 'models.conf').read_bytes() == runtime_defaults
+        repeated = run_install(h, checkout=candidate_source)
+        assert repeated.returncode == 0 and receipt.read_bytes() == final_receipt, repeated
+    print('PASS: runtime relink recovery preserves settings, fingerprints and the version-3 transaction')
+
     for concurrent in (False, True):
         interrupted = fresh_install_home()
         dest = interrupted / '.agents/AGENTS.md'
