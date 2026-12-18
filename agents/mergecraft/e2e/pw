@@ -1,0 +1,40 @@
+#!/bin/zsh
+set -euo pipefail
+
+die() { print -ru2 -- "pw: $*"; exit 1; }
+
+(( $# >= 2 )) || die "usage: pw <run> <playwright-cli command> [args]"
+run=$1; shift
+[[ $run =~ '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$' ]] || die "invalid run id: $run"
+worktree=$(git rev-parse --show-toplevel 2>/dev/null) || die "run from a git worktree"
+[[ -d $worktree/.flow && ! -L $worktree/.flow ]] || die "expected a .flow directory in $worktree"
+
+dir=${0:A:h}
+source "$dir/versions.conf"
+node_hint='export PATH="$HOME/.nvm/versions/node/v24.22.2/bin:$PATH"'
+version=$(node --version 2>/dev/null) || die "Node >= $E2E_NODE_MIN required. $node_hint"
+[[ $version =~ '^v([0-9]+)\.' ]] && (( match[1] >= E2E_NODE_MIN )) \
+  || die "Node >= $E2E_NODE_MIN required (found $version). $node_hint"
+command -v playwright-cli >/dev/null || die "playwright-cli missing. $node_hint; npm install -g @playwright/cli@$PLAYWRIGHT_CLI_VERSION"
+if [[ $1 == open ]]; then
+  version=$(playwright-cli --version) || die "could not check playwright-cli version"
+  [[ $version == $PLAYWRIGHT_CLI_VERSION ]] \
+    || die "playwright-cli $PLAYWRIGHT_CLI_VERSION required (found $version). npm install -g @playwright/cli@$PLAYWRIGHT_CLI_VERSION"
+  # The CLI prefers a worktree's default config to the environment variable.
+  set -- "$@" "--config=$dir/playwright-cli.json"
+fi
+
+umask 077
+output=$worktree/.flow
+for part in test evidence "$run"; do
+  output="$output/$part"
+  [[ ! -L $output ]] || die "expected an evidence directory, found a symlink: $output"
+  mkdir -p -- "$output"
+done
+export PLAYWRIGHT_MCP_CONFIG="$dir/playwright-cli.json"
+export PLAYWRIGHT_MCP_OUTPUT_DIR="$output"
+name=${${worktree:t}//[^A-Za-z0-9._-]/-}
+worktree_id=$(print -rn -- "$worktree" | git hash-object --stdin)
+export PLAYWRIGHT_CLI_SESSION="${name[1,32]}-${worktree_id[1,16]}-$run"
+cd -- "$worktree"
+exec playwright-cli "$@"

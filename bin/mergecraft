@@ -24,6 +24,7 @@ Usage: mergecraft <command> [args]
   model <role> [--for cli|worker-start]   print a role's agent command (cli, default) or
                                    worker-start flags for this worktree: MERGECRAFT_<ROLE>, git config mergecraft.<role>, else models.conf
   status                           check the Mergecraft install links
+  doctor                           report E2E tools and devices
 
 <worktree> is a path or a name from `mergecraft ls`; omitted = current worktree (current directory outside Git).
 <repo> is an Orca repo name (`orca repo list`) or a path; omitted = repo of the current directory.
@@ -135,6 +136,87 @@ hits = [w["path"] for w in hits]
 if not hits: sys.exit("mergecraft: no Orca worktree named " + repr(name) + " (see: mergecraft ls)")
 if len(hits) > 1: sys.exit("mergecraft: several worktrees named " + repr(name) + ", pass a path:\n  " + "\n  ".join(hits))
 print(hits[0])' "$arg" "$here"
+}
+
+doctor_pin() {
+  local tool=$1 expected=$2 hint=$3 output observed line
+  if ! output=$("$tool" --version 2>/dev/null); then
+    print -r -- "missing $tool $hint"
+    return
+  fi
+  for line in "${(@f)output}"; do
+    if [[ $line =~ '^[0-9]+\.[0-9]+\.[0-9]+([-+][^[:space:]]+)?$' ]]; then
+      observed=$line
+    fi
+  done
+  if [[ $observed == "$expected" ]]; then
+    print -r -- "ok $tool $observed"
+  else
+    print -r -- "mismatch $tool found ${observed:-unknown version}, expected $expected. $hint"
+  fi
+}
+
+doctor() {
+  local pins="${SRC:h:h}/agents/mergecraft/e2e/versions.conf" version runtimes avds
+  local PLAYWRIGHT_CLI_VERSION MAESTRO_VERSION E2E_NODE_MIN E2E_JAVA
+  local platform=$(uname -s)
+  local sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+  local node_hint='export PATH="$HOME/.nvm/versions/node/v24.22.2/bin:$PATH"'
+  local maestro_hint='export PATH="$HOME/.maestro/bin:$PATH"'
+  local sdk_hint='export ANDROID_HOME="$HOME/Library/Android/sdk"; export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"'
+  local avd_hint='printf "no\n" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n mergecraft-e2e -k "system-images;android-37.1;google_apis_playstore_ps16k;arm64-v8a" -d pixel_9'
+  [[ -r $pins ]] || pins="$HOME/.agents/mergecraft/e2e/versions.conf"
+  if [[ ! -r $pins ]]; then
+    print -r -- "missing pins $pins"
+    return
+  fi
+  source "$pins"
+  local java_hint='export JAVA_HOME="$(/usr/libexec/java_home -v '"$E2E_JAVA"')"; export PATH="$JAVA_HOME/bin:$PATH"'
+
+  if ! version=$(node --version 2>/dev/null); then
+    print -r -- "missing node Install Node $E2E_NODE_MIN or newer. $node_hint"
+  elif [[ $version =~ '^v([0-9]+)\.' ]] && (( match[1] >= E2E_NODE_MIN )); then
+    print -r -- "ok node $version"
+  else
+    print -r -- "mismatch node found $version, expected >= $E2E_NODE_MIN. $node_hint"
+  fi
+  doctor_pin playwright-cli "$PLAYWRIGHT_CLI_VERSION" "npm install -g @playwright/cli@$PLAYWRIGHT_CLI_VERSION"
+  if [[ $platform == Darwin && -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' ]]; then
+    print -r -- 'ok Chrome /Applications/Google Chrome.app'
+  elif version=$(google-chrome --version 2>/dev/null); then
+    print -r -- "ok Chrome $version"
+  else
+    print -r -- 'missing Chrome Install Google Chrome from https://www.google.com/chrome/'
+  fi
+  MAESTRO_CLI_NO_ANALYTICS=1 MAESTRO_DISABLE_UPDATE_CHECK=true MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true \
+    doctor_pin maestro "$MAESTRO_VERSION" "Install Maestro $MAESTRO_VERSION from https://github.com/mobile-dev-inc/maestro/releases/tag/cli-$MAESTRO_VERSION. $maestro_hint"
+  if ! version=$(java -version 2>&1); then
+    print -r -- "missing Java Install JDK $E2E_JAVA. $java_hint"
+  elif [[ $version =~ 'version "([0-9]+)([^"]*)"' ]] && (( match[1] == E2E_JAVA )); then
+    print -r -- "ok Java ${match[1]}${match[2]}"
+  else
+    print -r -- "mismatch Java expected JDK $E2E_JAVA. $java_hint"
+  fi
+  if version=$(command -v adb); then
+    print -r -- "ok adb $version"
+  else
+    print -r -- "missing adb $sdk_hint"
+  fi
+  if ! avds=$("$sdk/emulator/emulator" -list-avds 2>/dev/null) || [[ -z $avds ]]; then
+    print -r -- "missing AVDs $sdk_hint; $avd_hint"
+  elif (( ${(f)avds[(Ie)mergecraft-e2e]} )); then
+    print -r -- "ok AVDs ${avds//$'\n'/, }"
+  else
+    print -r -- "mismatch AVDs found ${avds//$'\n'/, }. $avd_hint"
+  fi
+  if [[ $platform != Darwin ]]; then
+    print -r -- 'skipped iOS Simulator requires macOS'
+  elif runtimes=$(xcrun simctl list runtimes 2>/dev/null) && [[ $runtimes == *$'\niOS '* ]]; then
+    runtimes=${runtimes#*$'\n'}
+    print -r -- "ok iOS ${runtimes//$'\n'/, }"
+  else
+    print -r -- 'missing iOS In Xcode Settings → Components, download the iOS 27.0 runtime.'
+  fi
 }
 
 cmd=${1:-help}; (( $# )) && shift
@@ -257,6 +339,9 @@ $dirty"
   model)
     (( $# == 1 )) || [[ $# == 3 && $2 == --for ]] || die "usage: mergecraft model <role> [--for cli|worker-start]"
     role_cmd "$1" "${3:-cli}" ;;
+  doctor)
+    (( $# == 0 )) || die "usage: mergecraft doctor"
+    doctor ;;
   status)
     [[ -x ${SRC:h:h}/install.sh ]] || die "install.sh not found next to $SRC (copy install?); run it from the repo"
     exec "${SRC:h:h}/install.sh" --status ;;
