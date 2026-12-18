@@ -21,10 +21,9 @@ def roles_and_skills(repo):
     roles = {r.lower() for r, _ in keys}
     for role in roles:
         assert sorted(k for r, k in keys if r.lower() == role) == ['AGENT', 'EFFORT', 'MODEL'], ('incomplete models.conf role', role)
-    # A role file opens with `# Mergecraft — <Role>`, <Role> being its file name; templates and
-    # files shared by every role (commit-policy.md) do not.
+    # A role heading names its file stem, with up to one qualifier before it.
     files = {p.stem for p in (repo / 'agents/mergecraft').glob('*.md')
-             if re.match(rf'# Mergecraft — {re.escape(p.stem)}\b', p.read_text(), re.I)}
+             if re.match(rf'# Mergecraft — (?:\w+ )?{re.escape(p.stem)}\b', p.read_text(), re.I)}
     assert roles == files, ('models.conf roles != role files (agents/mergecraft/<role>.md opening "# Mergecraft — <Role>")',
                             sorted(roles), sorted(files))
     # Every role but the Lead starts from a request: its template opens by pointing to the role file
@@ -426,8 +425,8 @@ else: sys.exit(9)
     # set-status: header line only, transitions from the table, refusals leave the plan untouched.
     plan = wt_path / '.flow/plan.md'
     plan.parent.mkdir()
-    header = '# FNX-1 — t\n\nStatus: {}\nRound: 1\n\n## Build log\n'
-    log_lines = 'Status: built\nabc123 → make check → 0, pass\nStatus: planned\n'
+    header = '# FNX-1 — t\n\nStatus: {}\nNext: Builder — verify; .flow/builder-request.md\nRound: 1\n\n## Build log\n'
+    log_lines = 'Status: built\nNext: Owner — review evidence\nabc123 → make check → 0, pass\nStatus: planned\n'
     linked_plan = linked / '.flow/plan.md'
     review = linked / '.flow/review.md'
     tracked = linked / 'tracked.txt'
@@ -608,6 +607,19 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
     review.with_name('review.md').unlink()
     frame = tracker_frame()
     assert 'review-unverified ·' in frame and 'Review PASS' not in frame, frame
+    # On a clean checkout, a misnamed PASS cannot supersede the numbered CHANGES.
+    assert not git('status', '--porcelain=v1', '--untracked-files=all', cwd=linked).strip()
+    evidence = f'Verdict: PASS\nReviewed SHA: {git("rev-parse", "HEAD", cwd=linked).strip()}\n'
+    linked_plan.write_text(header.format('built') + log_lines)
+    review.with_name('review-r1.md').write_text(evidence.replace('PASS', 'CHANGES'))
+    review.with_name('review-2.md').write_text(evidence + clear)
+    r, _, _ = mergecraft_cmd(['set-status', 'review-pass'], linked)
+    assert r.returncode != 0 and 'unverified' in r.stderr, r
+    assert 'Review CHANGES' in tracker_frame()
+    r, _, _ = mergecraft_cmd(['publish-review', '.flow/review-r2.md'], linked, stdin=evidence + clear)
+    assert r.returncode == 0, r
+    r, _, _ = mergecraft_cmd(['set-status', 'review-pass'], linked)
+    assert r.returncode == 0 and 'Review PASS' in tracker_frame(), r
     print('PASS: tracker marks current, outdated, and unverified review evidence')
 
     tested = git('rev-parse', 'HEAD', cwd=linked).strip()
@@ -1237,7 +1249,7 @@ exec(sys.stdin.read())
     (home2 / '.agents').mkdir()
     (home2 / '.orca/mergecraft').symlink_to(copy / 'mergecraft')
     (home2 / '.agents/mergecraft').symlink_to(copy / 'agents/mergecraft')
-    (copy / 'agents/mergecraft/scribe.md').write_text('# Mergecraft — Scribe\n\nTest the change.\n')
+    (copy / 'agents/mergecraft/scribe.md').write_text('# Mergecraft — Story Scribe\n\nTest the change.\n')
     (copy / 'agents/mergecraft/scribe-request.template.md').write_text(head('scribe'))
     with (copy / 'mergecraft/models.conf').open('a') as f:
         f.write('SCRIBE_AGENT=antigravity\nSCRIBE_MODEL=t-test\nSCRIBE_EFFORT=e-test\n')
@@ -1258,6 +1270,12 @@ exec(sys.stdin.read())
     try:
         roles_and_skills(copy)
         raise SystemExit('FAIL: a models.conf role without a role file passed the extension check')
+    except AssertionError:
+        pass
+    (copy / 'agents/mergecraft/scribe.md').write_text('# Mergecraft — Story Editor\n')
+    try:
+        roles_and_skills(copy)
+        raise SystemExit('FAIL: a role heading with the wrong key passed the extension check')
     except AssertionError:
         pass
     (copy / 'agents/mergecraft/scribe.md').write_text('# Mergecraft — Scribe\n')
@@ -1355,6 +1373,16 @@ for doc in ['README.md', 'README.vi.md']:
 assert '`commit-policy.md` § Naming' in texts['agents/mergecraft/lead.md'].split('## Finish after PASS', 1)[1]
 assert 'Ticket: <uppercase key or none>' in texts['agents/mergecraft/plan.template.md']
 print('PASS: ticketed and ticketless naming examples and the Lead handoff use the shared policy')
+
+# All published role names match their guide headings.
+display_names = {'lead': 'Tech Lead', 'builder': 'Builder',
+                 'tester': 'QA Tester', 'reviewer': 'Code Reviewer'}
+for key, label in display_names.items():
+    suffix = ' (fresh session)' if key == 'reviewer' else ''
+    assert texts[f'agents/mergecraft/{key}.md'].splitlines()[0] == f'# Mergecraft — {label}{suffix}'
+for doc in ['README.md', 'README.vi.md']:
+    assert all(f'**{label}** (`{key}`' in texts[doc] for key, label in display_names.items()), doc
+    assert not any(f'**{label}**' in texts[doc] for label in ['Lead', 'Tester', 'Reviewer']), doc
 
 # Models: only models.conf names a role's model or effort; every agent the Lead starts takes the helper's flags.
 code = {p.relative_to(REPO).as_posix(): p.read_text() for p in [
