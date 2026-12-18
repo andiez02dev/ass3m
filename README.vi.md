@@ -111,12 +111,15 @@ Từ thư mục gốc của repo:
 for f in install.sh bin/mergecraft mergecraft/*.sh; do zsh -n "$f" || exit 1; done
 python3 tests/verify_mergecraft.py
 node --test tests/tracker.test.mjs
+node --test tests/agents.test.mjs
+orca plugin validate plugins/mergecraft-tracker
+orca plugin check plugins/mergecraft-tracker
 orca plugin test plugins/mergecraft-tracker
 ```
 
-Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả lập Orca và các agent. Các bài kiểm tra worker của Tracker dùng Git và bộ chạy test tích hợp của Node. Các bài kiểm tra panel cần CLI Orca và mô-đun `orca/testing` đi kèm. Chúng chạy với host giả lập, không cần mở giao diện, đăng nhập agent hay kích hoạt plugin. Để kiểm tra tích hợp IDE, tài khoản và điều phối agent, cần chạy riêng một vòng build và review thực tế.
+Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả lập Orca và các agent. Các bài kiểm tra worker và trạng thái agent của Tracker dùng bộ chạy test tích hợp của Node (riêng bài kiểm tra worker tạo thêm repo Git tạm). Các bước kiểm tra manifest, nạp thử giao diện và kiểm thử panel cần CLI Orca cùng mô-đun `orca/testing` đi kèm. Chúng chạy độc lập với host giả lập, không cần mở ứng dụng Orca, đăng nhập agent hay kích hoạt plugin. Để kiểm tra tích hợp IDE, tài khoản và điều phối agent, cần chạy riêng một vòng build và review thực tế.
 
-[Workflow cho PR](.github/workflows/verify.yml) dùng Node 24.22.2 và gói Orca 1.4.312 arm64 có mã SHA-256 cố định. Xem kết quả workflow của đúng commit trên PR để xác nhận cả bốn bước đã chạy thành công trên máy macOS của GitHub.
+[Workflow cho PR](.github/workflows/verify.yml) tự hủy các lượt chạy cũ khi cùng PR có commit mới và chạy song song hai job với Node 24.22.2: `Verify (Linux)` trên `ubuntu-latest` kiểm tra cú pháp zsh, bộ kiểm tra Python và các bài test Node; `Verify (macOS · Orca plugin)` trên `macos-15` tải gói Orca 1.4.312 arm64 có mã SHA-256 cố định để chạy `orca plugin validate`, `orca plugin check` và `orca plugin test`. Xem kết quả cả hai job của đúng commit trên PR để xác nhận toàn bộ bảy bước kiểm tra đã qua.
 
 ## Mở rộng
 

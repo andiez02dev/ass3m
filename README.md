@@ -157,11 +157,14 @@ Run these commands from the repository root.
 for f in install.sh bin/mergecraft mergecraft/*.sh; do zsh -n "$f" || exit 1; done
 python3 tests/verify_mergecraft.py
 node --test tests/tracker.test.mjs
+node --test tests/agents.test.mjs
+orca plugin validate plugins/mergecraft-tracker
+orca plugin check plugins/mergecraft-tracker
 orca plugin test plugins/mergecraft-tracker
 ```
 
-The Python suite uses Git and zsh in temporary repositories with stub Orca and agent commands. The Tracker worker tests use Git and Node's built-in test runner. Panel tests need the Orca CLI and its bundled `orca/testing` module. They run headlessly with a mock host and require no agent sign-in or plugin activation. A live build and review round exercises the IDE, account and orchestration integration separately.
+The Python suite uses Git and zsh in temporary repositories with stub Orca and agent commands. The Tracker worker and agent tests use Node's built-in test runner, with temporary Git repositories for the worker suite. Plugin validation, mount checks and panel tests need the Orca CLI and its bundled `orca/testing` module. They run headlessly with a mock host and require no running Orca app, agent sign-in or plugin activation. A live build and review round exercises the IDE, account and orchestration integration separately.
 
-The [PR workflow](.github/workflows/verify.yml) selects Node 24.22.2 and the checksum-pinned Orca 1.4.312 arm64 bundle. Check the workflow result for the tested PR commit to confirm all four checks on the hosted macOS runner.
+The [PR workflow](.github/workflows/verify.yml) cancels superseded runs on the same pull request and runs two jobs in parallel with Node 24.22.2: `Verify (Linux)` on `ubuntu-latest` runs the zsh syntax check, Python suite and Node tests, and `Verify (macOS · Orca plugin)` on `macos-15` uses the checksum-pinned Orca 1.4.312 arm64 bundle to run `orca plugin validate`, `orca plugin check` and `orca plugin test`. Check both job results for the tested PR commit.
 
 MIT licensed. `tdd` and `diagnosing-bugs` are from [mattpocock/skills](https://github.com/mattpocock/skills), `verification-before-completion` from [obra/superpowers](https://github.com/obra/superpowers), both MIT; see `THIRD_PARTY_NOTICES.md`.
