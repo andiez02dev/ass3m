@@ -5,8 +5,62 @@ on: pull_request
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  verify:
+  verify-linux:
+    name: Verify (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version: '24.22.2'
+          package-manager-cache: false
+
+      - name: Install zsh
+        run: |
+          if ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends zsh
+          fi
+
+      - name: Show tested commit and tool versions
+        run: |
+          git rev-parse HEAD
+          git --version
+          test -x /bin/zsh
+          zsh --version
+          python3 --version
+          node --version
+
+      - name: Check zsh syntax
+        run: |
+          for f in install.sh bin/mergecraft mergecraft/*.sh; do
+            zsh -n "$f" || exit 1
+          done
+
+      - name: Test Mergecraft scripts and contracts
+        run: python3 tests/verify_mergecraft.py
+
+      - name: Test Tracker worker
+        run: node --test tests/tracker.test.mjs
+
+      - name: Test Tracker agents
+        run: node --test tests/agents.test.mjs
+
+  verify-orca-plugin:
+    name: Verify (macOS · Orca plugin)
     runs-on: macos-15
     timeout-minutes: 15
     defaults:
@@ -26,24 +80,9 @@ jobs:
       - name: Show tested commit and tool versions
         run: |
           git rev-parse HEAD
-          git --version
-          zsh --version
-          python3 --version
           node --version
 
-      - name: Check zsh syntax
-        run: |
-          for f in install.sh bin/mergecraft mergecraft/*.sh; do
-            zsh -n "$f" || exit 1
-          done
-
-      - name: Test Mergecraft scripts and contracts
-        run: python3 tests/verify_mergecraft.py
-
-      - name: Test Tracker worker
-        run: node --test tests/tracker.test.mjs
-
-      - name: Prepare Orca panel test runner
+      - name: Prepare Orca CLI
         working-directory: ${{ runner.temp }}
         run: |
           test "$(uname -m)" = arm64
@@ -54,6 +93,12 @@ jobs:
           version=$("$cli" --version)
           echo "Orca $version"
           test "$version" = 1.4.312
+
+      - name: Validate Tracker plugin
+        run: '"$RUNNER_TEMP/extracted/Orca.app/Contents/Resources/bin/orca" plugin validate plugins/mergecraft-tracker'
+
+      - name: Check Tracker plugin
+        run: '"$RUNNER_TEMP/extracted/Orca.app/Contents/Resources/bin/orca" plugin check plugins/mergecraft-tracker'
 
       - name: Test Tracker panel
         run: '"$RUNNER_TEMP/extracted/Orca.app/Contents/Resources/bin/orca" plugin test plugins/mergecraft-tracker --json'
