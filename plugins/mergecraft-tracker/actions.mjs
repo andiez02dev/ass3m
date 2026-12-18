@@ -33,19 +33,26 @@ function runInstalledMergecraft(args, cwd) {
 async function liveTabTitles(path, worktreeId, terminals) {
   const { env, cli } = localCommandContext()
   if (!isAbsolute(cli)) return null
+  const handles = terminals.map(t => t?.id)
+  if (handles.some(id => typeof id !== 'string' || !id) || new Set(handles).size !== handles.length) return null
+  // The identity selector binds the workspace even though the CLI returns its physical ID.
+  const byIdentity = worktreeId.startsWith('identity:')
+  const selector = byIdentity ? worktreeId : 'path:' + path
   try {
-    const args = ['terminal', 'list', '--worktree', 'path:' + path,
+    const args = ['terminal', 'list', '--worktree', selector,
       '--limit', String(terminalLimit), '--json', '--environment', 'local']
     const { stdout } = await run(cli, args, { cwd: path, env, timeout: 3000, maxBuffer: 512 * 1024 })
     const { ok, result } = JSON.parse(stdout)
     if (ok !== true || result?.truncated !== false || !Array.isArray(result.terminals) ||
         result.terminals.length > terminalLimit) return null
     const titles = []
-    for (const { id } of terminals) {
+    for (const id of handles) {
       const matches = result.terminals.filter(row => row?.handle === id)
       const [row] = matches
-      if (matches.length !== 1 || row.worktreeId !== worktreeId || row.worktreePath !== path ||
+      if (matches.length !== 1 || row.worktreePath !== path ||
           row.executionHostId !== 'local' || typeof row.title !== 'string' || !row.title.trim()) return null
+      if (typeof row.worktreeId !== 'string' || !row.worktreeId.trim() || /[\x00-\x1f\x7f]/.test(row.worktreeId) ||
+          (!byIdentity && row.worktreeId !== worktreeId)) return null
       titles.push(row.title)
     }
     return titles
@@ -194,7 +201,6 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
         return refused('A previous attempt may have started. Check Orca before continuing from a terminal.')
       }
       if (kind === 'layout' && terminals.length) {
-        if (terminals.some(t => typeof t?.id !== 'string' || !t.id)) return refused(inspect, 'neutral')
         const titles = await liveTabTitles(target.path, input.workspaceId, terminals)
         if (!titles) return refused(inspect, 'neutral')
         const suffix = ' · ' + basename(target.path)

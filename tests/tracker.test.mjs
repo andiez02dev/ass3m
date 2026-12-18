@@ -746,7 +746,10 @@ console.log('lead=term_1 builder=term_2 tracker=plugin')
   const readCalls = async () => (await readFile(capture, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse)
   const storage = new Map()
   let writes = 0
-  let selected = 'task'
+  const identityId = 'identity:wt2:local:5a6370ba-5f06-4de8-955b-a8143848c0bb'
+  const physicalId = 'afb4147b-dad3-4487-8037-cae890c3989a::' + task
+  let workspaceId = physicalId
+  let selected = workspaceId
   let terminals = []
   let truncated = false
   let selectAfterMetadata = false
@@ -754,14 +757,14 @@ console.log('lead=term_1 builder=term_2 tracker=plugin')
   const host = { call: async (method, params) => {
     switch (method) {
       case 'workspace.list': return { workspaces: [
-        { id: 'task', kind: 'worktree', hostId: 'local', projectId: 'project', path: task }
+        { id: workspaceId, kind: 'worktree', hostId: 'local', projectId: 'project', path: task }
       ] }
       case 'workspace.readContext':
         if (selectAfterMetadata && (await readCalls()).some(call => call.argv[0] === 'terminal')) selected = 'changed'
         return { workspaceId: selected }
       case 'project.list': return { projects: [{ id: 'project', kind: 'git', hostId: 'local', path: repo }] }
       case 'terminal.list':
-        assert.deepEqual(params, { workspaceId: 'task' })
+        assert.deepEqual(params, { workspaceId })
         return { terminals, truncated }
       case 'storage.get': return { value: storage.get(params.key) ?? null }
       case 'storage.set': writes++; storage.set(params.key, params.value); return { ok: true }
@@ -770,16 +773,17 @@ console.log('lead=term_1 builder=term_2 tracker=plugin')
     }
   } }
   const register = () => registerActions({ host, panels: { handle: (_, fn) => { action = fn } } })
-  const request = (kind, fields) => action({ kind, workspaceId: 'task', projectId: 'project', ...fields })
+  const request = (kind, fields) => action({ kind, workspaceId, projectId: 'project', ...fields })
   const reset = async () => {
     storage.clear()
-    selected = 'task'
+    selected = workspaceId
     writes = 0
     register()
     await writeFile(capture, '')
   }
   const scoped = ['terminal', 'list', '--worktree', 'path:' + task, '--limit', '50', '--json', '--environment', 'local']
-  const row = { handle: 'term_1', worktreeId: 'task', worktreePath: task, executionHostId: 'local', title: 'Neutral tab' }
+  const identityScoped = [...scoped.slice(0, 3), identityId, ...scoped.slice(4)]
+  const row = { handle: 'term_1', worktreeId: physicalId, worktreePath: task, executionHostId: 'local', title: 'Neutral tab' }
   const metadata = (rows, partial = false) => writeFile(response, JSON.stringify({
     ok: true, result: { terminals: rows, truncated: partial }
   }))
@@ -804,6 +808,7 @@ console.log('lead=term_1 builder=term_2 tracker=plugin')
     await writeFile(mode, 'ok')
   })
 
+  workspaceId = identityId
   for (const [brand, paneCount] of [['Mergecraft', 1], ['ASS3M', 2]]) {
     await t.test(brand + ' tab under neutral pane titles refuses without reservation writes', async () => {
       await reset()
@@ -811,33 +816,41 @@ console.log('lead=term_1 builder=term_2 tracker=plugin')
       await metadata(terminals.map(({ id }) => ({ ...row, handle: id, title: brand + ' · task' })))
       assert.match((await request('layout')).message, /already open/)
       assert.equal(writes, 0)
-      await assertCalls([scoped, task])
+      await assertCalls([identityScoped, task])
     })
   }
 
-  await t.test('only correlated titles count and unverified live panes fail closed', async () => {
+  await t.test('an unrelated tab in the identity-scoped view allows Layout and settles its handles', async () => {
     await reset()
     terminals = [{ id: row.handle, title: 'Inert pane' }]
     await metadata([{ ...row, title: 'ASS3M · different' },
       { ...row, handle: 'other', title: 'ASS3M · task' }])
     assert.equal((await request('layout')).ok, true)
-    await assertCalls([scoped, task], [['open', task], task])
+    assert.deepEqual([...storage.values()], [['term_1', 'term_2']])
+    register()
+    assert.match((await request('layout')).message, /already open/)
+    await assertCalls([identityScoped, task], [['open', task], task])
+  })
 
-    for (const list of [[], [{ ...row, worktreeId: 'other' }], [{ ...row, worktreePath: repo }],
-      [{ ...row, executionHostId: 'remote' }], [{ ...row, title: null }], [row, row]]) {
+  await t.test('identity-scoped metadata fails closed without retry or mutation', async () => {
+    terminals = [{ id: row.handle, title: 'Inert pane' }]
+    for (const list of [[], [{ ...row, handle: 'other', title: 'ASS3M · task' }],
+      [{ ...row, worktreeId: ' ' }], [{ ...row, worktreeId: null }], [{ ...row, worktreePath: task + '-other' }],
+      [{ ...row, executionHostId: 'remote' }], [{ ...row, title: null }], [row, row], Array(51).fill(row)]) {
       await reset()
       await metadata(list)
       assert.match((await request('layout')).message, /inspect/i)
       assert.equal(writes, 0)
-      await assertCalls([scoped, task])
+      await assertCalls([identityScoped, task])
     }
 
-    for (const content of ['invalid JSON', JSON.stringify({ ok: true, result: { terminals: [row], truncated: true } })]) {
+    for (const content of ['invalid JSON', JSON.stringify({ ok: true, result: { terminals: [row], truncated: true } }),
+      JSON.stringify({ ok: false, error: { code: 'selector_not_found' } })]) {
       await reset()
       await writeFile(response, content)
       assert.equal((await request('layout')).tone, 'neutral')
       assert.equal(writes, 0)
-      await assertCalls([scoped, task])
+      await assertCalls([identityScoped, task])
     }
 
     await reset()
@@ -845,6 +858,20 @@ console.log('lead=term_1 builder=term_2 tracker=plugin')
     selectAfterMetadata = true
     assert.match((await request('layout')).message, /original local worktree/)
     selectAfterMetadata = false
+    assert.equal(writes, 0)
+    await assertCalls([identityScoped, task])
+
+    await reset()
+    terminals = [terminals[0], terminals[0]]
+    assert.match((await request('layout')).message, /inspect/i)
+    assert.equal(writes, 0)
+    await assertCalls()
+
+    workspaceId = physicalId
+    await reset()
+    terminals = [{ id: row.handle, title: 'Inert pane' }]
+    await metadata([{ ...row, worktreeId: 'other::' + task }])
+    assert.match((await request('layout')).message, /inspect/i)
     assert.equal(writes, 0)
     await assertCalls([scoped, task])
 
