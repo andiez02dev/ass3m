@@ -1819,6 +1819,14 @@ html[data-theme="light"] .theme-icon-sun {
 #models-table-container td:nth-child(4) { min-width: 93px; }
 .role-name, #mobile-role { text-transform: capitalize; }
 
+@media (min-width: 821px) {
+  #models-table-container select[data-role-field="effort"] {
+    width: auto;
+    min-width: 100%;
+    padding-inline: 4px;
+  }
+}
+
 @media (max-width: 1200px) and (min-width: 821px) {
   .worktrees-layout, .models-layout { grid-template-columns: minmax(0, 1fr); }
 }
