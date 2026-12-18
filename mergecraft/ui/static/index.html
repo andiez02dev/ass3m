@@ -3,39 +3,21 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Mergecraft UI — Visual Flow Dashboard</title>
+  <meta name="mc-csrf" content="__MC_CSRF_TOKEN__">
+  <title>Mergecraft Control Center</title>
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <div class="app-shell">
     <header class="topbar">
       <div class="topbar-left">
-        <button
-          type="button"
-          id="sidebar-toggle"
-          class="icon-btn mobile-only"
-          aria-label="Toggle worktree sidebar"
-          aria-controls="sidebar"
-          aria-expanded="false"
-        >
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-            <path d="M4 6h16M4 12h16M4 18h16"></path>
-          </svg>
-        </button>
-
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="6" cy="6" r="2.5"></circle>
-              <circle cx="18" cy="6" r="2.5"></circle>
-              <circle cx="12" cy="18" r="2.5"></circle>
-              <path d="M6 8.5v2a4 4 0 0 0 4 4h4a4 4 0 0 0 4-4v-2"></path>
-              <path d="M12 14.5v1"></path>
-            </svg>
-          </span>
-          <span class="brand-title">Mergecraft</span>
-          <span class="topbar-sep" aria-hidden="true">/</span>
+        <img class="mobile-brand" src="/static/mergecraft-logo.svg" alt="">
+        <svg class="repo-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z"/></svg>
+        <div class="topbar-context">
+          <span class="mobile-brand-title">Mergecraft</span>
           <span id="repo-name" class="repo-badge">Loading…</span>
+          <span class="topbar-sep" aria-hidden="true">›</span>
+          <span id="current-view">Worktrees</span>
         </div>
       </div>
 
@@ -45,173 +27,373 @@
           <span id="sse-label">Connecting</span>
         </div>
 
-        <button type="button" id="refresh-btn" class="toolbar-btn" aria-label="Refresh worktrees">
-          <svg class="refresh-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
-            <path d="M21 3v6h-6"></path>
+        <button type="button" id="refresh-btn" class="toolbar-btn" aria-label="Refresh current view">
+          <svg class="refresh-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 11a8 8 0 1 0-1.8 6M20 5v6h-6"></path>
           </svg>
           <span class="btn-label">Refresh</span>
         </button>
 
         <button type="button" id="theme-toggle" class="toolbar-btn" aria-label="Switch color theme">
-          <svg class="theme-icon-sun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <svg class="theme-icon-sun" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"></circle>
-            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+            <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"></path>
           </svg>
-          <svg class="theme-icon-moon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path>
+          <svg class="theme-icon-moon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20.5 15.5A8.5 8.5 0 0 1 8.5 3.5a9 9 0 1 0 12 12Z"></path>
           </svg>
           <span id="theme-label" class="btn-label">Light</span>
         </button>
       </div>
     </header>
 
-    <div class="workspace-grid">
-      <div id="sidebar-backdrop" class="sidebar-backdrop" hidden></div>
+    <div class="control-layout">
 
-      <aside id="sidebar" class="sidebar" aria-label="Repository worktrees">
-        <div class="sidebar-controls">
-          <div class="filter-bar" role="group" aria-label="Filter worktrees">
-            <button type="button" class="filter-chip is-active" data-filter="all" aria-pressed="true">
-              <span>All</span>
-              <span id="count-all" class="filter-count">0</span>
-            </button>
-            <button type="button" class="filter-chip" data-filter="active" aria-pressed="false">
-              <span>Active</span>
-              <span id="count-active" class="filter-count">0</span>
-            </button>
-            <button type="button" class="filter-chip" data-filter="review" aria-pressed="false">
-              <span>Review</span>
-              <span id="count-review" class="filter-count">0</span>
-            </button>
-            <button type="button" class="filter-chip" data-filter="attention" aria-pressed="false">
-              <span>Needs attention</span>
-              <span id="count-attention" class="filter-count">0</span>
-            </button>
-          </div>
+      <!-- Desktop Left Navigation Rail -->
+      <nav class="nav-rail" aria-label="Control Center sections">
+        <div class="rail-brand"><img src="/static/mergecraft-logo.svg" alt="">Mergecraft</div>
+        <button type="button" class="rail-btn is-active" data-nav-section="worktrees" aria-current="page">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="6" cy="5" r="2"></circle>
+            <circle cx="6" cy="19" r="2"></circle>
+            <circle cx="18" cy="6" r="2"></circle>
+            <path d="M6 7v10m12-9v1a5 5 0 0 1-5 5H6"></path>
+          </svg>
+          <span class="rail-label">Worktrees</span><span class="bottom-label">Worktrees</span>
+        </button>
 
-          <div class="search-box">
-            <svg class="search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="7"></circle>
-              <path d="M20 20l-3.5-3.5"></path>
-            </svg>
-            <label for="search-input" class="sr-only">Filter worktrees by name, branch, or ticket</label>
-            <input
-              type="search"
-              id="search-input"
-              class="search-input"
-              placeholder="Filter name, branch, ticket…"
-              autocomplete="off"
-              spellcheck="false"
-            >
-            <button type="button" id="search-clear" class="search-clear" aria-label="Clear search" hidden>
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                <path d="M18 6L6 18M6 6l12 12"></path>
-              </svg>
-            </button>
-          </div>
+        <button type="button" class="rail-btn" data-nav-section="models">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 6h16M4 12h16M4 18h16"></path>
+            <circle cx="8" cy="6" r="2"></circle>
+            <circle cx="16" cy="12" r="2"></circle>
+            <circle cx="10" cy="18" r="2"></circle>
+          </svg>
+          <span class="rail-label">Models &amp; Roles</span><span class="bottom-label">Models</span>
+        </button>
+
+        <button type="button" class="rail-btn" data-nav-section="guides">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 6C9 4 6 4 3 5v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1Zm0 0v14"></path>
+          </svg>
+          <span class="rail-label">Guides &amp; Rules</span><span class="bottom-label">Guides</span>
+        </button>
+
+        <button type="button" class="rail-btn" data-nav-section="doctor">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 12h5l3-6 4 12 3-6h5"></path>
+          </svg>
+          <span class="rail-label">Doctor &amp; Hygiene</span><span class="bottom-label">Doctor</span>
+        </button>
+        <div class="rail-endpoint">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M3 5h18v14H3zM7 9l3 3-3 3m5 0h5"/></svg>
+          <div>Local endpoint<br><code id="local-endpoint"></code></div>
         </div>
-
-        <div id="worktree-list" class="worktree-list" role="list"></div>
-      </aside>
-
-      <main id="detail-panel" class="detail-panel" aria-label="Worktree details">
+      </nav>
+      <main id="main-stage" class="main-stage">
         <div id="global-error" class="alert-banner alert-danger" role="alert" hidden></div>
-
-        <div id="detail-empty" class="empty-hero" hidden>
-          <h2>No worktree selected</h2>
-          <p>Choose a worktree from the sidebar to inspect its flow plan, review rounds, test reports, and effective role settings.</p>
-        </div>
-
-        <div id="detail-shell" class="detail-shell" hidden>
-          <section class="wt-header-card" aria-labelledby="detail-wt-name">
-            <div class="wt-header-top">
-              <div class="wt-title-group">
-                <h1 id="detail-wt-name" class="wt-title">Worktree</h1>
-                <span id="detail-main-badge" class="badge badge-neutral" hidden>Main</span>
-                <span id="detail-ticket-badge" class="badge badge-ticket" hidden></span>
-                <span id="detail-phase-badge" class="badge badge-neutral"></span>
-              </div>
-              <div class="wt-git-meta">
-                <span id="detail-branch" class="mono-pill"></span>
-                <span id="detail-sha" class="mono-pill" title="Current HEAD commit"></span>
-              </div>
+        <section id="section-worktrees" class="stage-section page-shell" aria-label="Worktrees">
+          <header class="page-header worktrees-heading">
+            <div class="page-title-block">
+              <h1 class="page-title">Worktrees</h1>
+              <p id="worktrees-subtitle" class="page-subtitle"></p>
             </div>
-            <div id="detail-path" class="wt-path"></div>
-          </section>
+          </header>
+          <dl class="worktree-status">
+            <div><dt><span aria-hidden="true">⑂</span> Worktrees</dt><dd id="status-total">0</dd></div>
+            <div><dt><span aria-hidden="true">▤</span> Planned</dt><dd id="status-planned">0</dd></div>
+            <div class="status-attention"><dt><span aria-hidden="true">⚠</span> Needs attention</dt><dd id="status-attention">0</dd></div>
+            <div><dt><span aria-hidden="true">✓</span> Review passed</dt><dd id="status-reviewed">0</dd></div>
+          </dl>
+          <div class="worktrees-layout">
+            <section id="sidebar" class="worktrees-index" aria-labelledby="local-worktrees-title">
+          <div class="sidebar-controls">
+            <h2 id="local-worktrees-title">Local worktrees</h2>
+            <div class="search-box">
+              <svg class="search-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="10.5" cy="10.5" r="5.5"></circle>
+                <path d="m15 15 5 5"></path>
+              </svg>
+              <label for="search-input" class="sr-only">Filter worktrees by name, branch, or ticket</label>
+              <input
+                type="search"
+                id="search-input"
+                class="search-input"
+                placeholder="Find a worktree"
+                autocomplete="off"
+                spellcheck="false"
+              >
+              <button type="button" id="search-clear" class="search-clear" aria-label="Clear search" hidden>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                  <path d="M18 6L6 18M6 6l12 12"></path>
+                </svg>
+              </button>
+            </div>
 
-          <nav class="detail-tabs" role="tablist" aria-label="Worktree flow sections">
-            <button
-              type="button"
-              role="tab"
-              id="tab-btn-plan"
-              class="detail-tab is-active"
-              data-tab="plan"
-              aria-selected="true"
-              aria-controls="panel-plan"
-            >
-              <span>Plan</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="tab-btn-reviews"
-              class="detail-tab"
-              data-tab="reviews"
-              aria-selected="false"
-              aria-controls="panel-reviews"
-              tabindex="-1"
-            >
-              <span>Reviews</span>
-              <span id="tab-count-reviews" class="tab-badge" hidden>0</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="tab-btn-tests"
-              class="detail-tab"
-              data-tab="tests"
-              aria-selected="false"
-              aria-controls="panel-tests"
-              tabindex="-1"
-            >
-              <span>Tests</span>
-              <span id="tab-count-tests" class="tab-badge" hidden>0</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              id="tab-btn-config"
-              class="detail-tab"
-              data-tab="config"
-              aria-selected="false"
-              aria-controls="panel-config"
-              tabindex="-1"
-            >
-              <span>Config</span>
-            </button>
-          </nav>
+            <div class="filter-bar" role="group" aria-label="Filter worktrees">
+              <button type="button" class="filter-chip is-active" data-filter="all" aria-pressed="true">
+                <span>All</span>
+                <span id="count-all" class="filter-count">0</span>
+              </button>
+              <button type="button" class="filter-chip" data-filter="active" aria-pressed="false">
+                <span>Active</span>
+                <span id="count-active" class="filter-count">0</span>
+              </button>
+              <button type="button" class="filter-chip" data-filter="review" aria-pressed="false">
+                <span>Review</span>
+                <span id="count-review" class="filter-count">0</span>
+              </button>
+              <button type="button" class="filter-chip" data-filter="attention" aria-pressed="false">
+                <span>Needs attention</span>
+                <span id="count-attention" class="filter-count">0</span>
+              </button>
+            </div>
+          </div>
 
-          <section id="panel-plan" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-plan">
-            <div id="plan-content"></div>
-          </section>
+          <div class="worktree-columns" aria-hidden="true"><span>Worktree</span><span>Ticket</span><span>Phase</span><span>Checks</span><span>HEAD</span></div>
+          <div id="worktree-list" class="worktree-list" role="list"></div>
+          <div class="worktree-list-foot"><span id="worktrees-shown"></span><span>Local branches</span></div>
+            </section>
+            <div class="worktree-inspector">
+              <button type="button" id="back-to-worktrees" class="toolbar-btn mobile-only">← &nbsp; All worktrees</button>
+          <div id="detail-empty" class="empty-hero" hidden>
+            <h2>No worktree selected</h2>
+            <p>Choose a worktree from the sidebar to inspect its flow plan, review rounds, test reports, and effective role settings.</p>
+          </div>
 
-          <section id="panel-reviews" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-reviews" hidden>
-            <div id="reviews-content"></div>
-          </section>
+          <div id="detail-shell" class="detail-shell" hidden>
+            <section class="wt-header-card" aria-labelledby="detail-wt-name">
+              <div class="wt-header-top">
+                <div class="wt-title-group">
+                  <h2 id="detail-wt-name" class="wt-title">Worktree</h2>
+                  <span id="detail-main-badge" class="badge badge-neutral" hidden>Main</span>
+                  <span id="detail-ticket-badge" class="badge badge-ticket" hidden></span>
+                  <span id="detail-phase-badge" class="badge badge-neutral"></span>
+                </div>
+                <div class="wt-git-meta">
+                  <span id="detail-branch" class="mono-pill"></span>
+                  <span id="detail-sha" class="mono-pill" title="Current HEAD commit"></span>
+                </div>
+              </div>
+              <div id="detail-path" class="wt-path"></div>
+            </section>
 
-          <section id="panel-tests" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-tests" hidden>
-            <div id="tests-content"></div>
-          </section>
+            <nav class="detail-tabs" role="tablist" aria-label="Worktree flow sections">
+              <button
+                type="button"
+                role="tab"
+                id="tab-btn-plan"
+                class="detail-tab is-active"
+                data-tab="plan"
+                aria-selected="true"
+                aria-controls="panel-plan"
+              >
+                <span>Plan</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-btn-reviews"
+                class="detail-tab"
+                data-tab="reviews"
+                aria-selected="false"
+                aria-controls="panel-reviews"
+                tabindex="-1"
+              >
+                <span>Reviews</span>
+                <span id="tab-count-reviews" class="tab-badge" hidden>0</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-btn-tests"
+                class="detail-tab"
+                data-tab="tests"
+                aria-selected="false"
+                aria-controls="panel-tests"
+                tabindex="-1"
+              >
+                <span>Tests</span>
+                <span id="tab-count-tests" class="tab-badge" hidden>0</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                id="tab-btn-config"
+                class="detail-tab"
+                data-tab="config"
+                aria-selected="false"
+                aria-controls="panel-config"
+                tabindex="-1"
+              >
+                <span>Config</span>
+              </button>
+            </nav>
 
-          <section id="panel-config" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-config" hidden>
-            <div id="config-content"></div>
-          </section>
-        </div>
+            <section id="panel-plan" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-plan">
+              <div id="plan-content"></div>
+            </section>
+
+            <section id="panel-reviews" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-reviews" hidden>
+              <div id="reviews-content"></div>
+            </section>
+
+            <section id="panel-tests" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-tests" hidden>
+              <div id="tests-content"></div>
+            </section>
+
+            <section id="panel-config" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-config" hidden>
+              <div id="config-content"></div>
+            </section>
+          </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 2: Models & Roles Deep Settings Editor -->
+        <section id="section-models" class="stage-section" aria-label="Models and roles settings" hidden>
+          <div class="page-shell">
+            <header class="page-header">
+              <div class="page-title-block">
+                <h1 class="page-title">Models &amp; Roles</h1>
+                <p class="page-subtitle">Edit role overrides for the current checkout.</p>
+              </div>
+            </header>
+
+            <section class="scope-card" aria-label="Configuration scope">
+              <div class="scope-card-top">
+                <div class="scope-tabs" role="group" aria-label="Select configuration scope">
+                  <strong>Scope</strong>
+                  <label class="mobile-only"><span class="sr-only">Configuration scope</span>
+                    <select id="mobile-scope" class="form-select">
+                      <option value="worktree">Worktree</option><option value="local">Repo</option>
+                      <option value="global">Machine</option><option value="models.conf">models.conf</option>
+                    </select>
+                  </label>
+                  <button type="button" class="scope-btn is-active" data-config-scope="worktree" aria-pressed="true">Worktree</button>
+                  <button type="button" class="scope-btn" data-config-scope="local" aria-pressed="false">Repo</button>
+                  <button type="button" class="scope-btn" data-config-scope="global" aria-pressed="false">Machine</button>
+                  <button type="button" class="scope-btn" data-config-scope="models.conf" aria-pressed="false">models.conf</button>
+                </div>
+
+                <div id="models-wt-picker-wrap" class="scope-wt-picker">
+                  <label for="models-wt-select" class="meta-label">Target worktree</label>
+                  <select id="models-wt-select" class="form-select"></select>
+                </div>
+              </div>
+
+              <details class="scope-precedence">
+                <summary>Scope and precedence</summary>
+                <div class="scope-card-meta">
+                  <code id="scope-target-path" class="wt-path"></code>
+                  <span id="scope-description" class="scope-desc"></span>
+                </div>
+                <p><code>MERGECRAFT_&lt;ROLE&gt;</code> → Worktree → Repo → Machine → <code>models.conf</code></p>
+              </details>
+            </section>
+
+            <div id="lead-policy-banner" class="alert-banner alert-warn" role="status" hidden>
+              <strong>Mergecraft policy notice:</strong> <code>LEAD_*</code> defaults in <code>models.conf</code> are protected by Mergecraft policy. Obtain owner approval before saving changes to the Lead role defaults.
+            </div>
+
+            <div id="models-feedback" class="alert-banner" role="status" hidden></div>
+
+            <div class="models-layout">
+              <div class="roles-card">
+                <header><h2>Role overrides</h2><p class="page-subtitle">Effective values reflect all configuration scopes.</p></header>
+                <label class="mobile-only role-picker">Role <select class="form-select" id="mobile-role"></select></label>
+                <div id="models-table-container"></div>
+                <p class="roles-policy">Lead defaults require owner approval.</p>
+              </div>
+
+            <section class="preview-card" aria-labelledby="preview-heading">
+              <div class="preview-header">
+                <div class="preview-title-wrap">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+                    <path d="m7 9 3 3-3 3m5 0h5"></path>
+                  </svg>
+                  <h2 id="preview-heading" class="section-heading-text">Review change</h2>
+                </div>
+                <span id="preview-status-badge" class="badge badge-neutral">No pending changes</span>
+              </div>
+              <div id="models-diff" class="models-diff" hidden></div>
+              <pre id="models-preview-code" class="preview-pre">No unsaved changes in this scope.</pre>
+              <div class="editor-actions">
+                <div class="editor-btn-group">
+                  <button type="button" id="models-save-btn" class="primary-btn" disabled>Save changes</button>
+                  <button type="button" id="models-discard-btn" class="toolbar-btn" disabled>Reset</button>
+                </div>
+              </div>
+            </section>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 3: Guides & Rules Read-only Inspector -->
+        <section id="section-guides" class="stage-section" aria-label="Guides and rules inspector" hidden>
+          <div class="page-shell">
+            <header class="page-header">
+              <div class="page-title-block">
+                <h1 class="page-title">Guides &amp; Rules</h1>
+                <p class="page-subtitle">Read the instructions from this checkout.</p>
+              </div>
+            </header>
+
+            <div class="guides-layout">
+              <div class="guide-index">
+                <h2>Files</h2>
+                <label class="sr-only" for="guide-search">Find a guide</label>
+                <input class="search-input" id="guide-search" type="search" placeholder="Find a guide">
+                <label class="mobile-only guide-current" for="guide-select">Current document
+                  <select class="form-select" id="guide-select"></select>
+                </label>
+                <nav id="guides-nav" class="guides-nav" aria-label="Guide files"></nav>
+              </div>
+              <div id="guides-reader" class="guides-reader"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SECTION 4: Doctor & Repo Hygiene -->
+        <section id="section-doctor" class="stage-section" aria-label="Doctor and repository hygiene" hidden>
+          <div class="page-shell">
+            <header class="page-header">
+              <div class="page-title-block">
+                <h1 class="page-title">Doctor &amp; Hygiene</h1>
+                <p class="page-subtitle">Check the local installation and clean up merged branches.</p>
+              </div>
+            </header>
+
+            <div id="doctor-summary" class="doctor-summary" role="status"></div>
+            <div id="doctor-cards" class="doctor-grid"></div>
+
+            <section class="section-card" aria-labelledby="hygiene-heading">
+              <div class="hygiene-header">
+                <div>
+                  <div class="hygiene-title-row">
+                    <h2 id="hygiene-heading" class="section-heading-text">Merged local branches</h2>
+                    <span id="merged-branches-count" class="badge badge-neutral">0</span>
+                  </div>
+                  <p class="wt-path">Only branches reachable from <code>main</code> with no checkout can be removed.</p>
+                </div>
+              </div>
+              <div id="hygiene-feedback" class="alert-banner" role="status" hidden></div>
+              <div id="merged-branches-container"></div>
+            </section>
+              <button type="button" id="doctor-run-btn" class="primary-btn">
+                <svg class="refresh-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M20 11a8 8 0 1 0-1.8 6M20 5v6h-6"></path>
+                </svg>
+                <span>Run checks</span>
+              </button>
+          </div>
+        </section>
       </main>
     </div>
   </div>
 
+  <!-- Screenshot Lightbox Modal -->
   <div
     id="lightbox"
     class="lightbox"
@@ -229,20 +411,20 @@
         </div>
         <div class="lightbox-actions">
           <button type="button" id="lightbox-prev" class="toolbar-btn" aria-label="Previous screenshot">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M15 18l-6-6 6-6"></path>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m14 6-6 6 6 6"></path>
             </svg>
             <span>Prev</span>
           </button>
           <button type="button" id="lightbox-next" class="toolbar-btn" aria-label="Next screenshot">
             <span>Next</span>
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M9 18l6-6-6-6"></path>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="m10 6 6 6-6 6"></path>
             </svg>
           </button>
           <button type="button" id="lightbox-close" class="toolbar-btn" aria-label="Close screenshot viewer">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-              <path d="M18 6L6 18M6 6l12 12"></path>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <path d="m6 6 12 12M18 6 6 18"></path>
             </svg>
             <span>Close</span>
           </button>
@@ -250,6 +432,27 @@
       </header>
       <div class="lightbox-stage">
         <img id="lightbox-img" class="lightbox-img" alt="">
+      </div>
+    </div>
+  </div>
+
+  <!-- Safe Branch Deletion Confirmation Modal -->
+  <div
+    id="branch-modal"
+    class="lightbox"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="branch-modal-title"
+    hidden
+  >
+    <div id="branch-modal-backdrop" class="lightbox-backdrop"></div>
+    <div class="confirm-dialog">
+      <h2 id="branch-modal-title" class="confirm-title">Delete local branch?</h2>
+      <p class="confirm-desc">Remove <strong id="branch-modal-name"></strong> from this repository? The branch is merged into <code>main</code> and has no checked-out worktree.</p>
+      <pre id="branch-modal-cmd" class="preview-pre"></pre>
+      <div class="confirm-actions">
+        <button type="button" id="branch-modal-cancel" class="toolbar-btn">Cancel</button>
+        <button type="button" id="branch-modal-confirm" class="danger-btn">Delete branch</button>
       </div>
     </div>
   </div>

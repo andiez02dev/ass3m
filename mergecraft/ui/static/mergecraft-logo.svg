@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="mergecraft-logo-title">
+  <title id="mergecraft-logo-title">Mergecraft</title>
+  <!-- Obsidian forge badge with an inscribed hex crest and two interlocking precision-forged branch diamonds. -->
+  <defs>
+    <linearGradient id="mergecraft-tile" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#272B36"/>
+      <stop offset="1" stop-color="#11131A"/>
+    </linearGradient>
+    <linearGradient id="mergecraft-steel" x1="114" y1="166" x2="294" y2="346" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#CBD5E1"/>
+    </linearGradient>
+    <linearGradient id="mergecraft-copper" x1="218" y1="166" x2="398" y2="346" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FDE68A"/>
+      <stop offset="0.45" stop-color="#FB923C"/>
+      <stop offset="1" stop-color="#EA580C"/>
+    </linearGradient>
+    <linearGradient id="mergecraft-hex" x1="256" y1="68" x2="256" y2="444" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FB923C" stop-opacity="0.48"/>
+      <stop offset="1" stop-color="#94A3B8" stop-opacity="0.22"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#mergecraft-tile)"/>
+  <rect x="4" y="4" width="504" height="504" rx="108" fill="none" stroke="#FB923C" stroke-opacity="0.22" stroke-width="6"/>
+  <polygon points="256,68 418.8,162 418.8,350 256,444 93.2,350 93.2,162" fill="#181C26" stroke="url(#mergecraft-hex)" stroke-width="8" stroke-linejoin="round"/>
+  <!-- Left forged diamond (brushed steel) -->
+  <polygon points="204,166 294,256 204,346 114,256" fill="none" stroke="url(#mergecraft-steel)" stroke-width="32" stroke-linejoin="round"/>
+  <!-- Top crossing (256,218): copper arm passes cleanly over steel arm -->
+  <line x1="282" y1="192" x2="230" y2="244" stroke="#181C26" stroke-width="46" stroke-linecap="butt"/>
+  <polygon points="308,166 398,256 308,346 218,256" fill="none" stroke="url(#mergecraft-copper)" stroke-width="32" stroke-linejoin="round"/>
+  <!-- Bottom crossing (256,294): steel arm passes cleanly over copper arm -->
+  <line x1="282" y1="268" x2="230" y2="320" stroke="#181C26" stroke-width="46" stroke-linecap="butt"/>
+  <line x1="286" y1="264" x2="226" y2="324" stroke="url(#mergecraft-steel)" stroke-width="32" stroke-linecap="butt"/>
+</svg>

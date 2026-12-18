@@ -2,31 +2,64 @@ import { escapeHtml, renderMarkdown } from './markdown.js'
 
 const THEME_STORAGE_KEY = 'mergecraft-ui-theme'
 const TAB_ORDER = ['plan', 'reviews', 'tests', 'config']
+const AGENT_OPTIONS = ['claude', 'codex', 'antigravity']
+const EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'minimal', 'max', 'none']
+
+const CSRF_TOKEN = document.querySelector('meta[name="mc-csrf"]')?.getAttribute('content') || ''
 
 const state = {
   repo: null,
   worktrees: [],
   selectedWorktreeId: null,
+  activeSection: 'worktrees',
   activeFilter: 'all',
   searchQuery: '',
   activeTab: 'plan',
   selectedReviewByWt: new Map(),
   selectedTestByWt: new Map(),
-  sidebarOpen: false,
+
+  modelsEditor: {
+    scope: 'worktree',
+    targetWorktreeId: null,
+    configData: null,
+    drafts: new Map(), // role -> { agent, model, effort }
+    busy: false,
+    loading: false,
+    saved: null,
+    mobileRole: 'builder'
+  },
+
+  guides: {
+    list: [],
+    selectedName: null,
+    loadedName: null
+  },
+
+  doctor: {
+    data: null,
+    pendingDeleteBranch: null,
+    modalOpener: null,
+    busy: false
+  },
+
   lightbox: {
     open: false,
     images: [],
     index: 0,
     opener: null
   },
+
   refreshPromise: null,
-  detailSeq: 0
+  detailSeq: 0,
+  modelsSeq: 0,
+  guidesSeq: 0,
+  doctorSeq: 0
 }
 
 const dom = {
-  sidebarToggle: document.getElementById('sidebar-toggle'),
-  sidebarBackdrop: document.getElementById('sidebar-backdrop'),
-  sidebar: document.getElementById('sidebar'),
+  worktreeBack: document.getElementById('back-to-worktrees'),
+  viewName: document.getElementById('current-view'),
+  navButtons: [...document.querySelectorAll('[data-nav-section]')],
   repoName: document.getElementById('repo-name'),
   ssePill: document.getElementById('sse-pill'),
   sseLabel: document.getElementById('sse-label'),
@@ -42,6 +75,14 @@ const dom = {
   searchClear: document.getElementById('search-clear'),
   worktreeList: document.getElementById('worktree-list'),
   globalError: document.getElementById('global-error'),
+
+  sections: {
+    worktrees: document.getElementById('section-worktrees'),
+    models: document.getElementById('section-models'),
+    guides: document.getElementById('section-guides'),
+    doctor: document.getElementById('section-doctor')
+  },
+
   detailEmpty: document.getElementById('detail-empty'),
   detailShell: document.getElementById('detail-shell'),
   detailWtName: document.getElementById('detail-wt-name'),
@@ -66,6 +107,34 @@ const dom = {
     tests: document.getElementById('tests-content'),
     config: document.getElementById('config-content')
   },
+
+  mobileScope: document.getElementById('mobile-scope'),
+  mobileRole: document.getElementById('mobile-role'),
+  modelsDiff: document.getElementById('models-diff'),
+  scopeButtons: [...document.querySelectorAll('[data-config-scope]')],
+  modelsWtPickerWrap: document.getElementById('models-wt-picker-wrap'),
+  modelsWtSelect: document.getElementById('models-wt-select'),
+  scopeTargetPath: document.getElementById('scope-target-path'),
+  scopeDescription: document.getElementById('scope-description'),
+  leadPolicyBanner: document.getElementById('lead-policy-banner'),
+  modelsFeedback: document.getElementById('models-feedback'),
+  modelsTableContainer: document.getElementById('models-table-container'),
+  previewStatusBadge: document.getElementById('preview-status-badge'),
+  modelsPreviewCode: document.getElementById('models-preview-code'),
+  modelsDiscardBtn: document.getElementById('models-discard-btn'),
+  modelsSaveBtn: document.getElementById('models-save-btn'),
+
+  guideSearch: document.getElementById('guide-search'),
+  guideSelect: document.getElementById('guide-select'),
+  guidesNav: document.getElementById('guides-nav'),
+  guidesReader: document.getElementById('guides-reader'),
+
+  doctorRunBtn: document.getElementById('doctor-run-btn'),
+  doctorCards: document.getElementById('doctor-cards'),
+  mergedBranchesCount: document.getElementById('merged-branches-count'),
+  hygieneFeedback: document.getElementById('hygiene-feedback'),
+  mergedBranchesContainer: document.getElementById('merged-branches-container'),
+
   lightbox: document.getElementById('lightbox'),
   lightboxBackdrop: document.getElementById('lightbox-backdrop'),
   lightboxCaption: document.getElementById('lightbox-caption'),
@@ -73,7 +142,13 @@ const dom = {
   lightboxImg: document.getElementById('lightbox-img'),
   lightboxPrev: document.getElementById('lightbox-prev'),
   lightboxNext: document.getElementById('lightbox-next'),
-  lightboxClose: document.getElementById('lightbox-close')
+  lightboxClose: document.getElementById('lightbox-close'),
+
+  branchModal: document.getElementById('branch-modal'),
+  branchModalBackdrop: document.getElementById('branch-modal-backdrop'),
+  branchModalCmd: document.getElementById('branch-modal-cmd'),
+  branchModalCancel: document.getElementById('branch-modal-cancel'),
+  branchModalConfirm: document.getElementById('branch-modal-confirm')
 }
 
 function initTheme() {
@@ -99,7 +174,7 @@ function applyTheme(theme, persist = true) {
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme)
     } catch {
-      // Ignore storage quota / privacy restrictions
+      // Ignore storage quota restrictions
     }
   }
 }
@@ -107,17 +182,17 @@ function applyTheme(theme, persist = true) {
 function phaseBadgeClass(phase) {
   switch (phase) {
     case 'review-pass':
-    case 'built':
       return 'badge-success'
+    case 'built':
     case 'building':
       return 'badge-info'
     case 'planned':
       return 'badge-planned'
     case 'changes':
+    case 'unavailable':
       return 'badge-danger'
     case 'review-outdated':
     case 'review-unverified':
-    case 'unavailable':
     case 'unknown':
       return 'badge-warn'
     default:
@@ -128,8 +203,16 @@ function phaseBadgeClass(phase) {
 function verdictBadgeClass(verdict) {
   if (!verdict) return 'badge-neutral'
   if (verdict === 'PASS') return 'badge-success'
-  if (verdict === 'CHANGES' || verdict.startsWith('FAIL') || verdict.startsWith('BLOCKED')) return 'badge-danger'
+  if (verdict === 'CHANGES' || verdict.startsWith('FAIL')) return 'badge-danger'
+  if (verdict.startsWith('BLOCKED')) return 'badge-warn'
   return 'badge-warn'
+}
+
+function sourceBadgeClass(source, hasError) {
+  if (hasError) return 'badge-danger'
+  if (source === 'env') return 'badge-planned'
+  if (source && source.startsWith('git:')) return 'badge-info'
+  return 'badge-neutral'
 }
 
 function matchesSearch(wt, query) {
@@ -180,11 +263,27 @@ async function fetchJson(url) {
   return res.json()
 }
 
-function setSidebarOpen(open) {
-  state.sidebarOpen = Boolean(open)
-  dom.sidebar.classList.toggle('is-open', state.sidebarOpen)
-  dom.sidebarToggle.setAttribute('aria-expanded', state.sidebarOpen ? 'true' : 'false')
-  dom.sidebarBackdrop.hidden = !state.sidebarOpen
+async function mutateJson(url, method, payload) {
+  const res = await fetch(url, {
+    method,
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-Mergecraft-Token': CSRF_TOKEN
+    },
+    body: JSON.stringify(payload)
+  })
+  if (!res.ok) {
+    const isJson = res.headers.get('content-type')?.includes('application/json')
+    const message = isJson ? (await res.json()).error : await res.text()
+    throw new Error(message || `HTTP ${res.status}`)
+  }
+  return res.json()
+
+}
+
+function setMobileDetail(open) {
+  dom.sections.worktrees.classList.toggle('is-detail', open)
 }
 
 function setSseStatus(mode, text) {
@@ -192,6 +291,55 @@ function setSseStatus(mode, text) {
   dom.sseLabel.textContent = text
 }
 
+function setFeedbackBanner(el, tone, message) {
+  if (!message) {
+    el.hidden = true
+    el.textContent = ''
+    return
+  }
+  el.className = `alert-banner alert-${tone}`
+  el.textContent = message
+  el.hidden = false
+}
+
+/* Top-Level Section Navigation */
+function switchSection(sectionName) {
+  if (!dom.sections[sectionName]) return
+  const changed = state.activeSection !== sectionName
+  state.activeSection = sectionName
+  if (changed) document.getElementById('main-stage').scrollTop = 0
+
+  for (const [key, sectionEl] of Object.entries(dom.sections)) {
+    sectionEl.hidden = key !== sectionName
+  }
+
+  for (const btn of dom.navButtons) {
+    const isActive = btn.dataset.navSection === sectionName
+    btn.classList.toggle('is-active', isActive)
+    if (isActive) btn.setAttribute('aria-current', 'page')
+    else btn.removeAttribute('aria-current')
+  }
+
+  dom.viewName.textContent = dom.navButtons.find(btn => btn.dataset.navSection === sectionName)
+    .querySelector('.rail-label').textContent
+  dom.globalError.hidden = true
+  if (sectionName === 'worktrees') setMobileDetail(false)
+
+  if (sectionName === 'worktrees') {
+    loadActiveTabDetail()
+  } else if (sectionName === 'models') {
+    if (!state.modelsEditor.targetWorktreeId) {
+      state.modelsEditor.targetWorktreeId = state.selectedWorktreeId || state.worktrees[0]?.id || null
+    }
+    loadModelsSection()
+  } else if (sectionName === 'guides') {
+    loadGuidesSection()
+  } else if (sectionName === 'doctor') {
+    loadDoctorSection()
+  }
+}
+
+/* Worktrees Sidebar & Detail */
 function renderSidebar() {
   const searched = state.worktrees.filter(wt => matchesSearch(wt, state.searchQuery))
   const counts = {
@@ -214,59 +362,53 @@ function renderSidebar() {
 
   const visible = searched.filter(wt => matchesFilter(wt, state.activeFilter))
 
-  if (visible.length === 0) {
-    dom.worktreeList.innerHTML =
-      '<div class="sidebar-empty">No worktrees match the current filter.</div>'
-    return
-  }
-
-  const cardsHtml = visible.map(wt => {
-    const selectedClass = wt.id === state.selectedWorktreeId ? ' is-selected' : ''
-    const mainBadge = wt.isMain ? '<span class="badge badge-neutral">Main</span>' : ''
-    const ticketBadge = wt.ticket
-      ? `<span class="badge badge-ticket">${escapeHtml(wt.ticket)}</span>`
-      : ''
-    const branchLabel = wt.branch
-      ? escapeHtml(wt.branch)
-      : wt.detached
-        ? 'detached HEAD'
-        : 'unborn'
-    const shaHtml = wt.headShort
-      ? `<span class="mono-pill">${escapeHtml(wt.headShort)}</span>`
-      : ''
-    const phaseBadge = `<span class="badge ${phaseBadgeClass(wt.phase)}">${escapeHtml(wt.phaseLabel)}</span>`
-    const reviewBadge = wt.reviewVerdict
-      ? `<span class="badge ${verdictBadgeClass(wt.reviewVerdict)}">Review: ${escapeHtml(wt.reviewVerdict)}</span>`
-      : ''
-    const testerBadge = wt.testerResult
-      ? `<span class="badge ${verdictBadgeClass(wt.testerResult)}">Tests: ${escapeHtml(wt.testerResult)}</span>`
-      : ''
-
+  document.getElementById('worktrees-shown').textContent = `Showing ${visible.length} of ${state.worktrees.length}`
+  const focusedId = document.activeElement?.dataset.wtId
+  dom.worktreeList.innerHTML = visible.map(wt => {
+    const selected = wt.id === state.selectedWorktreeId
+    const branch = wt.branch || (wt.detached ? 'detached HEAD' : 'unborn')
+    const phase = wt.isMain && !wt.hasFlow
+      ? '<span class="badge badge-neutral">Main</span>'
+      : `<span class="badge status-badge ${phaseBadgeClass(wt.phase)}">${escapeHtml(wt.phaseLabel)}</span>`
+    const testLabel = { PASS: 'Tests passed', FAIL: 'Tests failed', BLOCKED: 'Tests blocked' }[wt.testerResult]
+      || wt.testerResult
+    const result = wt.testerResult
+      ? `<span class="badge status-badge ${verdictBadgeClass(wt.testerResult)}">${escapeHtml(testLabel)}</span>`
+      : wt.reviewVerdict
+        ? `<span class="badge ${verdictBadgeClass(wt.reviewVerdict)}">Review: ${escapeHtml(wt.reviewVerdict)}</span>`
+        : `<span class="check-placeholder">${wt.hasFlow ? 'Pending' : '—'}</span>`
+    const hasProblem = Boolean(wt.testerResult && /^(?:FAIL|BLOCKED|unverified)/.test(wt.testerResult))
     return `
       <div role="listitem">
-        <button type="button" class="wt-card${selectedClass}" data-wt-id="${escapeHtml(wt.id)}">
-          <div class="wt-card-header">
-            <div class="wt-card-name-wrap">
-              <span class="wt-card-name">${escapeHtml(wt.name)}</span>
-              ${mainBadge}
-            </div>
-            ${ticketBadge}
-          </div>
-          <div class="wt-card-git">
-            <span class="wt-card-branch">${branchLabel}</span>
-            ${shaHtml}
-          </div>
-          <div class="wt-card-badges">
-            ${phaseBadge}
-            ${reviewBadge}
-            ${testerBadge}
-          </div>
+        <button type="button" class="wt-card${selected ? ' is-selected' : ''}"
+          data-wt-id="${wt.id}" aria-pressed="${selected}">
+          <span class="wt-card-identity">
+            <span class="wt-card-name">${escapeHtml(wt.name)}</span>
+            <code class="wt-card-branch">${escapeHtml(branch)}</code>
+          </span>
+          <code class="wt-card-ticket${wt.ticket ? '' : ' is-empty'}">${escapeHtml(wt.ticket || '—')}</code>
+          <span class="wt-card-phase${hasProblem ? ' is-secondary' : ''}">${phase}</span>
+          <span class="wt-card-check${hasProblem ? ' is-primary' : ''}">${result}</span>
+          <code class="wt-card-head">${escapeHtml(wt.headShort || '—')}</code>
         </button>
-      </div>
-    `
-  })
+      </div>`
+  }).join('') || '<p class="sidebar-empty">No worktrees match the current filter.</p>'
+  if (focusedId) dom.worktreeList.querySelector(`[data-wt-id="${focusedId}"]`)?.focus({ preventScroll: true })
+}
 
-  dom.worktreeList.innerHTML = cardsHtml.join('')
+function renderWorktreeStatus() {
+  const { worktrees, repo } = state
+  document.getElementById('worktrees-subtitle').textContent =
+    `${worktrees.length} local worktree${worktrees.length === 1 ? '' : 's'} across ${repo.name}`
+  const counts = {
+    total: worktrees.length,
+    planned: worktrees.filter(wt => wt.phase === 'planned').length,
+    attention: worktrees.filter(wt => wt.needsAttention).length,
+    reviewed: worktrees.filter(wt => wt.phase === 'review-pass').length
+  }
+  for (const [key, count] of Object.entries(counts)) {
+    document.getElementById(`status-${key}`).textContent = count
+  }
 }
 
 function renderDetailHeader(wt) {
@@ -287,7 +429,7 @@ function renderDetailHeader(wt) {
     dom.detailTicketBadge.hidden = true
   }
 
-  dom.detailPhaseBadge.className = `badge ${phaseBadgeClass(wt.phase)}`
+  dom.detailPhaseBadge.className = `badge status-badge ${phaseBadgeClass(wt.phase)}`
   dom.detailPhaseBadge.textContent = wt.phaseLabel
 
   dom.detailBranch.textContent = wt.branch
@@ -363,34 +505,23 @@ async function loadPlanTab(wt, seq) {
     : ''
   const assetBaseUrl = `/api/worktrees/${encodeURIComponent(wt.id)}/assets`
 
+  const boundary = data.markdown.search(/^## /m)
+  const header = (boundary === -1 ? data.markdown : data.markdown.slice(0, boundary))
+    .replace(/^(?:Status|Ticket|Base branch|Base SHA|Dispatch|Round|Last reviewed SHA|Review path):.*$/gmi, '')
+  const content = header + (boundary === -1 ? '' : data.markdown.slice(boundary))
   dom.contents.plan.innerHTML = `
-    <div class="meta-strip">
-      <div class="meta-item">
-        <span class="meta-label">Status</span>
-        <span class="meta-value">${escapeHtml(meta.status || 'unknown')}</span>
-      </div>
-      <div class="meta-item">
-        <span class="meta-label">Ticket</span>
-        <span class="meta-value">${escapeHtml(meta.ticket || 'none')}</span>
-      </div>
-      <div class="meta-item">
-        <span class="meta-label">Round</span>
-        <span class="meta-value">${meta.round !== null && meta.round !== undefined ? escapeHtml(String(meta.round)) : '0'}</span>
-      </div>
-      <div class="meta-item">
-        <span class="meta-label">Base branch</span>
-        <span class="meta-value">${escapeHtml(meta.baseBranch || '—')}</span>
-      </div>
-      <div class="meta-item">
-        <span class="meta-label">HEAD SHA</span>
-        <span class="meta-value" title="${escapeHtml(wt.headSha || '')}">${escapeHtml(wt.headShort || '—')}</span>
-      </div>
-    </div>
     ${truncBanner}
     <article class="doc-card">
-      <div class="markdown-body">${renderMarkdown(data.markdown, { assetBaseUrl })}</div>
+      <code class="document-path">.flow/plan.md</code>
+      <div class="markdown-body">${renderMarkdown(content, { assetBaseUrl })}</div>
+      <footer class="inspector-foot">
+        <code>Base &nbsp;${escapeHtml(meta.baseBranch || '—')}</code>
+        <code>Round &nbsp;${escapeHtml(String(meta.round ?? '—'))}</code>
+        <code title="${escapeHtml(wt.headSha || '')}">HEAD &nbsp;${escapeHtml(wt.headShort || '—')}</code>
+      </footer>
     </article>
   `
+
 }
 
 async function loadReviewsTab(wt, seq) {
@@ -409,12 +540,10 @@ async function loadReviewsTab(wt, seq) {
 
   const savedSelection = state.selectedReviewByWt.get(wt.id)
   const validSaved = savedSelection && listing.rounds.some(r => r.name === savedSelection.name)
-  let chosenName
-  if (!validSaved || savedSelection.wasLatest) {
-    chosenName = listing.latest || listing.rounds[0].name
-  } else {
-    chosenName = savedSelection.name
-  }
+  const chosenName = (!validSaved || savedSelection.wasLatest)
+    ? (listing.latest || listing.rounds[0].name)
+    : savedSelection.name
+
   state.selectedReviewByWt.set(wt.id, {
     name: chosenName,
     wasLatest: chosenName === listing.latest
@@ -503,22 +632,37 @@ async function loadTestsTab(wt, seq) {
     })
 
     let reportBodyHtml = ''
-    let reportMeta = reports.find(r => r.name === chosenName) || reports[0]
     try {
       const detail = await fetchJson(
         `/api/worktrees/${encodeURIComponent(wt.id)}/tests/${encodeURIComponent(chosenName)}`
       )
       if (seq !== state.detailSeq) return
-      reportMeta = detail
       const truncBanner = detail.truncated
         ? '<div class="alert-banner alert-warn">Test report display truncated at 512 KiB.</div>'
         : ''
+      const boundary = detail.markdown.search(/^ {0,3}##(?:[ \t]|$)/m)
+      const header = (boundary === -1 ? detail.markdown : detail.markdown.slice(0, boundary))
+        .replace(/^(?:Result|Tested SHA):.*$/gmi, '').trim()
+      const body = boundary === -1 ? '' : detail.markdown.slice(boundary)
+      const failure = /^(?:FAIL|BLOCKED)/.test(detail.result)
       reportBodyHtml = `
         ${truncBanner}
         <article class="doc-card">
-          <div class="markdown-body">${renderMarkdown(detail.markdown, { assetBaseUrl })}</div>
+          <code class="document-path">.flow/${escapeHtml(chosenName)}</code>
+          <div class="markdown-body">${renderMarkdown(header, { assetBaseUrl })}</div>
+          <div class="${failure ? 'alert-banner alert-danger report-failure' : 'report-evidence'}">
+            ${failure ? `<strong>${escapeHtml(detail.result.startsWith('FAIL') ? 'Tests failed' : 'Tests blocked')}</strong>`
+              : `<span class="badge ${verdictBadgeClass(detail.result)}">${escapeHtml(detail.result)}</span>`}
+            <div class="markdown-body">${renderMarkdown(body, { assetBaseUrl })}</div>
+          </div>
+          ${images.length ? '<a class="toolbar-btn evidence-link" href="#test-screenshots">Open test evidence</a>' : ''}
+          <footer class="inspector-foot">
+            <code>Tested SHA &nbsp;${escapeHtml(detail.testedSha?.slice(0, 12) || '—')}</code>
+            <span>${escapeHtml(freshnessText(detail.freshness))}</span>
+          </footer>
         </article>
       `
+
     } catch (err) {
       if (seq !== state.detailSeq) return
       reportBodyHtml = `<div class="alert-banner alert-danger" role="alert">${escapeHtml(err.message)}</div>`
@@ -534,26 +678,17 @@ async function loadTestsTab(wt, seq) {
       `
     }).join('')
 
-    const shaShort = reportMeta.testedSha ? reportMeta.testedSha.slice(0, 12) : 'missing'
     reportSectionHtml = `
-      <div class="selector-bar">
-        <div class="pill-selector" role="group" aria-label="Select test report">
-          ${pillsHtml}
-        </div>
-        <div class="evidence-summary">
-          <span class="badge ${verdictBadgeClass(reportMeta.result)}">${escapeHtml(reportMeta.result)}</span>
-          <span class="mono-pill" title="${escapeHtml(reportMeta.testedSha || '')}">SHA: ${escapeHtml(shaShort)}</span>
-          <span>${escapeHtml(freshnessText(reportMeta.freshness))}</span>
-        </div>
-      </div>
+      ${reports.length > 1 ? `<div class="pill-selector" role="group" aria-label="Select test report">${pillsHtml}</div>` : ''}
       ${reportBodyHtml}
     `
+
   }
 
   let gallerySectionHtml = ''
   if (images.length === 0) {
     gallerySectionHtml = `
-      <section class="section-card">
+      <section id="test-screenshots" class="section-card">
         <h3 class="section-heading">
           <span>Screenshots (.flow/test/)</span>
           <span class="badge badge-neutral">0</span>
@@ -580,7 +715,7 @@ async function loadTestsTab(wt, seq) {
     `).join('')
 
     gallerySectionHtml = `
-      <section class="section-card">
+      <section id="test-screenshots" class="section-card">
         <h3 class="section-heading">
           <span>Screenshots (.flow/test/)</span>
           <span class="badge badge-info">${images.length}</span>
@@ -625,11 +760,7 @@ async function loadConfigTab(wt, seq) {
     : ''
 
   const rowsHtml = roles.map(r => {
-    const sourceBadgeClass = r.error
-      ? 'badge-danger'
-      : r.source === 'models.conf'
-        ? 'badge-neutral'
-        : 'badge-info'
+    const badgeCls = sourceBadgeClass(r.source, Boolean(r.error))
     return `
       <tr>
         <td class="role-name">${escapeHtml(r.role)}</td>
@@ -637,7 +768,7 @@ async function loadConfigTab(wt, seq) {
         <td>${r.cliBin ? `<code class="md-code">${escapeHtml(r.cliBin)}</code>` : '—'}</td>
         <td>${r.model ? `<code class="md-code">${escapeHtml(r.model)}</code>` : '—'}</td>
         <td>${r.effort ? `<span class="badge badge-planned">${escapeHtml(r.effort)}</span>` : '—'}</td>
-        <td><span class="badge ${sourceBadgeClass}">${escapeHtml(r.sourceDetail)}</span></td>
+        <td><span class="badge ${badgeCls}">${escapeHtml(r.sourceDetail)}</span></td>
       </tr>
     `
   }).join('')
@@ -646,7 +777,9 @@ async function loadConfigTab(wt, seq) {
     ${errorBanner}
     <div class="selector-bar">
       <span class="evidence-summary">Default config file: <code class="md-code">${escapeHtml(cfg.modelsConfPath || '')}</code></span>
-      <span class="evidence-summary">Precedence: <code>MERGECRAFT_&lt;ROLE&gt;</code> &gt; <code>git config</code> &gt; <code>models.conf</code></span>
+      <button type="button" class="toolbar-btn" data-open-models-editor="${escapeHtml(wt.id)}">
+        <span>Edit in Models &amp; Roles</span>
+      </button>
     </div>
     <div class="config-table-wrap">
       <table class="config-table">
@@ -669,6 +802,7 @@ async function loadConfigTab(wt, seq) {
 }
 
 async function loadActiveTabDetail() {
+  if (state.activeSection !== 'worktrees') return
   const wt = state.worktrees.find(w => w.id === state.selectedWorktreeId) || null
   renderDetailHeader(wt)
   updateActiveTabUi()
@@ -693,12 +827,680 @@ async function loadActiveTabDetail() {
   }
 }
 
+/* SECTION 2: Models & Roles Deep Settings Editor */
+function getBaseFieldForScope(roleObj, scope) {
+  const scoped = roleObj.scopes?.[scope]
+  if (scoped && scoped.present && !scoped.error && scoped.agent && scoped.model && scoped.effort) {
+    return {
+      agent: scoped.agent,
+      model: scoped.model,
+      effort: scoped.effort,
+      presentAtScope: true
+    }
+  }
+  const precedence = ['worktree', 'local', 'global', 'models.conf']
+  const inherited = precedence.slice(precedence.indexOf(scope) + 1)
+    .map(key => roleObj.scopes?.[key]).find(value => value?.present)
+  const base = scoped?.present ? scoped : inherited
+  return {
+    agent: base?.agent || 'codex',
+    model: base?.model ?? '',
+    effort: base?.effort || 'medium',
+    presentAtScope: Boolean(scoped?.present)
+  }
+}
+
+function isRoleDraftModified(roleObj, scope, draft) {
+  if (!draft) return false
+  const base = getBaseFieldForScope(roleObj, scope)
+  return draft.agent !== base.agent || draft.model !== base.model || draft.effort !== base.effort
+}
+
+function scopeStatusNote(roleObj, scope, hasDraft) {
+  if (hasDraft) return { text: 'Draft change', isDraft: true }
+  const envScoped = roleObj.scopes?.env
+  if (envScoped?.present) return { text: 'Env takes precedence', isDraft: false }
+
+  if (scope === 'models.conf') {
+    if (roleObj.source && roleObj.source.startsWith('git:')) {
+      return { text: 'Git override active', isDraft: false }
+    }
+    return { text: roleObj.role === 'lead' ? 'Policy protected' : 'Default active', isDraft: false }
+  }
+
+  const order = ['worktree', 'local', 'global']
+  const scopeIdx = order.indexOf(scope)
+  for (let i = 0; i < scopeIdx; i++) {
+    if (roleObj.scopes?.[order[i]]?.present) {
+      return { text: 'Higher scope wins', isDraft: false }
+    }
+  }
+
+  if (roleObj.scopes?.[scope]?.present) {
+    return { text: 'Set in this scope', isDraft: false }
+  }
+  return { text: 'Inherited', isDraft: false }
+}
+
+function renderModelsScopeBar() {
+  const { scope, targetWorktreeId, configData } = state.modelsEditor
+  const locked = state.modelsEditor.busy || state.modelsEditor.loading
+  dom.mobileScope.value = scope
+  dom.mobileScope.disabled = locked
+  dom.modelsWtSelect.disabled = locked
+  for (const btn of dom.scopeButtons) {
+    btn.disabled = locked
+    const isActive = btn.dataset.configScope === scope
+    btn.classList.toggle('is-active', isActive)
+    btn.setAttribute('aria-pressed', isActive ? 'true' : 'false')
+  }
+
+  dom.modelsWtPickerWrap.hidden = scope !== 'worktree'
+  dom.modelsWtSelect.innerHTML = state.worktrees
+    .map(wt => {
+      const suffix = wt.isMain ? ' (Main)' : ''
+      const sel = wt.id === targetWorktreeId ? ' selected' : ''
+      return `<option value="${escapeHtml(wt.id)}"${sel}>${escapeHtml(wt.name + suffix)}</option>`
+    })
+    .join('')
+
+  const targetWt = state.worktrees.find(w => w.id === targetWorktreeId) || state.worktrees[0] || null
+  if (scope === 'worktree') {
+    dom.scopeTargetPath.textContent = targetWt
+      ? `${targetWt.name} · ${targetWt.branch || 'HEAD'}`
+      : 'Current worktree'
+    dom.scopeDescription.textContent = 'Writes apply only to the selected worktree via git config --worktree.'
+  } else if (scope === 'local') {
+    dom.scopeTargetPath.textContent = `${state.repo?.name || 'repo'} · .git/config`
+    dom.scopeDescription.textContent = 'Writes apply to this repository and all its worktrees via git config --local.'
+  } else if (scope === 'global') {
+    dom.scopeTargetPath.textContent = '~/.gitconfig'
+    dom.scopeDescription.textContent = 'Writes apply across all repositories on this machine via git config --global.'
+  } else {
+    dom.scopeTargetPath.textContent = configData?.modelsConfPath || 'models.conf'
+    dom.scopeDescription.textContent = 'Fallback defaults used when environment and Git overrides are absent.'
+  }
+}
+
+function renderModelsPreviewAndControls() {
+  const { scope, configData, drafts, busy, saved } = state.modelsEditor
+  const roles = configData?.roles || []
+  const pendingUpdates = []
+
+  for (const roleObj of roles) {
+    const draft = drafts.get(roleObj.role)
+    if (draft && isRoleDraftModified(roleObj, scope, draft)) {
+      pendingUpdates.push({ role: roleObj.role, ...draft })
+    }
+  }
+
+  dom.leadPolicyBanner.hidden = scope !== 'models.conf'
+  document.getElementById('preview-heading').textContent = saved ? 'Changes saved' : 'Review change'
+
+  if (pendingUpdates.length === 0) {
+    dom.previewStatusBadge.className = saved ? 'badge status-badge badge-success' : 'badge badge-neutral'
+    dom.previewStatusBadge.textContent = saved ? 'Applied' : 'No pending changes'
+    dom.modelsPreviewCode.textContent = saved?.command || 'No unsaved changes in this scope.'
+    dom.modelsDiff.hidden = !saved
+    if (saved) dom.modelsDiff.innerHTML = saved.diff
+    dom.modelsDiscardBtn.textContent = saved ? 'Back to settings' : 'Reset'
+    dom.modelsDiscardBtn.disabled = !saved || busy
+    dom.modelsSaveBtn.hidden = Boolean(saved)
+    dom.modelsSaveBtn.disabled = true
+    return
+  }
+
+  dom.modelsSaveBtn.hidden = false
+  dom.modelsDiscardBtn.textContent = 'Reset'
+  dom.previewStatusBadge.className = 'badge status-badge badge-warn'
+  dom.previewStatusBadge.textContent = `${pendingUpdates.length} pending`
+  dom.modelsDiff.hidden = false
+  dom.modelsDiff.innerHTML = pendingUpdates.map(update => {
+    const original = getBaseFieldForScope(roles.find(role => role.role === update.role), scope)
+    return ['agent', 'model', 'effort'].filter(field => original[field] !== update[field]).map(field => `
+      <div><strong>${escapeHtml(update.role)} ${field}</strong><br>
+        <code>${escapeHtml(original[field] || '—')}</code> → <code>${escapeHtml(update[field] || '—')}</code>
+      </div>`).join('')
+  }).join('')
+
+  const previewLines = []
+  if (scope === 'models.conf') {
+    for (const upd of pendingUpdates) {
+      const upper = upd.role.toUpperCase()
+      previewLines.push(`${upper}_AGENT=${upd.agent}`)
+      previewLines.push(`${upper}_MODEL=${upd.model}`)
+      previewLines.push(`${upper}_EFFORT=${upd.effort}`)
+    }
+  } else {
+    if (scope === 'worktree' && !configData?.worktreeConfigEnabled) {
+      previewLines.push('git config --local extensions.worktreeConfig true')
+    }
+    for (const upd of pendingUpdates) {
+      previewLines.push(
+        `git config --${scope} --replace-all \\\n  mergecraft.${upd.role} \\\n  ${shellQuote(`${upd.agent}/${upd.model}/${upd.effort}`)}`
+      )
+    }
+  }
+
+  dom.modelsPreviewCode.textContent = previewLines.join('\n')
+  dom.modelsDiscardBtn.disabled = busy
+  dom.modelsSaveBtn.disabled = busy
+}
+
+function renderModelsTable() {
+  const { scope, configData, drafts, busy, loading } = state.modelsEditor
+  const roles = configData?.roles || []
+  renderModelsScopeBar()
+  dom.mobileRole.replaceChildren()
+  for (const role of roles) {
+    dom.mobileRole.add(new Option(role.role, role.role, false, role.role === state.modelsEditor.mobileRole))
+  }
+  dom.mobileRole.disabled = loading || busy || roles.length === 0
+
+  if (roles.length === 0) {
+    dom.modelsTableContainer.innerHTML = '<div class="empty-card"><p>No configured roles found.</p></div>'
+    renderModelsPreviewAndControls()
+    return
+  }
+
+  const rowsHtml = roles.map(roleObj => {
+    const base = getBaseFieldForScope(roleObj, scope)
+    const draft = drafts.get(roleObj.role) || base
+    const modified = isRoleDraftModified(roleObj, scope, drafts.get(roleObj.role))
+    const statusInfo = scopeStatusNote(roleObj, scope, modified)
+
+    const agentOpts = AGENT_OPTIONS.map(a => {
+      const sel = draft.agent === a ? ' selected' : ''
+      return `<option value="${escapeHtml(a)}"${sel}>${escapeHtml(a)}</option>`
+    }).join('')
+
+    const effortSet = [...EFFORT_OPTIONS]
+    if (draft.effort && !effortSet.includes(draft.effort)) {
+      effortSet.unshift(draft.effort)
+    }
+    const effortOpts = effortSet.map(e => {
+      const sel = draft.effort === e ? ' selected' : ''
+      return `<option value="${escapeHtml(e)}"${sel}>${escapeHtml(e)}</option>`
+    }).join('')
+
+    const locked = busy || loading || (scope === 'models.conf' && roleObj.role === 'lead')
+    const canClearOverride = scope !== 'models.conf' && Boolean(roleObj.scopes?.[scope]?.present)
+    const editClass = modified ? ' is-edited' : ''
+
+    let actionBtns = ''
+    if (modified) {
+      actionBtns += `<button type="button" class="mini-btn" data-revert-role="${escapeHtml(roleObj.role)}"${locked ? ' disabled' : ''}>Revert</button>`
+    }
+    if (canClearOverride) {
+      actionBtns += `<button type="button" class="mini-btn" data-clear-role="${escapeHtml(roleObj.role)}"${locked ? ' disabled' : ''}>Clear override</button>`
+    }
+
+    return `
+      <tr data-role-row="${escapeHtml(roleObj.role)}" class="${roleObj.role === dom.mobileRole.value ? 'is-mobile-role' : ''}">
+        <td>
+          <span class="role-name">${escapeHtml(roleObj.role)}</span>
+          <span class="role-status-note${statusInfo.isDraft ? ' is-draft' : ''}" data-role-note="${escapeHtml(roleObj.role)}">${escapeHtml(statusInfo.text)}</span>
+        </td>
+        <td>
+          <span class="mobile-only field-label">Agent</span>
+          <select class="form-select${editClass}" data-role-field="agent" data-role="${escapeHtml(roleObj.role)}" aria-label="Agent for ${escapeHtml(roleObj.role)}"${locked ? ' disabled' : ''}>
+            ${agentOpts}
+          </select>
+        </td>
+        <td>
+          <span class="mobile-only field-label">Model</span>
+          <input
+            type="text"
+            class="form-input form-mono${editClass}"
+            data-role-field="model"
+            data-role="${escapeHtml(roleObj.role)}"
+            value="${escapeHtml(draft.model)}"
+            placeholder="model-id"
+            spellcheck="false"
+            aria-label="Model for ${escapeHtml(roleObj.role)}"
+            ${locked ? 'disabled' : ''}
+          >
+        </td>
+        <td>
+          <span class="mobile-only field-label">Effort</span>
+          <select class="form-select${editClass}" data-role-field="effort" data-role="${escapeHtml(roleObj.role)}" aria-label="Effort for ${escapeHtml(roleObj.role)}"${locked ? ' disabled' : ''}>
+            ${effortOpts}
+          </select>
+        </td>
+        <td>
+          <span class="badge ${sourceBadgeClass(roleObj.source, Boolean(roleObj.error))}">${escapeHtml(({env: 'Environment', 'git:worktree': 'Worktree', 'git:local': 'Repo', 'git:global': 'Machine'})[roleObj.source] || roleObj.sourceDetail)}</span>
+          <span class="role-status-note" title="Effective agent, model and effort">${escapeHtml([roleObj.agent, roleObj.model, roleObj.effort].filter(Boolean).join(' / '))}</span>
+          ${roleObj.error ? `<span class="role-status-note">${escapeHtml(roleObj.error)}</span>` : ''}
+        </td>
+        <td>
+          <div class="row-actions">${actionBtns}</div>
+        </td>
+      </tr>
+    `
+  }).join('')
+
+  dom.modelsTableContainer.innerHTML = `
+    <div class="config-table-wrap">
+      <table class="config-table">
+        <thead>
+          <tr>
+            <th>Role</th>
+            <th>Agent</th>
+            <th>Model</th>
+            <th>Effort</th>
+            <th>Effective Source</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+    </div>
+  `
+
+  renderModelsPreviewAndControls()
+}
+
+async function loadModelsSection() {
+  if (state.activeSection !== 'models' || state.modelsEditor.busy) return
+  if (!state.modelsEditor.targetWorktreeId && state.worktrees.length > 0) {
+    state.modelsEditor.targetWorktreeId = state.selectedWorktreeId || state.worktrees[0].id
+  }
+
+  state.modelsEditor.loading = true
+  renderModelsTable()
+  const seq = ++state.modelsSeq
+  const wtQuery = state.modelsEditor.targetWorktreeId
+    ? `?worktreeId=${encodeURIComponent(state.modelsEditor.targetWorktreeId)}`
+    : ''
+
+  try {
+    const cfg = await fetchJson(`/api/config${wtQuery}`)
+    if (seq !== state.modelsSeq) return
+    state.modelsEditor.configData = cfg
+  } catch (err) {
+    if (seq !== state.modelsSeq) return
+    state.modelsEditor.configData = null
+    setFeedbackBanner(dom.modelsFeedback, 'danger', `Failed to load role settings: ${err.message}`)
+  } finally {
+    if (seq === state.modelsSeq) {
+      state.modelsEditor.loading = false
+      renderModelsTable()
+    }
+  }
+}
+
+async function saveModelsDraft() {
+  if (state.modelsEditor.busy || state.modelsEditor.loading) return
+  const { scope, targetWorktreeId, configData, drafts } = state.modelsEditor
+  const roles = configData?.roles || []
+  const updates = []
+
+  for (const roleObj of roles) {
+    const draft = drafts.get(roleObj.role)
+    if (draft && isRoleDraftModified(roleObj, scope, draft)) {
+      if (!draft.model || /\s/.test(draft.model)) {
+        setFeedbackBanner(
+          dom.modelsFeedback,
+          'danger',
+          `Model for role '${roleObj.role}' must be non-empty and contain no whitespace.`
+        )
+        return
+      }
+      updates.push({
+        role: roleObj.role,
+        agent: draft.agent,
+        model: draft.model,
+        effort: draft.effort
+      })
+    }
+  }
+
+  if (updates.length === 0) return
+  const saved = { diff: dom.modelsDiff.innerHTML, command: dom.modelsPreviewCode.textContent }
+
+  state.modelsEditor.busy = true
+  renderModelsTable()
+  try {
+    const res = await mutateJson('/api/config', 'PUT', {
+      scope,
+      worktreeId: targetWorktreeId || undefined,
+      updates
+    })
+    state.modelsEditor.drafts.clear()
+    state.modelsEditor.configData = res.config
+    state.modelsEditor.saved = saved
+    setFeedbackBanner(
+      dom.modelsFeedback,
+      'success',
+      `Saved ${updates.length} role update${updates.length > 1 ? 's' : ''} to ${scope}.`
+    )
+  } catch (err) {
+    setFeedbackBanner(dom.modelsFeedback, 'danger', err.message)
+  } finally {
+    state.modelsEditor.busy = false
+    renderModelsTable()
+  }
+}
+
+async function clearScopedRoleOverride(role) {
+  const { scope, targetWorktreeId } = state.modelsEditor
+  if (scope === 'models.conf' || state.modelsEditor.busy || state.modelsEditor.loading) return
+
+  state.modelsEditor.busy = true
+  renderModelsTable()
+  try {
+    const res = await mutateJson('/api/config', 'DELETE', {
+      scope,
+      worktreeId: targetWorktreeId || undefined,
+      role
+    })
+    state.modelsEditor.drafts.delete(role)
+    state.modelsEditor.configData = res.config
+    setFeedbackBanner(dom.modelsFeedback, 'success', `Cleared ${scope} override for '${role}'.`)
+  } catch (err) {
+    setFeedbackBanner(dom.modelsFeedback, 'danger', err.message)
+  } finally {
+    state.modelsEditor.busy = false
+    renderModelsTable()
+  }
+}
+
+/* SECTION 3: Guides & Rules Inspector */
+function renderGuidesNav() {
+  const query = dom.guideSearch.value.trim().toLowerCase()
+  const guides = state.guides.list.filter(guide => `${guide.name} ${guide.title}`.toLowerCase().includes(query))
+  dom.guideSelect.replaceChildren()
+  for (const guide of guides) {
+    dom.guideSelect.add(new Option(guide.name, guide.name, false, guide.name === state.guides.selectedName))
+  }
+  dom.guideSelect.disabled = guides.length === 0
+
+  if (guides.length === 0) {
+    dom.guidesNav.innerHTML = '<div class="sidebar-empty">No guide files found.</div>'
+    return
+  }
+
+  const coreGuides = guides.filter(g => g.kind === 'guide')
+  const templates = guides.filter(g => g.kind === 'template')
+
+  const renderGroup = (label, items) => {
+    if (items.length === 0) return ''
+    const buttons = items.map(g => {
+      const active = g.name === state.guides.selectedName ? ' is-active' : ''
+      return `
+        <button type="button" class="guide-nav-item${active}" ${active ? 'aria-current="true"' : ''} data-guide-name="${escapeHtml(g.name)}">
+          <code class="guide-nav-name">${escapeHtml(g.name)}</code>
+        </button>
+      `
+    }).join('')
+    return (label ? `<div class="guides-group-label">${escapeHtml(label)}</div>` : '') + buttons
+  }
+
+  dom.guidesNav.innerHTML =
+    renderGroup('', coreGuides) +
+    renderGroup('Templates', templates)
+}
+
+async function loadSelectedGuideBody(seq) {
+  const chosen = state.guides.selectedName
+  if (!chosen) {
+    dom.guidesReader.innerHTML = '<div class="empty-card"><p>Select a guide to inspect.</p></div>'
+    return
+  }
+
+  try {
+    const doc = await fetchJson(`/api/guides/${encodeURIComponent(chosen)}`)
+    if (seq !== state.guidesSeq) return
+    state.guides.loadedName = chosen
+    dom.guidesReader.innerHTML = `
+      <article class="doc-card">
+        <div class="guide-reader-header">
+          <code class="wt-path">${escapeHtml(doc.relPath)}</code>
+          <span class="badge badge-neutral">Read-only</span>
+        </div>
+        <div class="markdown-body">${renderMarkdown(doc.markdown)}</div>
+      </article>
+    `
+  } catch (err) {
+    if (seq !== state.guidesSeq) return
+    dom.guidesReader.innerHTML = `<div class="alert-banner alert-danger" role="alert">${escapeHtml(err.message)}</div>`
+  }
+}
+
+async function loadGuidesSection() {
+  if (state.activeSection !== 'guides') return
+  const seq = ++state.guidesSeq
+  try {
+    const listing = await fetchJson('/api/guides')
+    if (seq !== state.guidesSeq) return
+    state.guides.list = listing.guides || []
+    if (
+      !state.guides.selectedName ||
+      !state.guides.list.some(g => g.name === state.guides.selectedName)
+    ) {
+      state.guides.selectedName = state.guides.list[0]?.name || null
+    }
+    renderGuidesNav()
+    await loadSelectedGuideBody(seq)
+  } catch (err) {
+    if (seq !== state.guidesSeq) return
+    dom.guidesReader.innerHTML = `<div class="alert-banner alert-danger" role="alert">Failed to load guides: ${escapeHtml(err.message)}</div>`
+  }
+}
+
+/* SECTION 4: Doctor & Hygiene */
+function renderDoctorView(data) {
+  const missing = data.clis.filter(cli => cli.kind === 'agent' && !cli.found)
+  const broken = data.installLinks.filter(link => !link.healthy)
+  document.getElementById('doctor-summary').innerHTML = missing.length || broken.length
+    ? `<strong>⚠ &nbsp;${missing.length ? `${missing.length} adapter${missing.length === 1 ? '' : 's'} unavailable` : 'Installation paths need attention'}</strong>
+       <span>${missing.length ? `${missing.map(cli => escapeHtml(cli.name)).join(', ')} missing on PATH.` : ''} ${broken.length ? `${broken.length} installation path${broken.length === 1 ? '' : 's'} unavailable.` : ''}</span>`
+    : '<strong>✓ &nbsp; Installation checks passed</strong>'
+  const linksHtml = (data.installLinks || []).map(item => {
+    const badgeCls = item.healthy ? 'badge-success' : 'badge-warn'
+    return `
+      <div class="diag-row">
+        <div class="diag-row-main">
+          <code class="diag-key" title="${escapeHtml(item.target || item.path)}">${escapeHtml(item.label)}</code>
+        </div>
+        <span class="badge ${badgeCls}">${escapeHtml(item.statusLabel)}</span>
+      </div>
+    `
+  }).join('')
+
+  const renderCli = cli => {
+    const badgeCls = cli.found ? 'badge-success' : 'badge-warn'
+    const label = cli.found ? 'Found' : 'Missing'
+    const title = cli.version ? `${cli.path} (${cli.version})` : (cli.path || 'Not found on PATH')
+    return `
+      <div class="cli-tile" data-kind="${cli.kind}" title="${escapeHtml(title)}">
+        <code class="cli-name">${escapeHtml(cli.name)}</code>
+        <span class="badge ${badgeCls}">${label}</span>
+      </div>
+    `
+  }
+
+  const adapters = data.clis.filter(cli => cli.kind === 'agent').map(renderCli).join('')
+  const runtimeTools = data.clis.filter(cli => cli.kind === 'runtime').map(renderCli).join('')
+  const plug = data.plugin
+  const pluginRunning = ['running', 'idle'].includes(plug.hostStatus)
+  const plugStatus = pluginRunning ? 'Loaded' : plug.hostStatus || (plug.valid ? 'Valid manifest' : 'Unavailable')
+  const orcaVersion = data.clis.find(cli => cli.name === 'orca')?.version
+  const pluginBodyHtml = `
+    <div class="diag-list">
+      <div class="diag-row">
+        <code>${escapeHtml(plug.id || 'local.mergecraft-tracker')}</code>
+        <span class="badge status-badge ${pluginRunning || plug.valid ? 'badge-success' : 'badge-warn'}">${escapeHtml(plugStatus)}</span>
+      </div>
+      <div class="diag-row">
+        <span class="diag-key">Host version</span>
+        <span class="badge badge-neutral">${escapeHtml(orcaVersion || 'Unavailable')}</span>
+      </div>
+      <div class="diag-row">
+        <span class="diag-key">Tracker panel</span>
+        <span class="badge status-badge ${pluginRunning || plug.valid ? 'badge-success' : 'badge-neutral'}">${pluginRunning || plug.valid ? 'Available' : 'Unavailable'}</span>
+      </div>
+    </div>
+  `
+
+  dom.doctorCards.innerHTML = `
+    <section class="diag-card">
+      <div class="diag-header">
+        <h2 class="diag-title">Live links</h2>
+        <p class="diag-subtitle">Installed entry points</p>
+      </div>
+      <div class="diag-list">${linksHtml}</div>
+    </section>
+
+    <section class="diag-card cli-card">
+      <div class="diag-header">
+        <h2 class="diag-title">CLI adapters</h2>
+        <p class="diag-subtitle">Resolved from PATH</p>
+      </div>
+      <div class="cli-grid">${adapters}</div>
+      <details class="runtime-tools"><summary>Runtime tools</summary><div class="cli-grid">${runtimeTools}</div></details>
+    </section>
+
+    <section class="diag-card">
+      <div class="diag-header">
+        <h2 class="diag-title">Orca Tracker</h2>
+        <p class="diag-subtitle">Plugin and panel status</p>
+      </div>
+      ${pluginBodyHtml}
+    </section>
+  `
+
+  const mergedInfo = data.mergedBranches || { baseExists: false, branches: [] }
+  const branches = mergedInfo.branches || []
+  dom.mergedBranchesCount.textContent = String(branches.filter(branch => !branch.checkedOut).length)
+
+  if (!mergedInfo.baseExists) {
+    dom.mergedBranchesContainer.innerHTML =
+      '<div class="empty-card"><p>No local <code>main</code> branch exists in this repository yet.</p></div>'
+    return
+  }
+
+  if (branches.length === 0) {
+    dom.mergedBranchesContainer.innerHTML =
+      '<div class="empty-card"><h3>All clean</h3><p>No merged local branches are waiting for cleanup.</p></div>'
+    return
+  }
+
+  const branchRows = branches.map(br => `
+    <tr>
+      <td><code class="md-code">${escapeHtml(br.name)}</code></td>
+      <td><code>${escapeHtml(br.mergedInto)}</code></td>
+      <td><span class="mono-pill" title="${escapeHtml(br.headSha)}">${escapeHtml(br.headShort)}</span></td>
+      <td><span class="badge ${br.checkedOut ? 'badge-warn' : 'badge-neutral'}">${br.checkedOut ? 'Checked out' : 'No checkout'}</span></td>
+      <td>
+        ${br.checkedOut ? '<span class="wt-path">Unavailable</span>' : `<button
+          type="button"
+          class="mini-btn"
+          data-delete-branch="${escapeHtml(br.name)}"
+          ${state.doctor.busy ? 'disabled' : ''}
+        >
+          Delete branch
+        </button>`}
+      </td>
+    </tr>
+  `).join('')
+
+  dom.mergedBranchesContainer.innerHTML = `
+    <div class="config-table-wrap">
+      <table class="config-table">
+        <thead>
+          <tr>
+            <th>Local branch</th>
+            <th>Merged into</th>
+            <th>Tip SHA</th>
+            <th>Worktree</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${branchRows}
+        </tbody>
+      </table>
+    </div>
+  `
+}
+
+async function loadDoctorSection() {
+  if (state.activeSection !== 'doctor') return
+  const seq = ++state.doctorSeq
+  dom.doctorRunBtn.classList.add('is-busy')
+  try {
+    const data = await fetchJson('/api/doctor')
+    if (seq !== state.doctorSeq) return
+    state.doctor.data = data
+    renderDoctorView(data)
+  } catch (err) {
+    if (seq !== state.doctorSeq) return
+    setFeedbackBanner(dom.hygieneFeedback, 'danger', `Doctor check failed: ${err.message}`)
+  } finally {
+    dom.doctorRunBtn.classList.remove('is-busy')
+  }
+}
+
+/* Safe Branch Deletion Modal */
+function openBranchDeleteModal(branchName, opener) {
+  const branch = state.doctor.data?.mergedBranches.branches.find(item => item.name === branchName && !item.checkedOut)
+  if (!branch) return
+  state.doctor.pendingDeleteBranch = branch
+  document.getElementById('branch-modal-name').textContent = branch.name
+  state.doctor.modalOpener = opener || null
+  dom.branchModalCmd.textContent = `git branch -d -- ${shellQuote(branch.name)}`
+  dom.branchModal.hidden = false
+  dom.branchModalCancel.focus()
+}
+
+function closeBranchDeleteModal() {
+  if (dom.branchModal.hidden) return
+  dom.branchModal.hidden = true
+  state.doctor.pendingDeleteBranch = null
+  const opener = state.doctor.modalOpener
+  state.doctor.modalOpener = null
+  if (opener && document.contains(opener)) {
+    opener.focus()
+  }
+}
+
+function shellQuote(value) {
+  return "'" + value.replaceAll("'", "'\\''") + "'"
+}
+
+async function confirmBranchDelete() {
+  const branch = state.doctor.pendingDeleteBranch
+  if (!branch || state.doctor.busy) return
+  state.doctor.busy = true
+  dom.branchModalConfirm.disabled = true
+  dom.branchModalCancel.disabled = true
+  try {
+    await mutateJson('/api/hygiene/delete-branch', 'POST', { branch: branch.name, headSha: branch.headSha, confirmed: true })
+    closeBranchDeleteModal()
+    setFeedbackBanner(dom.hygieneFeedback, 'success', `Deleted merged local branch '${branch.name}'.`)
+    await loadDoctorSection()
+    dom.doctorRunBtn.focus()
+  } catch (err) {
+    closeBranchDeleteModal()
+    setFeedbackBanner(dom.hygieneFeedback, 'danger', err.message)
+  } finally {
+    state.doctor.busy = false
+    dom.branchModalConfirm.disabled = false
+    dom.branchModalCancel.disabled = false
+  }
+}
+
+/* Dashboard Refresh */
 async function refreshDashboard() {
   if (state.refreshPromise) return state.refreshPromise
   dom.refreshBtn.classList.add('is-busy')
   state.refreshPromise = (async () => {
     try {
       const payload = await fetchJson('/api/worktrees')
+      dom.globalError.hidden = true
       state.repo = payload.repo
       state.worktrees = payload.worktrees || []
       dom.repoName.textContent = payload.repo?.name || 'Repository'
@@ -712,10 +1514,32 @@ async function refreshDashboard() {
           state.worktrees[0] ||
           null
         state.selectedWorktreeId = preferred ? preferred.id : null
+        setMobileDetail(false)
+      }
+
+      if (
+        !state.modelsEditor.targetWorktreeId ||
+        !state.worktrees.some(wt => wt.id === state.modelsEditor.targetWorktreeId)
+      ) {
+        state.modelsEditor.targetWorktreeId = state.selectedWorktreeId || state.worktrees[0]?.id || null
       }
 
       renderSidebar()
-      await loadActiveTabDetail()
+      renderWorktreeStatus()
+
+      if (state.activeSection === 'worktrees') {
+        await loadActiveTabDetail()
+      } else if (state.activeSection === 'models') {
+        if (state.modelsEditor.drafts.size === 0 && !state.modelsEditor.busy) {
+          await loadModelsSection()
+        }
+      } else if (state.activeSection === 'guides') {
+        if (!state.guides.loadedName) await loadGuidesSection()
+      } else if (state.activeSection === 'doctor') {
+        if (!state.doctor.busy && dom.branchModal.hidden) {
+          await loadDoctorSection()
+        }
+      }
     } catch (err) {
       dom.globalError.textContent = `Could not refresh worktrees: ${err.message}`
       dom.globalError.hidden = false
@@ -771,9 +1595,9 @@ function closeLightbox() {
   }
 }
 
-function trapLightboxFocus(event) {
-  if (!state.lightbox.open || event.key !== 'Tab') return
-  const focusables = [dom.lightboxPrev, dom.lightboxNext, dom.lightboxClose].filter(btn => !btn.disabled)
+function trapFocusInList(event, elements) {
+  if (event.key !== 'Tab') return
+  const focusables = elements.filter(el => el && !el.disabled && !el.hidden)
   if (focusables.length === 0) return
   const first = focusables[0]
   const last = focusables[focusables.length - 1]
@@ -834,16 +1658,29 @@ dom.themeToggle.addEventListener('click', () => {
 })
 
 dom.refreshBtn.addEventListener('click', () => {
-  refreshDashboard()
+  if (state.activeSection === 'guides') {
+    loadGuidesSection()
+  } else if (state.activeSection === 'doctor') {
+    loadDoctorSection()
+  } else if (state.activeSection === 'models') {
+    loadModelsSection()
+  } else {
+    refreshDashboard()
+  }
 })
 
-dom.sidebarToggle.addEventListener('click', () => {
-  setSidebarOpen(!state.sidebarOpen)
+const mobileViewport = matchMedia('(max-width: 820px)')
+dom.worktreeBack.addEventListener('click', () => {
+  setMobileDetail(false)
+  dom.worktreeList.querySelector('[aria-pressed="true"]')?.focus()
 })
 
-dom.sidebarBackdrop.addEventListener('click', () => {
-  setSidebarOpen(false)
-})
+for (const btn of dom.navButtons) {
+  btn.addEventListener('click', () => {
+    const target = btn.dataset.navSection
+    if (target) switchSection(target)
+  })
+}
 
 for (const btn of dom.filterButtons) {
   btn.addEventListener('click', () => {
@@ -854,7 +1691,7 @@ for (const btn of dom.filterButtons) {
 
 dom.searchInput.addEventListener('input', () => {
   state.searchQuery = dom.searchInput.value.trim()
-  dom.searchClear.hidden = state.searchInput.value.length === 0
+  dom.searchClear.hidden = dom.searchInput.value.length === 0
   renderSidebar()
 })
 
@@ -871,10 +1708,19 @@ dom.worktreeList.addEventListener('click', event => {
   if (!card) return
   const nextId = card.getAttribute('data-wt-id')
   if (!nextId) return
+  if (state.selectedWorktreeId !== nextId) {
+    const worktree = state.worktrees.find(wt => wt.id === nextId)
+    state.activeTab = /^(?:FAIL|BLOCKED)/.test(worktree?.testerResult || '') ? 'tests' : 'plan'
+  }
   state.selectedWorktreeId = nextId
-  setSidebarOpen(false)
+  if (mobileViewport.matches) {
+    setMobileDetail(true)
+    document.getElementById('main-stage').scrollTop = 0
+  }
   renderSidebar()
   loadActiveTabDetail()
+  if (mobileViewport.matches) dom.worktreeBack.focus()
+
 })
 
 for (const btn of dom.tabButtons) {
@@ -935,12 +1781,192 @@ dom.contents.tests.addEventListener('click', event => {
   }
 })
 
+dom.contents.config.addEventListener('click', event => {
+  const jumpBtn = event.target.closest('[data-open-models-editor]')
+  if (!jumpBtn) return
+  const wtId = jumpBtn.getAttribute('data-open-models-editor')
+  if (wtId && !state.modelsEditor.busy && !state.modelsEditor.loading) {
+    state.modelsEditor.drafts.clear()
+    state.modelsEditor.saved = null
+    state.modelsEditor.targetWorktreeId = wtId
+    state.modelsEditor.scope = 'worktree'
+  }
+  switchSection('models')
+})
+
+/* Models & Roles Editor Listeners */
+function changeScope(scope) {
+  if (scope === state.modelsEditor.scope || state.modelsEditor.busy || state.modelsEditor.loading) return
+  state.modelsEditor.scope = scope
+  state.modelsEditor.drafts.clear()
+  state.modelsEditor.saved = null
+  setFeedbackBanner(dom.modelsFeedback, 'success', '')
+  renderModelsTable()
+}
+
+for (const btn of dom.scopeButtons) {
+  btn.addEventListener('click', () => changeScope(btn.dataset.configScope))
+}
+dom.mobileScope.addEventListener('change', () => changeScope(dom.mobileScope.value))
+dom.mobileRole.addEventListener('change', () => {
+  state.modelsEditor.mobileRole = dom.mobileRole.value
+  renderModelsTable()
+  dom.mobileRole.focus()
+})
+
+dom.modelsWtSelect.addEventListener('change', () => {
+  state.modelsEditor.saved = null
+  state.modelsEditor.targetWorktreeId = dom.modelsWtSelect.value
+  state.modelsEditor.drafts.clear()
+  setFeedbackBanner(dom.modelsFeedback, 'success', '')
+  loadModelsSection()
+})
+
+function updateRoleDraftFromInput(target) {
+  state.modelsEditor.saved = null
+  const role = target.getAttribute('data-role')
+  const field = target.getAttribute('data-role-field')
+  if (!role || !field || !state.modelsEditor.configData) return
+  const roleObj = state.modelsEditor.configData.roles.find(r => r.role === role)
+  if (!roleObj) return
+
+  const base = getBaseFieldForScope(roleObj, state.modelsEditor.scope)
+  const current = state.modelsEditor.drafts.get(role) || {
+    agent: base.agent,
+    model: base.model,
+    effort: base.effort
+  }
+  const next = { ...current, [field]: target.value.trim() }
+
+  if (!isRoleDraftModified(roleObj, state.modelsEditor.scope, next)) {
+    state.modelsEditor.drafts.delete(role)
+  } else {
+    state.modelsEditor.drafts.set(role, next)
+  }
+
+  // Update visual styling without replacing active text input focus
+  if (target.tagName === 'INPUT') {
+    const modified = state.modelsEditor.drafts.has(role)
+    const row = target.closest('[data-role-row]')
+    if (row) {
+      for (const ctrl of row.querySelectorAll('[data-role-field]')) {
+        ctrl.classList.toggle('is-edited', modified)
+      }
+      const noteEl = row.querySelector('[data-role-note]')
+      if (noteEl) {
+        const statusInfo = scopeStatusNote(roleObj, state.modelsEditor.scope, modified)
+        noteEl.textContent = statusInfo.text
+        noteEl.classList.toggle('is-draft', statusInfo.isDraft)
+      }
+    }
+    renderModelsPreviewAndControls()
+  } else {
+    renderModelsTable()
+  }
+}
+
+dom.modelsTableContainer.addEventListener('input', event => {
+  if (event.target.matches('input[data-role-field]')) {
+    updateRoleDraftFromInput(event.target)
+  }
+})
+
+dom.modelsTableContainer.addEventListener('change', event => {
+  if (event.target.matches('select[data-role-field]')) {
+    const role = event.target.dataset.role
+    const field = event.target.dataset.roleField
+    updateRoleDraftFromInput(event.target)
+    dom.modelsTableContainer.querySelector(`[data-role="${role}"][data-role-field="${field}"]`)?.focus()
+  }
+})
+
+dom.modelsTableContainer.addEventListener('click', event => {
+  const revertBtn = event.target.closest('[data-revert-role]')
+  if (revertBtn) {
+    const role = revertBtn.getAttribute('data-revert-role')
+    state.modelsEditor.drafts.delete(role)
+    renderModelsTable()
+    return
+  }
+
+  const clearBtn = event.target.closest('[data-clear-role]')
+  if (clearBtn) {
+    const role = clearBtn.getAttribute('data-clear-role')
+    if (role) clearScopedRoleOverride(role)
+  }
+})
+
+dom.modelsDiscardBtn.addEventListener('click', () => {
+  state.modelsEditor.saved = null
+  state.modelsEditor.drafts.clear()
+  setFeedbackBanner(dom.modelsFeedback, 'success', '')
+  renderModelsTable()
+})
+
+dom.modelsSaveBtn.addEventListener('click', () => {
+  saveModelsDraft()
+})
+
+/* Guides & Doctor Listeners */
+dom.guidesNav.addEventListener('click', event => {
+  const btn = event.target.closest('[data-guide-name]')
+  if (!btn) return
+  selectGuide(btn.dataset.guideName)
+  dom.guidesNav.querySelector('[aria-current]')?.focus()
+})
+
+function selectGuide(name) {
+  if (!name) return
+  state.guides.selectedName = name
+  renderGuidesNav()
+  loadSelectedGuideBody(++state.guidesSeq)
+}
+
+dom.guideSearch.addEventListener('input', () => {
+  const previous = state.guides.selectedName
+  renderGuidesNav()
+  if (!dom.guideSelect.value) return
+  if (![...dom.guideSelect.options].some(option => option.value === previous)) selectGuide(dom.guideSelect.value)
+})
+dom.guideSelect.addEventListener('change', () => {
+  selectGuide(dom.guideSelect.value)
+})
+
+dom.doctorRunBtn.addEventListener('click', () => {
+  setFeedbackBanner(dom.hygieneFeedback, 'success', '')
+  loadDoctorSection()
+})
+
+dom.mergedBranchesContainer.addEventListener('click', event => {
+  const delBtn = event.target.closest('[data-delete-branch]')
+  if (!delBtn) return
+  const branch = delBtn.getAttribute('data-delete-branch')
+  if (branch) openBranchDeleteModal(branch, delBtn)
+})
+
+dom.branchModalCancel.addEventListener('click', closeBranchDeleteModal)
+dom.branchModalBackdrop.addEventListener('click', () => {
+  if (!state.doctor.busy) closeBranchDeleteModal()
+})
+dom.branchModalConfirm.addEventListener('click', confirmBranchDelete)
+
+/* Lightbox Listeners */
 dom.lightboxClose.addEventListener('click', closeLightbox)
 dom.lightboxBackdrop.addEventListener('click', closeLightbox)
 dom.lightboxPrev.addEventListener('click', () => stepLightbox(-1))
 dom.lightboxNext.addEventListener('click', () => stepLightbox(1))
 
 document.addEventListener('keydown', event => {
+  if (!dom.branchModal.hidden) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      if (!state.doctor.busy) closeBranchDeleteModal()
+      return
+    }
+    trapFocusInList(event, [dom.branchModalCancel, dom.branchModalConfirm])
+    return
+  }
+
   if (state.lightbox.open) {
     if (event.key === 'Escape') {
       event.preventDefault()
@@ -957,17 +1983,14 @@ document.addEventListener('keydown', event => {
       stepLightbox(1)
       return
     }
-    trapLightboxFocus(event)
+    trapFocusInList(event, [dom.lightboxPrev, dom.lightboxNext, dom.lightboxClose])
     return
   }
 
-  if (event.key === 'Escape' && state.sidebarOpen) {
-    setSidebarOpen(false)
-    dom.sidebarToggle.focus()
-  }
 })
 
 /* Boot */
+document.getElementById('local-endpoint').textContent = location.host
 initTheme()
 refreshDashboard()
 connectSse()

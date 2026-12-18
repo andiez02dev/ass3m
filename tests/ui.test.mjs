@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import http from 'node:http'
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -24,6 +24,15 @@ const TINY_PNG = Buffer.from(
   'base64'
 )
 
+function isolatedGitEnv(home) {
+  return {
+    PATH: process.env.PATH,
+    HOME: home,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: join(home, '.gitconfig')
+  }
+}
+
 function git(...args) {
   return execFileSync('git', args, { stdio: 'pipe', encoding: 'utf8' }).trim()
 }
@@ -34,7 +43,7 @@ function commitEmpty(cwd, message = 'commit', amend = false) {
   return git('-C', cwd, 'rev-parse', 'HEAD')
 }
 
-function httpRequest(port, path, { method = 'GET', headers = {} } = {}) {
+function httpRequest(port, path, { method = 'GET', headers = {}, body } = {}) {
   return new Promise((resolveReq, rejectReq) => {
     const req = http.request(
       {
@@ -45,6 +54,7 @@ function httpRequest(port, path, { method = 'GET', headers = {} } = {}) {
         headers: {
           Host: `127.0.0.1:${port}`,
           Connection: 'close',
+          ...(body === undefined ? {} : { 'Content-Length': Buffer.byteLength(body) }),
           ...headers
         }
       },
@@ -73,7 +83,7 @@ function httpRequest(port, path, { method = 'GET', headers = {} } = {}) {
       }
     )
     req.on('error', rejectReq)
-    req.end()
+    req.end(body)
   })
 }
 
@@ -129,6 +139,10 @@ test('localhost binding, Host/Origin/method guards, static allowlist, and CSP he
     assert.equal(headRes.status, 200, `HEAD ${route}`)
     assert.equal(headRes.buffer.length, 0)
   }
+
+  const logo = await httpRequest(ui.port, '/static/mergecraft-logo.svg')
+  assert.equal(logo.headers['content-type'], 'image/svg+xml')
+  assert.deepEqual(logo.buffer, await readFile(join(REPO_ROOT, 'assets', 'mergecraft-logo.svg')))
 
   const fav = await httpRequest(ui.port, '/favicon.ico')
   assert.equal(fav.status, 204)
@@ -715,7 +729,7 @@ test('SSE /api/events streams ready and live .flow/ change notifications and clo
   sseRes.destroy()
 })
 
-test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME --copy install', async t => {
+test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME copy and symlink installs', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-cli-')))
   t.after(() => rm(root, { recursive: true, force: true }))
 
@@ -792,6 +806,10 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME --c
     })
 
     assert.ok(port > 0)
+    const logo = await httpRequest(port, '/static/mergecraft-logo.svg')
+    assert.equal(logo.status, 200)
+    const guides = await httpRequest(port, '/api/guides')
+    assert.ok(guides.json.guides.some(guide => guide.name === 'lead.md'))
     const apiRes = await httpRequest(port, '/api/worktrees')
     assert.equal(apiRes.status, 200)
     assert.equal(apiRes.json.repo.name, 'cli-repo')
@@ -828,4 +846,153 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME --c
 
   const installedBin = join(copyHome, '.local', 'bin', 'mergecraft')
   await verifyLiveCli(installedBin, installEnv)
+
+  const linkHome = join(root, 'link-home')
+  await mkdir(linkHome)
+  const linkEnv = { ...cleanEnv, HOME: linkHome }
+  const linkInstall = await runCliSync(INSTALL_SH, [], { cwd: root, env: linkEnv })
+  assert.equal(linkInstall.code, 0, linkInstall.stderr)
+  await verifyLiveCli(join(linkHome, '.local', 'bin', 'mergecraft'), linkEnv)
+})
+
+async function controlFixture(t) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-control-')))
+  const home = join(root, 'home')
+  const repo = join(root, 'repo')
+  const modelsConfPath = join(home, 'models.conf')
+  const guidesDir = join(root, 'guides')
+  await mkdir(home)
+  await mkdir(guidesDir)
+  const env = isolatedGitEnv(home)
+  const tools = join(root, 'bin')
+  await mkdir(tools)
+  await writeFile(join(tools, 'orca'), `#!/bin/sh
+if [ "$1" = plugin ] && [ "$2" = list ]; then
+  printf '%s\\n' '{"ok":true,"result":{"plugins":[{"pluginKey":"local.mergecraft-tracker","status":"running","needsReconsent":false}]}}'
+else
+  printf '%s\\n' 'orca fixture'
+fi
+`, { mode: 0o755 })
+  env.PATH = `${tools}:${env.PATH}`
+  const fixtureGit = (...args) => execFileSync('git', args, { encoding: 'utf8', env }).trim()
+  fixtureGit('init', '-q', '-b', 'main', repo)
+  fixtureGit('-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'initial', '--allow-empty')
+  await writeFile(modelsConfPath, '# Keep this comment\nBUILDER_AGENT=codex\nBUILDER_MODEL=default\nBUILDER_EFFORT=medium\nEXTRA=value\n')
+  const ui = await createUiServer({ cwd: repo, port: 0, modelsConfPath, guidesDir, env, pollIntervalMs: 0 })
+  t.after(async () => {
+    await ui.close()
+    await rm(root, { recursive: true, force: true })
+  })
+  const html = await httpRequest(ui.port, '/')
+  const token = /name="mc-csrf" content="([a-f0-9]{64})"/.exec(html.text)?.[1]
+  assert.ok(token)
+  const request = (path, method = 'GET', payload, headers) => httpRequest(ui.port, path, {
+    method,
+    headers: { Origin: ui.url, 'X-Mergecraft-Token': token, 'Content-Type': 'application/json', ...headers },
+    body: payload === undefined ? undefined : JSON.stringify(payload)
+  })
+  return { root, home, repo, modelsConfPath, guidesDir, fixtureGit, request, ui }
+}
+
+test('role writes reject invalid requests and persist with CLI-compatible scope precedence', async t => {
+  const { root, repo, fixtureGit, request, ui } = await controlFixture(t)
+  const worktree = join(root, 'worktree')
+  fixtureGit('-C', repo, 'worktree', 'add', '-qb', 'feat/worktree', worktree)
+  const dashboard = await request('/api/worktrees')
+  const worktreeId = dashboard.json.worktrees.find(wt => wt.path === worktree).id
+  const payload = { role: 'builder', agent: 'codex', model: 'org/build-v2', effort: 'high', worktreeId }
+  const put = (scope, overrides) => request('/api/config', 'PUT', { ...payload, scope, ...overrides })
+
+  for (const [headers, status] of [
+    [{ Host: 'example.org' }, 403],
+    [{ Origin: ui.url.replace('127.0.0.1', 'localhost') }, 403],
+    [{ Origin: '' }, 403],
+    [{ 'X-Mergecraft-Token': 'wrong' }, 403],
+    [{ 'Content-Type': 'text/plain' }, 415]
+  ]) {
+    assert.equal((await request('/api/config', 'PUT', { ...payload, scope: 'local' }, headers)).status, status)
+  }
+  assert.equal((await put('invalid')).status, 400)
+  assert.equal((await put('worktree', { role: '../builder' })).status, 400)
+  assert.equal((await put('worktree', { agent: 'other' })).status, 400)
+  assert.equal((await put('worktree', { effort: 'invalid' })).status, 400)
+  assert.equal((await put('worktree', { model: 'id;other' })).status, 400)
+  assert.equal((await put('worktree', { worktreeId: '' })).status, 400)
+  assert.equal((await put('worktree', { worktreeId: 'fedcba987654' })).status, 404)
+  assert.equal((await put('global', { model: 'machine' })).status, 200)
+  assert.equal((await put('local', { model: 'repository' })).status, 200)
+  assert.equal((await put('worktree')).status, 200)
+  assert.equal(fixtureGit('-C', worktree, 'config', '--show-scope', '--get', 'mergecraft.builder'), 'worktree\tcodex/org/build-v2/high')
+  assert.equal(fixtureGit('-C', repo, 'config', '--get', 'mergecraft.builder'), 'codex/repository/high')
+  let result = await request(`/api/config?worktreeId=${worktreeId}`)
+  assert.equal(result.json.roles.find(role => role.role === 'builder').source, 'git:worktree')
+  assert.equal((await request('/api/config', 'DELETE', { scope: 'worktree', role: 'builder', worktreeId })).status, 200)
+  assert.equal(fixtureGit('-C', worktree, 'config', '--get', 'mergecraft.builder'), 'codex/repository/high')
+  assert.equal((await request('/api/config', 'DELETE', { scope: 'local', role: 'builder', worktreeId })).status, 200)
+  assert.equal(fixtureGit('-C', worktree, 'config', '--get', 'mergecraft.builder'), 'codex/machine/high')
+  result = await request('/api/config', 'DELETE', { scope: 'global', role: 'builder', worktreeId })
+  assert.equal(result.json.config.roles.find(role => role.role === 'builder').source, 'models.conf')
+
+  await rename(worktree, join(root, 'moved'))
+  fixtureGit('init', '-q', '-b', 'main', worktree)
+  assert.equal((await put('local')).status, 409)
+})
+
+test('models.conf updates the effective assignment while preserving unrelated bytes and Lead defaults', async t => {
+  const { modelsConfPath, request } = await controlFixture(t)
+  const original = '# defaults\r\nBUILDER_AGENT=codex\r\nBUILDER_MODEL=original\r\nBUILDER_MODEL="last" # keep\r\nBUILDER_EFFORT=medium\r\nEXTRA=value\r\n'
+  await writeFile(modelsConfPath, original)
+  const update = { scope: 'models.conf', role: 'builder', agent: 'codex', model: 'org/build-v3', effort: 'medium' }
+  assert.equal((await request('/api/config', 'PUT', { ...update, role: 'lead' })).status, 403)
+  const saved = await request('/api/config', 'PUT', update)
+  assert.equal(saved.status, 200)
+  assert.equal(saved.json.config.roles.find(role => role.role === 'builder').model, 'org/build-v3')
+  assert.equal(await readFile(modelsConfPath, 'utf8'), original.replace('"last"', 'org/build-v3'))
+})
+
+test('Guides serves only bundled guide names and refuses symlinked documents', async t => {
+  const { guidesDir, root, request } = await controlFixture(t)
+  await writeFile(join(guidesDir, 'lead.md'), '# Lead\n\nUse the plan.')
+  await writeFile(join(guidesDir, 'private.md'), '# Private')
+  await writeFile(join(root, 'outside.md'), '# Outside')
+  await symlink(join(root, 'outside.md'), join(guidesDir, 'tester.md'))
+  const index = await request('/api/guides')
+  assert.deepEqual(index.json.guides.map(guide => guide.name), ['lead.md'])
+  assert.match((await request('/api/guides/lead.md')).json.markdown, /Use the plan/)
+  assert.equal((await request('/api/guides/private.md')).status, 404)
+  assert.equal((await request('/api/guides/tester.md')).status, 403)
+  assert.equal((await request('/api/guides/%2e%2e%2foutside.md')).status, 403)
+  assert.equal((await request('/api/guides/lead.md', 'PUT', {})).status, 405)
+})
+
+test('Doctor only deletes a confirmed, unchanged, merged branch with no checkout', async t => {
+  const { fixtureGit, repo, root, request } = await controlFixture(t)
+  const gitAt = (dir, ...args) => fixtureGit('-C', dir, ...args)
+  const tip = gitAt(repo, 'rev-parse', 'HEAD')
+  gitAt(repo, 'branch', 'merged')
+  gitAt(repo, 'worktree', 'add', '-qb', 'checked-out', join(root, 'checked'))
+  gitAt(repo, 'worktree', 'add', '-qb', 'unmerged', join(root, 'unmerged'))
+  gitAt(join(root, 'unmerged'), '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'ahead', '--allow-empty')
+  const unmergedTip = gitAt(join(root, 'unmerged'), 'rev-parse', 'HEAD')
+  gitAt(repo, 'worktree', 'remove', join(root, 'unmerged'))
+  const doctor = (await request('/api/doctor')).json
+  assert.ok(doctor.installLinks.some(link => link.status === 'missing'))
+  assert.ok(doctor.clis.some(cli => cli.name === 'git' && cli.found))
+  assert.equal(doctor.plugin.valid, true)
+  assert.equal(doctor.plugin.hostStatus, 'running')
+  assert.deepEqual(doctor.mergedBranches.branches.map(branch => [branch.name, branch.checkedOut]), [
+    ['checked-out', true], ['merged', false]
+  ])
+
+  const removeBranch = (payload) => request('/api/hygiene/delete-branch', 'POST', payload)
+  assert.equal((await removeBranch({ branch: 'merged' })).status, 400)
+  const confirmation = { branch: 'merged', headSha: tip, confirmed: true }
+  assert.equal((await removeBranch({ ...confirmation, headSha: unmergedTip })).status, 409)
+  assert.equal((await removeBranch({ ...confirmation, branch: 'checked-out' })).status, 409)
+  assert.equal((await removeBranch({ ...confirmation, branch: 'unmerged', headSha: unmergedTip })).status, 409)
+  assert.equal((await removeBranch({ ...confirmation, branch: 'main' })).status, 400)
+  assert.equal(gitAt(repo, 'branch', '--list', 'merged'), 'merged')
+  assert.equal((await removeBranch(confirmation)).status, 200)
+  assert.equal(gitAt(repo, 'branch', '--list', 'merged'), '')
+  assert.equal(gitAt(repo, 'branch', '--list', 'checked-out', 'unmerged'), '+ checked-out\n  unmerged')
 })

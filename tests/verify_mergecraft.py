@@ -1192,7 +1192,8 @@ assert ui_dir.is_dir() and not ui_dir.is_symlink(), 'mergecraft/ui/ must be a ru
 ui_stray = sorted(
     p.relative_to(ROOT).as_posix()
     for p in ui_dir.rglob('*')
-    if p.name.startswith('.') or p.is_symlink() or (not p.is_dir() and p.suffix not in ('.mjs', '.html', '.css', '.js'))
+    if p.name.startswith('.') or p.is_symlink() or (not p.is_dir() and p.suffix not in ('.mjs', '.html', '.css', '.js')
+        and p != ui_dir / 'static/mergecraft-logo.svg')
 )
 assert not ui_stray, ('mergecraft/ui/ holds only runtime web assets', ui_stray)
 for name, text in texts.items():

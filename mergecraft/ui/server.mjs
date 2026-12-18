@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
-import { resolveWorktreeConfig } from './config.mjs'
+import { deleteRoleConfig, resolveWorktreeConfig, verifyConfigTarget, writeRoleConfig } from './config.mjs'
+import { deleteMergedLocalBranch, inspectDoctor } from './doctor.mjs'
 import {
   HttpError,
   discoverRepo,
@@ -18,6 +20,7 @@ import {
   readWorktreeTestReport,
   resolveWorktreeById
 } from './flow.mjs'
+import { listGuides, readGuide } from './guides.mjs'
 import { createFlowWatcher } from './watcher.mjs'
 
 const UI_DIR = dirname(fileURLToPath(import.meta.url))
@@ -27,7 +30,8 @@ export const CONTENT_SECURITY_POLICY =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
 
 const STATIC_ROUTES = new Map([
-  ['/', { file: join(STATIC_DIR, 'index.html'), type: 'text/html; charset=utf-8' }],
+  ['/', { file: join(STATIC_DIR, 'index.html'), type: 'text/html; charset=utf-8', injectCsrf: true }],
+  ['/static/mergecraft-logo.svg', { file: join(STATIC_DIR, 'mergecraft-logo.svg'), type: 'image/svg+xml' }],
   ['/static/styles.css', { file: join(STATIC_DIR, 'styles.css'), type: 'text/css; charset=utf-8' }],
   ['/static/app.js', { file: join(STATIC_DIR, 'app.js'), type: 'text/javascript; charset=utf-8' }],
   ['/static/markdown.js', { file: join(STATIC_DIR, 'markdown.js'), type: 'text/javascript; charset=utf-8' }]
@@ -35,12 +39,13 @@ const STATIC_ROUTES = new Map([
 
 const MAX_SSE_CLIENTS = 32
 const SSE_HEARTBEAT_MS = 25000
+const MAX_JSON_BODY_BYTES = 65536
 
-function applySecurityHeaders(res, isApi = false) {
+function applySecurityHeaders(res, isDynamic = false) {
   res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY)
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Referrer-Policy', 'no-referrer')
-  res.setHeader('Cache-Control', isApi ? 'no-store' : 'no-cache')
+  res.setHeader('Cache-Control', isDynamic ? 'no-store' : 'no-cache')
 }
 
 function sendJson(req, res, status, payload) {
@@ -79,15 +84,77 @@ function sendTextError(req, res, status, message, extraHeaders = {}) {
 
 function isAllowedHost(hostHeader, boundPort) {
   if (typeof hostHeader !== 'string' || !hostHeader) return false
-  const normalized = hostHeader.trim().toLowerCase()
-  return normalized === `127.0.0.1:${boundPort}` || normalized === `localhost:${boundPort}`
+  return hostHeader === `127.0.0.1:${boundPort}` || hostHeader === `localhost:${boundPort}`
 }
 
-function isAllowedOrigin(originHeader, boundPort) {
-  if (originHeader === undefined) return true
+function isExactAllowedOrigin(originHeader, boundPort) {
   if (typeof originHeader !== 'string' || !originHeader) return false
-  const normalized = originHeader.trim().toLowerCase()
-  return normalized === `http://127.0.0.1:${boundPort}` || normalized === `http://localhost:${boundPort}`
+  return originHeader === `http://127.0.0.1:${boundPort}` || originHeader === `http://localhost:${boundPort}`
+}
+
+function isAllowedOriginWhenPresent(originHeader, boundPort) {
+  if (originHeader === undefined) return true
+  return isExactAllowedOrigin(originHeader, boundPort)
+}
+
+function verifyCsrfToken(headerVal, expectedTokenBuf) {
+  if (typeof headerVal !== 'string' || !headerVal) return false
+  const actualBuf = Buffer.from(headerVal, 'utf8')
+  if (actualBuf.length !== expectedTokenBuf.length) return false
+  return timingSafeEqual(actualBuf, expectedTokenBuf)
+}
+
+function isJsonContentType(contentTypeHeader) {
+  if (typeof contentTypeHeader !== 'string') return false
+  return /^application\/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?$/i.test(contentTypeHeader.trim())
+}
+
+function readJsonBody(req, maxBytes = MAX_JSON_BODY_BYTES) {
+  return new Promise((resolveBody, rejectBody) => {
+    const chunks = []
+    let total = 0
+    let done = false
+
+    req.on('data', chunk => {
+      if (done) return
+      total += chunk.length
+      if (total > maxBytes) {
+        done = true
+        rejectBody(new HttpError(413, 'Request JSON body exceeds 64 KiB limit'))
+        req.resume()
+        return
+      }
+      chunks.push(chunk)
+    })
+
+    req.on('error', err => {
+      if (done) return
+      done = true
+      rejectBody(new HttpError(400, `Request stream error: ${err.message}`))
+    })
+
+    req.on('end', () => {
+      if (done) return
+      done = true
+      const raw = Buffer.concat(chunks).toString('utf8')
+      if (!raw.trim()) {
+        rejectBody(new HttpError(400, 'Empty JSON request body'))
+        return
+      }
+      let parsed
+      try {
+        parsed = JSON.parse(raw)
+      } catch {
+        rejectBody(new HttpError(400, 'Malformed JSON request body'))
+        return
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        rejectBody(new HttpError(400, 'JSON body must be an object'))
+        return
+      }
+      resolveBody(parsed)
+    })
+  })
 }
 
 export function openBrowser(url, platform = process.platform) {
@@ -115,6 +182,7 @@ export async function createUiServer({
   cwd = process.cwd(),
   port = 4173,
   modelsConfPath,
+  guidesDir,
   env = process.env,
   debounceMs = 100,
   pollIntervalMs = 2500
@@ -124,6 +192,8 @@ export async function createUiServer({
   }
 
   const repo = await discoverRepo(cwd)
+  const csrfToken = randomBytes(32).toString('hex')
+  const csrfTokenBuf = Buffer.from(csrfToken, 'utf8')
   const sseClients = new Set()
   let boundPort = port
   let heartbeatTimer = null
@@ -159,6 +229,31 @@ export async function createUiServer({
     }
   }
 
+  async function requireWriteGuards(req) {
+    if (req.headersDistinct.host?.length !== 1 || req.headersDistinct.origin?.length !== 1 ||
+        req.headers.origin !== `http://${req.headers.host}`) {
+      throw new HttpError(403, 'Forbidden: mutating requests require a matching localhost Origin header')
+    }
+    if (!verifyCsrfToken(req.headers['x-mergecraft-token'], csrfTokenBuf)) {
+      throw new HttpError(403, 'Forbidden: missing or invalid X-Mergecraft-Token CSRF header')
+    }
+    if (!isJsonContentType(req.headers['content-type'])) {
+      throw new HttpError(415, 'Unsupported Media Type: expected Content-Type: application/json')
+    }
+    return readJsonBody(req)
+  }
+
+  async function resolveTargetWorktreePath(worktreeIdParam, requireId = false) {
+    if (worktreeIdParam !== undefined || requireId) {
+      if (typeof worktreeIdParam !== 'string' || !worktreeIdParam) {
+        throw new HttpError(400, 'Select a worktree using its ID')
+      }
+      const wt = await resolveWorktreeById(cwd, worktreeIdParam)
+      return wt.path
+    }
+    return repo.root
+  }
+
   const watcher = createFlowWatcher({
     cwd,
     onChange: broadcastChange,
@@ -173,22 +268,72 @@ export async function createUiServer({
         return
       }
 
-      if (!isAllowedOrigin(req.headers.origin, boundPort)) {
+      if (!isAllowedOriginWhenPresent(req.headers.origin, boundPort)) {
         sendTextError(req, res, 403, 'Forbidden: cross-origin request rejected')
-        return
-      }
-
-      if (req.method !== 'GET' && req.method !== 'HEAD') {
-        sendTextError(req, res, 405, 'Method Not Allowed', { Allow: 'GET, HEAD' })
         return
       }
 
       const rawUrl = req.url || '/'
       const qIdx = rawUrl.indexOf('?')
       const rawPathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)
+      const rawQuery = qIdx === -1 ? '' : rawUrl.slice(qIdx + 1)
 
       if (rawPathname.includes('\0') || rawPathname.includes('\\') || /%(?:00|5c)/i.test(rawPathname)) {
         sendTextError(req, res, 400, 'Bad Request: invalid characters in request path')
+        return
+      }
+
+      // Dedicated Write + Multi-scope Config Route: /api/config
+      if (rawPathname === '/api/config') {
+        if (req.method === 'GET' || req.method === 'HEAD') {
+          const search = new URLSearchParams(rawQuery)
+          const targetPath = await resolveTargetWorktreePath(search.get('worktreeId') ?? undefined)
+          const cfg = await resolveWorktreeConfig(targetPath, {
+            modelsConfPath,
+            env,
+            includeScopes: true
+          })
+          sendJson(req, res, 200, cfg)
+          return
+        }
+        if (req.method === 'PUT') {
+          const body = await requireWriteGuards(req)
+          const targetPath = await resolveTargetWorktreePath(body.worktreeId, body.scope === 'worktree')
+          await verifyConfigTarget(targetPath, repo.commonDir, env)
+          const cfg = await writeRoleConfig(targetPath, body, { modelsConfPath, env })
+          broadcastChange({ reason: 'config:put', at: new Date().toISOString() })
+          sendJson(req, res, 200, { ok: true, config: cfg })
+          return
+        }
+        if (req.method === 'DELETE') {
+          const body = await requireWriteGuards(req)
+          const targetPath = await resolveTargetWorktreePath(body.worktreeId, body.scope === 'worktree')
+          await verifyConfigTarget(targetPath, repo.commonDir, env)
+          const cfg = await deleteRoleConfig(targetPath, body, { modelsConfPath, env })
+          broadcastChange({ reason: 'config:delete', at: new Date().toISOString() })
+          sendJson(req, res, 200, { ok: true, config: cfg })
+          return
+        }
+        sendTextError(req, res, 405, 'Method Not Allowed', { Allow: 'GET, HEAD, PUT, DELETE' })
+        return
+      }
+
+      // Dedicated Write Route: /api/hygiene/delete-branch
+      if (rawPathname === '/api/hygiene/delete-branch') {
+        if (req.method !== 'POST') {
+          sendTextError(req, res, 405, 'Method Not Allowed', { Allow: 'POST' })
+          return
+        }
+        const body = await requireWriteGuards(req)
+        const result = await deleteMergedLocalBranch(cwd, body, env)
+        broadcastChange({ reason: 'hygiene:delete-branch', at: new Date().toISOString() })
+        sendJson(req, res, 200, result)
+        return
+      }
+
+      // All remaining routes are strictly read-only (GET and HEAD only)
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        sendTextError(req, res, 405, 'Method Not Allowed', { Allow: 'GET, HEAD' })
         return
       }
 
@@ -201,8 +346,12 @@ export async function createUiServer({
 
       const staticEntry = STATIC_ROUTES.get(rawPathname)
       if (staticEntry) {
-        const content = await readFile(staticEntry.file)
-        applySecurityHeaders(res, false)
+        let content = await readFile(staticEntry.file)
+        if (staticEntry.injectCsrf) {
+          const html = content.toString('utf8').replace('__MC_CSRF_TOKEN__', csrfToken)
+          content = Buffer.from(html, 'utf8')
+        }
+        applySecurityHeaders(res, Boolean(staticEntry.injectCsrf))
         res.statusCode = 200
         res.setHeader('Content-Type', staticEntry.type)
         res.setHeader('Content-Length', String(content.length))
@@ -249,6 +398,44 @@ export async function createUiServer({
       if (rawPathname === '/api/worktrees') {
         const data = await listWorktrees(cwd)
         sendJson(req, res, 200, data)
+        return
+      }
+
+      if (rawPathname === '/api/doctor') {
+        const data = await inspectDoctor(cwd, { env })
+        sendJson(req, res, 200, data)
+        return
+      }
+
+      if (rawPathname === '/api/guides') {
+        const data = await listGuides({ guidesDir, env })
+        sendJson(req, res, 200, data)
+        return
+      }
+
+      if (rawPathname.startsWith('/api/guides/')) {
+        const rawSuffix = rawPathname.slice('/api/guides/'.length)
+        if (!rawSuffix) throw new HttpError(400, 'Missing guide filename')
+        const rawParts = rawSuffix.split('/')
+        const decodedParts = []
+        for (const p of rawParts) {
+          if (p === '.' || p === '..') throw new HttpError(403, 'Path traversal rejected')
+          let dec
+          try {
+            dec = decodeURIComponent(p)
+          } catch {
+            throw new HttpError(400, 'Malformed URI encoding')
+          }
+          if (dec === '.' || dec === '..' || dec.includes('/') || dec.includes('\\')) {
+            throw new HttpError(403, 'Path traversal rejected')
+          }
+          decodedParts.push(dec)
+        }
+        if (decodedParts.length !== 1 || !decodedParts[0]) {
+          throw new HttpError(403, 'Nested guide paths are not allowed')
+        }
+        const guide = await readGuide(decodedParts[0], { guidesDir, env })
+        sendJson(req, res, 200, guide)
         return
       }
 
@@ -412,6 +599,7 @@ export async function createUiServer({
     host: '127.0.0.1',
     port: boundPort,
     url,
+    csrfToken,
     close
   }
 }

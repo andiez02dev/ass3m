@@ -75,7 +75,7 @@ Với task không có ticket, dùng tên như `mergecraft new explain-model-sele
 
 `mergecraft open` từ chối bản checkout chính của repo: mỗi task chạy trong worktree liên kết riêng (`mergecraft new <tên>`), nên `.flow/` của task biến mất khi xoá worktree.
 
-`mergecraft ui` mở bảng điều khiển Web chỉ đọc, không phụ thuộc thư viện ngoài (cài trong `~/.orca/mergecraft/ui`), chỉ lắng nghe trên `127.0.0.1` (mặc định cổng `4173`; dùng `--port 0` để hệ điều hành cấp cổng tự động hoặc `--no-open` nếu không muốn tự mở trình duyệt). Giao diện liệt kê mọi worktree của repo Git hiện tại, tự làm mới trực tiếp qua SSE và hiển thị `.flow/plan.md`, các vòng review đánh số (`.flow/review-r<n>.md`), báo cáo kiểm thử cùng ảnh chụp màn hình trong `.flow/test/`, và cấu hình vai trò hiệu lực (`MERGECRAFT_<ROLE>`, `git config`, `models.conf`).
+`mergecraft ui` mở Mergecraft Console, không phụ thuộc thư viện ngoài (cài trong `~/.orca/mergecraft/ui`), chỉ lắng nghe trên `127.0.0.1` (mặc định cổng `4173`; dùng `--port 0` để hệ điều hành cấp cổng tự động hoặc `--no-open` nếu không muốn tự mở trình duyệt). Giao diện liệt kê mọi worktree của repo Git hiện tại, tự làm mới trực tiếp qua SSE và hiển thị `.flow/plan.md`, các vòng review đánh số (`.flow/review-r<n>.md`), báo cáo kiểm thử cùng ảnh chụp màn hình trong `.flow/test/`, và cấu hình vai trò hiệu lực (`MERGECRAFT_<ROLE>`, `git config`, `models.conf`). Trong **Models & Roles**, bạn có thể xem trước và lưu thay đổi ở cấp worktree, repo, máy hoặc tệp mặc định. **Guides & Rules** hiển thị hướng dẫn và mẫu đi kèm Mergecraft. **Doctor & Hygiene** kiểm tra bản cài đặt và cho phép xóa nhánh cục bộ đã hợp nhất vào `main` sau khi xác nhận, nếu không có worktree nào đang dùng nhánh đó.
 
 Các script gốc bên dưới vẫn dùng được trực tiếp.
 
