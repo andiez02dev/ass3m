@@ -11,6 +11,7 @@ Usage: mergecraft <command> [args]
   open [worktree]                  open Mergecraft (Lead left, Builder right, tracker in plugin or pane) in a task
                                    worktree; refuses a repo's main checkout (use new)
   track [worktree]                 run the tracker in this terminal
+  ui [--port <port>] [--no-open]   open the local Web UI dashboard for the current repo (default port 4173)
   start [--keep-open] <role> <request> [worktree]
                                    start a fresh worker for a role from its request file
                                    (the Reviewer only after you approved the round);
@@ -163,6 +164,29 @@ print(w["path"])')
   open|track)
     wt=$(resolve_wt "${1:-}")   # separate assignment so a failed lookup stops here
     case $cmd in open) exec "$FLOW/layout.sh" "$wt" ;; track) exec "$FLOW/track.sh" "$wt" ;; esac ;;
+  ui)
+    port=4173; no_open=0
+    while (( $# )); do
+      case $1 in
+        --no-open) no_open=1; shift ;;
+        --port)
+          (( $# >= 2 )) || die "usage: mergecraft ui [--port <0..65535>] [--no-open]"
+          port=$2; shift 2 ;;
+        --port=*)
+          port=${1#--port=}; shift ;;
+        *) die "unknown option for ui: $1 (usage: mergecraft ui [--port <0..65535>] [--no-open])" ;;
+      esac
+    done
+    [[ $port =~ ^[0-9]{1,5}$ ]] && (( 10#$port <= 65535 )) \
+      || die "invalid port '$port' (expected integer 0..65535)"
+    port=$(( 10#$port ))
+    command -v node >/dev/null 2>&1 || die "node is required for 'mergecraft ui' (Node.js 18+)"
+    ui_server="${SRC:h:h}/mergecraft/ui/server.mjs"
+    [[ -f $ui_server ]] || ui_server="$FLOW/ui/server.mjs"
+    [[ -f $ui_server ]] || die "ui/server.mjs not found next to $SRC or in $FLOW; run install.sh"
+    ui_args=(--port "$port")
+    (( no_open )) && ui_args+=(--no-open)
+    exec node "$ui_server" "${ui_args[@]}" ;;
   start)
     # Any role: flags from MERGECRAFT_<ROLE>, git config or models.conf; rules from
     # ~/.agents/mergecraft/<role>.md, which the request must point to on its first line.
