@@ -1389,6 +1389,13 @@ for surface in ['mergecraft/ui/static/app.js', 'plugins/mergecraft-tracker/agent
     for key, label in display_names.items():
         assert f"['{key}', '{label}']" in source, (surface, key, label)
 
+# The save summary uses display names while its command previews use role keys.
+app = (ui_dir / 'static/app.js').read_text()
+preview = app.split('function renderModelsPreviewAndControls() {', 1)[1].split('function renderModelsTable()', 1)[0]
+assert '<strong>${escapeHtml(roleName(update.role))} ${field}</strong>' in preview
+assert 'const upper = upd.role.toUpperCase()' in preview and '${upper}_AGENT=' in preview
+assert 'mergecraft.${upd.role}' in preview
+
 # Models: only models.conf names a role's model or effort; every agent the Lead starts takes the helper's flags.
 code = {p.relative_to(REPO).as_posix(): p.read_text() for p in [
     REPO / 'bin/mergecraft',

@@ -973,7 +973,7 @@ function renderModelsPreviewAndControls() {
   dom.modelsDiff.innerHTML = pendingUpdates.map(update => {
     const original = getBaseFieldForScope(roles.find(role => role.role === update.role), scope)
     return ['agent', 'model', 'effort'].filter(field => original[field] !== update[field]).map(field => `
-      <div><strong>${escapeHtml(update.role)} ${field}</strong><br>
+      <div><strong>${escapeHtml(roleName(update.role))} ${field}</strong><br>
         <code>${escapeHtml(original[field] || '—')}</code> → <code>${escapeHtml(update[field] || '—')}</code>
       </div>`).join('')
   }).join('')
