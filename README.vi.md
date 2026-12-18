@@ -1,42 +1,36 @@
-<p align="center"><img src="assets/mergecraft-banner.png" alt="Mergecraft: Claude lập kế hoạch, Codex viết mã, bạn duyệt đúng commit sẽ phát hành. Lead lập kế hoạch, Builder viết mã, Review kiểm HEAD, Ship mở PR." /></p>
-
 # Mergecraft
 
 Bản tiếng Anh: [README.md](README.md).
 
-**Claude lập kế hoạch, Codex viết mã, bạn duyệt đúng commit đã được review.** Mergecraft đặt hai agent trong cùng một tab [Orca](https://github.com/stablyai/orca). Mỗi task có một Git worktree riêng.
+**Chuyển việc từ Claude sang Codex trong [Orca](https://github.com/stablyai/orca) và biết chính xác commit nào đã qua review trước khi mở PR.**
 
-[![Orca với Claude làm Lead bên trái, Codex làm Builder ở giữa và Tracker hiển thị hai worktree đang triển khai bên phải](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
+Khi dùng nhiều phiên agent, bạn phải chuyển kế hoạch qua lại, tìm kết quả test và nhớ commit nào đã được review trước khi có bản sửa mới. Mergecraft tạo một Git worktree riêng cho mỗi task và lưu kế hoạch, yêu cầu cùng kết quả kiểm tra để các phiên dùng chung.
 
-*Từ trái sang phải — Lead, Builder và [bảng Tracker](README.md#optional-orca-tracker) tùy chọn. Bấm **Plan** để xem kế hoạch của worktree đang chọn. Bấm vào ảnh để xem kích thước đầy đủ.*
+## Vì sao đáng dùng?
+
+- **Giao việc qua lại mà không phải chép lịch sử chat.** Mặc định Claude lập kế hoạch và review, Codex viết mã và kiểm thử. Hai bên đọc tệp trong cùng một worktree. Khi cần sửa, Lead giao lại cho phiên Builder đã quen với thay đổi đó. [Cấu hình từng vai trò](README.md#models).
+- **Biết khi nào kết quả review đã cũ.** PASS gắn với mã SHA của commit. Nếu có commit mới, PASS cũ hết hiệu lực. Lệnh cục bộ `mergecraft set-status review-pass` còn kiểm tra worktree sạch và báo cáo không có lỗi chặn.
+- **Quay lại task đang dở và biết đang chờ ai.** [Orca Tracker](README.md#optional-orca-tracker) cho biết agent nào cần bạn và mở đúng pane. `mergecraft ui` cho xem kế hoạch, các vòng review, báo cáo test và ảnh chụp ngay trên trình duyệt. Các tệp nằm trong `.flow/` của worktree và không xuất hiện trong diff của PR.
 
 ## Từ kế hoạch đến pull request
 
-```mermaid
-flowchart LR
-    L[Lead] -->|Kế hoạch| B[Builder]
-    B -->|Cần chạy app| T[Tester]
-    T -->|Kết quả| R[Reviewer hoặc Lead]
-    B -->|Commit và kiểm tra| R
-    R -->|Lead giao sửa| B
-    R -->|PASS đúng HEAD| A{Bạn duyệt}
-    A -->|Push và mở| P[PR]
+Ví dụ yêu cầu thanh toán hết thời gian chờ dù đơn hàng đã được tạo. Khi thử lại, app cần trả về đơn cũ, nhưng hiện tại lại tạo thêm một đơn.
+
+1. **Lead** ghi hành vi mong đợi và các bước kiểm tra vào `.flow/plan.md`. **Builder** sửa trên nhánh của task rồi chạy các bước kiểm tra đó.
+2. **Tester**, nếu cần, tái hiện lỗi hoặc xác nhận bản sửa trên app thật và lưu bằng chứng. **Reviewer** kiểm tra commit và ghi kết quả. Lead có thể tự review thay đổi nhỏ, ít rủi ro và hỏi bạn trước khi mở Reviewer độc lập.
+3. **Bạn** đọc kết quả rồi quyết định có duyệt push và mở PR hay không. Nếu Builder tạo thêm commit trước đó, PASS cũ không còn áp dụng cho commit mới.
+
+[![Mergecraft trong Orca với hai phiên Lead và Builder cùng bảng Tracker hiển thị hai worktree](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
+
+## Thử với một task
+
+[Cài Mergecraft](#cài-đặt), rồi chạy lệnh sau từ repo Git đã đăng ký trong Orca.
+
+```sh
+mergecraft new fix-checkout-retry
 ```
 
-Với thay đổi cần Reviewer độc lập, Builder soát kế hoạch một lượt trước khi viết mã. Lead hỏi bạn trước mỗi lần mở phiên Reviewer mới. Với thay đổi nhỏ, ít rủi ro, Lead có thể tự review.
-
-## Khi nào nên chọn Mergecraft, Superpowers hay gstack?
-
-| Công cụ | Phù hợp khi bạn muốn |
-| --- | --- |
-| [Superpowers](https://github.com/obra/superpowers) | Hướng dẫn agent làm việc theo quy trình từ thảo luận ý tưởng, lập kế hoạch đến viết test trước khi triển khai. |
-| [gstack](https://github.com/garrytan/gstack) | Dùng các quy trình chuyên biệt để lên kế hoạch sản phẩm, kiểm thử trên trình duyệt, review và phát hành. |
-| **Mergecraft** | Phối hợp Claude và Codex ngay trong Orca và kiểm tra commit đã review có còn là HEAD của worktree hay không. |
-
-- **Phân vai giữa các model.** Mặc định Claude lập kế hoạch và review, Codex viết mã và kiểm thử. Bạn có thể đổi model riêng cho từng vai trò.
-- **Giữ diff sạch.** Kế hoạch, yêu cầu và báo cáo nằm trong `.flow/` của từng worktree. Khi cần, Mergecraft thêm `/.flow/` vào `info/exclude` cục bộ của Git và giữ nguyên `.gitignore` của dự án.
-- **PASS gắn với SHA.** Nếu bạn commit thêm sau review, PASS cũ hết hiệu lực. Ngay cả khi SHA khớp, lệnh `review-pass` vẫn từ chối nếu còn thay đổi chưa commit hoặc lỗi chặn trong báo cáo.
-- **Tích hợp với Orca.** Mở worktree, giao sửa ngay trong pane Builder cũ và theo dõi nhiều task trên Tracker. Khi chưa bật plugin, tracker chạy dưới pane Lead.
+Lệnh mở worktree của task với hai pane Lead và Builder. Hãy nói với Lead lỗi đang xảy ra và hành vi bạn mong đợi sau khi sửa.
 
 ## Cài đặt
 

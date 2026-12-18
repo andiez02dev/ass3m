@@ -1,42 +1,36 @@
-<p align="center"><img src="assets/mergecraft-banner.png" alt="Mergecraft: plan with Claude, build with Codex, and review the commit you actually ship. Lead plans, Builder codes, Review checks HEAD, Ship opens the PR." /></p>
-
 # Mergecraft
 
 Tiếng Việt: [README.vi.md](README.vi.md).
 
-**Plan with Claude, build with Codex, and review the commit you actually ship.** Mergecraft puts both agents in one [Orca](https://github.com/stablyai/orca) tab, with a Git worktree for each task.
+**Hand a task from Claude to Codex in [Orca](https://github.com/stablyai/orca), then see exactly which commit passed review before you open a PR.**
 
-[![Orca showing Claude as Lead on the left, Codex as Builder in the middle and the Mergecraft Tracker showing two worktrees building on the right](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
+If you already use coding agents, the work between sessions adds up. You have to pass the plan to the next agent, find the test results, and check whether a fix changed the commit you were about to ship. Mergecraft gives each task its own Git worktree and a shared place for the plan, requests, and evidence.
 
-*Left to right — Lead, Builder and the optional [Tracker panel](#optional-orca-tracker). Use **Plan** for the active worktree. Click the screenshot for full size.*
+## Why use it?
+
+- **Hand off work without pasting chat history.** By default, Claude plans and reviews while Codex builds and tests. They read task files from the same worktree, and corrections go back to the Builder session that already knows the change. [Configure each role](#models).
+- **Know when a review is stale.** A review PASS is tied to a commit SHA. Add a commit after review and that PASS no longer applies. The local `mergecraft set-status review-pass` check also requires a clean checkout and a report with no blocking findings.
+- **Pick up a task where you left it.** Use [Orca Tracker](#optional-orca-tracker) to see which agent needs you and jump to its pane. Use `mergecraft ui` to read plans, review rounds, test reports, and screenshots in your browser. The files live under `.flow/` in the worktree and stay out of your PR diff.
 
 ## From plan to pull request
 
-```mermaid
-flowchart LR
-    L[Lead] -->|Plan| B[Builder]
-    B -->|Run app if needed| T[Tester]
-    T -->|Results| R[Reviewer or Lead]
-    B -->|Commit + checks| R
-    R -->|Changes via Lead| B
-    R -->|PASS on HEAD| A{Your approval}
-    A -->|Push and open| P[PR]
+Say a checkout request times out after placing an order. Retrying should return the existing order, but today it creates a duplicate.
+
+1. **Lead** records the expected behavior and checks in `.flow/plan.md`. **Builder** fixes it on the task branch and runs the checks.
+2. **Tester**, if needed, reproduces the bug or verifies the fix in the running app and saves the evidence. **Reviewer** checks the commit and records the verdict. Lead can review small, low-risk changes directly and asks before opening an independent Reviewer.
+3. **You** read the result and decide whether to approve the push and PR. If the Builder commits another fix first, the old PASS no longer covers the new commit.
+
+[![Mergecraft in Orca with Lead and Builder sessions and the Tracker panel showing two worktrees](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
+
+## Try it on one task
+
+[Install Mergecraft](#install), then run this from a Git repo registered in Orca.
+
+```sh
+mergecraft new fix-checkout-retry
 ```
 
-For changes that need an independent Reviewer, the Builder checks the plan once before coding. The Lead asks before each fresh Reviewer session. For small, low-risk changes the Lead can review directly.
-
-## Why Mergecraft vs Superpowers or gstack?
-
-| Choose | When your priority is |
-| --- | --- |
-| [Superpowers](https://github.com/obra/superpowers) | Teaching an agent a repeatable development process, from brainstorming and planning to test-driven development. |
-| [gstack](https://github.com/garrytan/gstack) | Running specialized workflows for product planning, browser QA, code review and shipping. |
-| **Mergecraft** | Coordinating Claude and Codex in Orca and checking that the reviewed commit is still the one in your worktree. |
-
-- **Cross-model handoffs.** Claude plans and reviews. Codex builds and tests. [Change the model for one role](#models) without changing the others.
-- **No workflow files in your diff.** Each worktree keeps its plan, requests and reports in `.flow/`. If needed, Mergecraft adds `/.flow/` to Git’s local `info/exclude` and leaves the project’s `.gitignore` untouched.
-- **A PASS tied to a commit.** Commit a fix after review and the old PASS no longer matches. Even with the right SHA, uncommitted changes or a blocking finding prevent `review-pass`.
-- **Orca integration.** Open a worktree, reuse the Builder pane for corrections and follow progress across tasks from the Tracker. Without the plugin, the tracker runs below the Lead.
+This opens a task worktree with a Lead and a Builder pane. Give the Lead the bug and what should happen after the fix.
 
 ## Roles
 
