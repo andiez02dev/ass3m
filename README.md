@@ -63,7 +63,7 @@ The Lead keeps private notes outside every repo: a cross-repo lessons file (`~/.
 
 ## Install
 
-To open a layout, register the Git repository in Orca and make Git, zsh, Python 3 and the `orca` CLI available on PATH. Configure and sign in to the agent CLIs selected for your roles (Claude and Codex by default). Add `~/.local/bin` to PATH for the `mergecraft` command. Run the installer from a checkout you intend to keep when using links.
+To open a layout, register the Git repository in Orca and make Git, zsh, Python 3 and the `orca` CLI available on PATH. Configure and sign in to the agent CLIs selected for your roles (Claude and Codex by default, or Antigravity `agy` when configured). Add `~/.local/bin` to PATH for the `mergecraft` command. Run the installer from a checkout you intend to keep when using links.
 
 ```zsh
 ./install.sh                         # link to this checkout
@@ -93,7 +93,7 @@ mergecraft track [worktree]                           # tracker in this terminal
 mergecraft start [--keep-open] <role> <request.md> [worktree]   # fresh worker for a role; the Reviewer only after you approved the round; --keep-open keeps it open after it reports (a second Builder)
 mergecraft ls [-r repo]                               # worktrees of the current repo (all repos outside one)
 mergecraft set-status <status> [worktree]             # change the plan's Status line; refuses moves the flow does not allow (no status: list them)
-mergecraft model <role> [--for cli|worker-start]      # a role's agent command or worker-start flags for this worktree (see Models)
+mergecraft model <role> [--for cli|worker-start]      # a role's agent command or worker-start flags for this worktree: MERGECRAFT_<ROLE>, git config, else models.conf (see Models)
 mergecraft status                                     # install links
 ```
 `mergecraft set-status review-pass` requires a clean checkout and a PASS for the full current HEAD SHA with no blocking findings. Each round preserves a new `.flow/review-r<n>.md`. The gate and both Trackers read the highest numbered round, using `.flow/review.md` only when there are no numbered reports.
@@ -104,7 +104,7 @@ For a task without a ticket, use a name such as `mergecraft new explain-model-se
 
 The default opens one terminal tab with the Lead on the left and an idle Builder on the right. The terminal tracker appears below the Lead when the plugin is unavailable. When a task is ready, the Lead adopts that same Builder pane through orchestration; it does not open a separate Builder tab. Opening the layout starts both CLIs but dispatches no task. The Reviewer (and any second Builder) starts as a fresh worker with `mergecraft start`, the Reviewer only after your consent; a second Builder gets `--keep-open` so it stays open for fixes, the Reviewer closes after it reports. The Lead starts the on-demand Tester with `mergecraft start tester <request-path>`. The request comes from `~/.agents/mergecraft/<role>-request.template.md`; its first line must be `Read ~/.agents/mergecraft/<role>.md before anything else.`
 
-Bundled skills: `scoped-verify`, `verification-before-completion`, `tdd`, `diagnosing-bugs`. `orchestration`/`orca-cli` come with Orca. Codex/Claude accounts are chosen by you in Orca; the flow never picks accounts. Repo rules always win over this flow.
+Bundled skills: `scoped-verify`, `verification-before-completion`, `tdd`, `diagnosing-bugs`. `orchestration`/`orca-cli` come with Orca. Claude/Codex/Antigravity accounts are chosen by you in Orca; the flow never picks accounts. Repo rules always win over this flow.
 
 ## Optional Orca tracker
 
@@ -128,20 +128,24 @@ When your installed launcher includes this change, `mergecraft new` and `mergecr
 ## Extend
 - **Skill**: add `skills/<name>/` with `SKILL.md` (frontmatter `name: <name>` and a `description`) and `agents/openai.yaml` with its Codex policy (`allow_implicit_invocation: true` so Codex may load it whenever it fits, which every bundled skill uses; `false` only for a skill that must be invoked as `$name`). `./install.sh` links every skill folder.
 - **Role**: add `agents/mergecraft/<role>.md` opening with `# Mergecraft — <Role>`; for a role started from a request (every role but the Lead), `agents/mergecraft/<role>-request.template.md` whose first line is `Read ~/.agents/mergecraft/<role>.md before anything else.`; three lines `<ROLE>_AGENT/_MODEL/_EFFORT` in `mergecraft/models.conf`, and the sentences in `lead.md` that say when the Lead calls it with `mergecraft start <role> <request>`.
-- **Agent CLI**: one branch in `agent_flags` in `bin/mergecraft` saying how it takes a model and an effort.
+- **Agent CLI**: branches in `agent_bin` and `agent_flags` in `bin/mergecraft` mapping its adapter name to its terminal binary and model/effort flags, plus a Lead startup branch in `mergecraft/layout.sh` if the CLI can run the Lead.
 
 `tests/verify_mergecraft.py` fails when a role lacks its role file, request template or config lines, or a skill lacks its frontmatter or policy.
 
 ## Models
-`mergecraft/models.conf` holds each role's default agent, model and effort. To override one role, set `mergecraft.<role>` to `<agent>/<model>/<effort>` (agent `claude` or `codex`) with `git config`; git reads it in the worktree, narrowest level first:
+`mergecraft/models.conf` holds each role's default agent, model and effort. Supported `<agent>` adapters are `claude`, `codex` and `antigravity` (`agy` is also accepted as an alias and normalized to `antigravity`). In terminal panes (`mergecraft model <role>` / `--for cli`), `antigravity` runs `agy --model <model> --effort <effort>`; for `mergecraft start` (`--for worker-start`), it passes `--agent antigravity --model <model> --effort <effort>` to Orca. Use base model IDs from `orca agent models --agent antigravity` (not effort-suffixed CLI aliases) when pairing `<model>` with `<effort>`.
+
+To override one role without editing `models.conf`, set `MERGECRAFT_<ROLE>` in the environment or `mergecraft.<role>` in `git config` to `<agent>/<model>/<effort>`, top precedence first:
 
 | Level | Command |
 |---|---|
+| Environment (this command/shell) | `MERGECRAFT_BUILDER=<agent>/<model>/<effort> mergecraft ...` (unset or `""` falls through; non-empty malformed values fail fast) |
 | Task (this worktree) | `git config --worktree mergecraft.builder <agent>/<model>/<effort>`; needs `git config extensions.worktreeConfig true` once per repo |
 | Repo (all its worktrees) | `git config --local mergecraft.builder <agent>/<model>/<effort>` |
 | Machine (every repo) | `git config --global mergecraft.builder <agent>/<model>/<effort>` |
+| Default (`models.conf`) | `<ROLE>_AGENT`, `<ROLE>_MODEL` and `<ROLE>_EFFORT` in `~/.orca/mergecraft/models.conf` |
 
-`git config --unset` with the same level flag goes back. `mergecraft model <role>`, run in a worktree, prints what it resolves to; a value without three parts or an agent without an adapter is refused. The Lead and the Builder pane take their command when the layout opens (the Lead adopts that pane with `worker-start --terminal`, which cannot take `--model` or `--effort`), so a change reaches them only after `mergecraft open` again; a role started with `mergecraft start` picks it up at once. A Claude Lead loads `lead.md` as its system prompt; a Codex Lead gets a first prompt to read it.
+Clear an exported `MERGECRAFT_<ROLE>` with `unset` (or `MERGECRAFT_<ROLE>=""`), and `git config --unset` with the same level flag goes back to the next level. `mergecraft model <role>`, run in a worktree, prints what it resolves to; a value without three parts or an agent without an adapter is refused. The Lead and the Builder pane take their command when the layout opens (the Lead adopts that pane with `worker-start --terminal`, which cannot take `--model` or `--effort`), so a change reaches them only after `mergecraft open` again; a role started with `mergecraft start` picks it up at once. A Claude Lead loads `lead.md` as its system prompt; a Codex Lead gets an initial prompt to read it, and an Antigravity Lead gets `--prompt-interactive` with the same initial prompt.
 
 To use an existing `mergecraft-builder` Codex profile in the Builder pane, link a compatible Node executable at `${XDG_CONFIG_HOME:-$HOME/.config}/mergecraft/builder-bin/node`. Keep that directory dedicated to Node. On the next `mergecraft open` or `mergecraft new`, a Codex Builder will use that Node and `-p mergecraft-builder` if its Orca account contains `mergecraft-builder.config.toml`. Removing the Node link restores the default launch.
 

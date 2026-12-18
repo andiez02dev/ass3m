@@ -85,19 +85,21 @@ import json, os, sys
 with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sys.argv[1:]) + chr(10))
 '''
     (sandbox / 'mergecraft').symlink_to(REPO / 'bin/mergecraft')
-    for target in [sandbox / 'claude', flow / 'track.sh', sandbox / 'codex']:
+    for target in [sandbox / 'claude', flow / 'track.sh', sandbox / 'codex', sandbox / 'agy']:
         target.write_text(recorder)
         target.chmod(0o755)
-    env = dict(os.environ, HOME=str(home), PATH=str(sandbox) + os.pathsep + os.environ['PATH'],
+    clean_os_env = {k: v for k, v in os.environ.items() if not k.startswith('MERGECRAFT_')}
+    env = dict(clean_os_env, HOME=str(home), PATH=str(sandbox) + os.pathsep + os.environ['PATH'],
                XDG_CONFIG_HOME=str(home / '.config'), CODEX_HOME=str(home / 'codex account'),
                MERGECRAFT_CALL_LOG=str(log), MERGECRAFT_COMMAND_LOG=str(command_log), GIT_CONFIG_NOSYSTEM='1',
                GIT_CONFIG_GLOBAL=str(sandbox / 'global.gitconfig'))   # machine level, isolated
 
-    def run(script, args=(), cwd=None, mode='', fail_at=1):
+    def run(script, args=(), cwd=None, mode='', fail_at=1, extra_env=None):
         log.unlink(missing_ok=True)
         command_log.unlink(missing_ok=True)
+        run_env = dict(env, MERGECRAFT_MODE=mode, MERGECRAFT_FAIL_AT=str(fail_at), **(extra_env or {}))
         result = subprocess.run(['zsh', str(ROOT / script), *args], cwd=cwd or ROOT,
-                                env=dict(env, MERGECRAFT_MODE=mode, MERGECRAFT_FAIL_AT=str(fail_at)),
+                                env=run_env,
                                 capture_output=True, text=True)
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         return result, calls
@@ -179,18 +181,33 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
     assert (by_gitignore / '.git/info/exclude').read_text() == '# mine\n' and (by_gitignore / '.gitignore').read_text() == '.flow/\n'
     print('PASS: layout.sh refuses a main checkout before Orca; in a linked worktree it keeps .flow/ out of git once, in the shared exclude file, never .gitignore')
 
-    # Switching an agent is a config edit; unknown agents stop before Orca.
+    # Switching an agent is a config edit (including antigravity and its agy alias); unknown agents stop before Orca.
     write_models(BUILDER='claude')
     result, calls = run('layout.sh', [str(worktree)])
     assert result.returncode == 0, result.stderr
     builder = [value(c, '--command') for c in calls if c[:2] == ['terminal', 'split']][0]
     assert builder == 'claude ' + ' '.join(claude_flags('BUILDER')), builder
+    for agy_name in ['antigravity', 'agy']:
+        write_models(LEAD=agy_name, BUILDER=agy_name)
+        result, calls = run('layout.sh', [str(worktree)])
+        assert result.returncode == 0, (agy_name, result.stderr)
+        assert calls[1] == ['terminal', 'set-pane-title', '--terminal', 'term_1',
+                            '--title', 'lead · agy ' + ' '.join(claude_flags('LEAD'))], calls
+        assert calls[4] == ['terminal', 'set-pane-title', '--terminal', 'term_3',
+                            '--title', 'builder · agy (main)'], calls
+        splits = [c for c in calls if c[:2] == ['terminal', 'split']]
+        assert value(splits[0], '--command') == 'agy ' + ' '.join(claude_flags('BUILDER')), splits[0]
+        commands = execute_commands(calls)
+        assert commands[0][:-1] == [*claude_flags('LEAD'), '--prompt-interactive'], commands[0]
+        assert str(home / '.agents/mergecraft/lead.md') in commands[0][-1] and 'No task is assigned' in commands[0][-1], commands[0]
+        assert commands[1:] == [claude_flags('BUILDER'), [str(worktree)]], commands
+        assert not (worktree / 'INJECTED').exists()
     for bad in [dict(BUILDER='vim'), dict(LEAD='vim')]:
         write_models(**bad)
         result, calls = run('layout.sh', [str(worktree)])
         assert result.returncode != 0 and not calls and not result.stdout.strip(), (bad, result, calls)
     write_models()
-    print('PASS: launchers follow <ROLE>_AGENT; an unknown agent stops before any Orca call')
+    print('PASS: launchers follow <ROLE>_AGENT (claude, codex, antigravity/agy); an unknown agent stops before any Orca call')
 
     for stage in [1, 2, 3, 4, 5, 6]:
         for mode in ['exit', 'bad-json', 'no-handle', 'refused'] if stage in (1, 3, 4) else ['exit']:
@@ -202,16 +219,19 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
 
     # Model override: git config mergecraft.<role> = <agent>/<model>/<effort>, read in the target
     # worktree in git's order (worktree > repo > global); a role without it stays on models.conf.
-    def model_in(cwd, role):
-        r = subprocess.run(['zsh', str(REPO / 'bin/mergecraft'), 'model', role], cwd=cwd, env=env, capture_output=True, text=True)
+    def model_in(cwd, role, extra_env=None):
+        r = subprocess.run(['zsh', str(REPO / 'bin/mergecraft'), 'model', role], cwd=cwd,
+                           env=dict(env, **(extra_env or {})), capture_output=True, text=True)
         return r.returncode, r.stdout.split(), r.stderr
-    def opened(wt):   # (Lead command, Builder command) as layout.sh passes them, and the Lead's argv
-        r, calls = run('layout.sh', [str(wt)], cwd=sandbox)
+    def opened(wt, extra_env=None):   # (Lead command, Builder command) as layout.sh passes them, and the Lead's argv
+        r, calls = run('layout.sh', [str(wt)], cwd=sandbox, extra_env=extra_env)
         assert r.returncode == 0, r.stderr
         return value(calls[0], '--command').split()[0], value(calls[2], '--command'), execute_commands(calls)[0]
     claude_lead = lambda flags: [*flags, '--append-system-prompt-file', str(home / '.agents/mergecraft/lead.md')]
     def codex_lead(args, flags):
         assert args[:-1] == flags and str(home / '.agents/mergecraft/lead.md') in args[-1] and 'No task is assigned' in args[-1], args
+    def agy_lead(args, flags):
+        assert args[:-1] == [*flags, '--prompt-interactive'] and str(home / '.agents/mergecraft/lead.md') in args[-1] and 'No task is assigned' in args[-1], args
     assert opened(linked) == ('claude', 'codex ' + ' '.join(codex_flags('BUILDER')), claude_lead(claude_flags('LEAD')))
     git('config', '--local', 'mergecraft.builder', 'claude/m-repo/e-repo', cwd=fresh)   # repo: one role only
     assert opened(linked) == ('claude', 'claude --model m-repo --effort e-repo', claude_lead(claude_flags('LEAD')))
@@ -258,24 +278,55 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f:
     lead_args, builder_args, _ = execute_commands(calls)
     assert lead_args[:-1] == [str(sandbox / 'node'), '-m', 'm-lead', '-c', 'model_reasoning_effort=e-lead']
     assert builder_args == ['--model', 'm-wt', '--effort', 'e-wt']
+    # An Antigravity Builder (via canonical id or agy alias) also skips Codex Node/profile wrapping.
+    for agy_name in ['antigravity', 'agy']:
+        git('config', '--worktree', 'mergecraft.builder', f'{agy_name}/org/m-agy/e-agy', cwd=linked)
+        git('config', '--worktree', 'mergecraft.lead', f'{agy_name}/org/m-lead-agy/e-lead-agy', cwd=linked)
+        _, calls = run('layout.sh', [str(linked)])
+        assert value(calls[2], '--command') == 'agy --model org/m-agy --effort e-agy', calls[2]
+        assert calls[4] == ['terminal', 'set-pane-title', '--terminal', 'term_3', '--title', 'builder · agy (main)'], calls[4]
+        lead_args, builder_args, _ = execute_commands(calls)
+        agy_lead(lead_args, ['--model', 'org/m-lead-agy', '--effort', 'e-lead-agy'])
+        assert builder_args == ['--model', 'org/m-agy', '--effort', 'e-agy'], builder_args
+    git('config', '--worktree', 'mergecraft.builder', 'claude/m-wt/e-wt', cwd=linked)
+    git('config', '--worktree', 'mergecraft.lead', 'codex/m-lead/e-lead', cwd=linked)
     codex.write_text(recorder)
     (builder_bin / 'node').unlink()
     print('PASS: only the Codex Builder pane with a configured Node and account profile selects both')
     assert model_in(fresh, 'builder')[:2] == (0, ['claude', '--model', 'm-repo', '--effort', 'e-repo'])   # other worktree: repo level
     assert model_in(fresh, 'reviewer')[:2] == (0, ['claude', *claude_flags('REVIEWER')])                  # unset role: models.conf
+    # MERGECRAFT_<ROLE> beats worktree, repo, global git config and models.conf; empty string falls through.
+    for agy_name in ['antigravity', 'agy']:
+        env_override = {'MERGECRAFT_LEAD': f'{agy_name}/org/m-env-l/e-env-l',
+                        'MERGECRAFT_BUILDER': f'{agy_name}/org/m-env-b/e-env-b'}
+        lead, builder, args = opened(linked, extra_env=env_override)
+        assert (lead, builder) == ('agy', 'agy --model org/m-env-b --effort e-env-b'), (agy_name, lead, builder)
+        agy_lead(args, ['--model', 'org/m-env-l', '--effort', 'e-env-l'])
+        assert model_in(linked, 'builder', extra_env=env_override)[:2] == (0, ['agy', '--model', 'org/m-env-b', '--effort', 'e-env-b'])
+    # Empty MERGECRAFT_<ROLE> falls through to worktree git config (and then repo/global/models.conf).
+    assert model_in(linked, 'builder', extra_env={'MERGECRAFT_BUILDER': ''})[:2] == (0, ['claude', '--model', 'm-wt', '--effort', 'e-wt'])
+    assert model_in(fresh, 'reviewer', extra_env={'MERGECRAFT_REVIEWER': ''})[:2] == (0, ['claude', *claude_flags('REVIEWER')])
     for bad in ['claude/m', 'claude//e', '/m/e', 'claude/m/', 'vim/m/e', '']:
         git('config', '--worktree', 'mergecraft.builder', bad, cwd=linked)
         rc, out, err = model_in(linked, 'builder')
         assert rc != 0 and not out and ('mergecraft.builder' in err or 'unknown agent' in err), (bad, rc, out, err)
         r, calls = run('layout.sh', [str(linked)])
         assert r.returncode != 0 and not calls and not r.stdout.strip(), (bad, r, calls)
+        # Non-empty MERGECRAFT_BUILDER short-circuits even a malformed worktree git config.
+        assert model_in(linked, 'builder', extra_env={'MERGECRAFT_BUILDER': 'antigravity/m-ok/e-ok'})[:2] == (
+            0, ['agy', '--model', 'm-ok', '--effort', 'e-ok'])
     git('config', '--worktree', '--unset', 'mergecraft.builder', cwd=linked)   # --unset goes back a level
     assert model_in(linked, 'builder')[:2] == (0, ['claude', '--model', 'm-repo', '--effort', 'e-repo'])
+    for bad_env in ['antigravity/m', 'antigravity//e', '/m/e', 'antigravity/m/', 'agy/m', 'vim/m/e', 'antigravity/m/e\nextra', '   ']:
+        rc, out, err = model_in(linked, 'builder', extra_env={'MERGECRAFT_BUILDER': bad_env})
+        assert rc != 0 and not out and ('MERGECRAFT_BUILDER' in err or 'unknown agent' in err), (bad_env, rc, out, err)
+        r, calls = run('layout.sh', [str(linked)], extra_env={'MERGECRAFT_BUILDER': bad_env})
+        assert r.returncode != 0 and not calls and not r.stdout.strip(), (bad_env, r, calls)
     git('config', '--worktree', '--unset', 'mergecraft.lead', cwd=linked)
     git('config', '--local', '--unset', 'mergecraft.builder', cwd=fresh)
     Path(env['GIT_CONFIG_GLOBAL']).unlink()
     assert opened(linked) == ('claude', 'codex ' + ' '.join(codex_flags('BUILDER')), claude_lead(claude_flags('LEAD')))
-    print('PASS: git config mergecraft.<role> overrides one role (worktree > repo > global, else models.conf) for a Claude or Codex Lead and Builder; bad values stop before Orca')
+    print('PASS: MERGECRAFT_<ROLE> and git config mergecraft.<role> override one role (env > worktree > repo > global > models.conf) for Claude, Codex and Antigravity; empty env falls through and bad values stop before Orca')
 
     # bin/mergecraft: worktree name lookup and `new` wiring, against a stubbed Orca.
     repo = sandbox / 'repo'
@@ -302,10 +353,11 @@ else: sys.exit(9)
     (flow / 'layout.sh').chmod(0o755)
     fenv = dict(env, MERGECRAFT_LISTING=json.dumps(listing), MERGECRAFT_NEW_PATH=str(wt_path))
 
-    def mergecraft_cmd(args, cwd, repo=REPO, home=home, stdin=None):
+    def mergecraft_cmd(args, cwd, repo=REPO, home=home, stdin=None, extra_env=None):
         log.unlink(missing_ok=True)
         command_log.unlink(missing_ok=True)
-        r = subprocess.run(['zsh', str(repo / 'bin/mergecraft'), *args], cwd=cwd, env=dict(fenv, HOME=str(home), PWD=str(cwd)),
+        r = subprocess.run(['zsh', str(repo / 'bin/mergecraft'), *args], cwd=cwd,
+                           env=dict(fenv, HOME=str(home), PWD=str(cwd), **(extra_env or {})),
                            input=stdin, capture_output=True, text=True)
         calls = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
         ran = [json.loads(l) for l in command_log.read_text().splitlines()] if command_log.exists() else []
@@ -580,26 +632,44 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
     print('PASS: terminal shows the latest Tester result alongside the phase')
 
     # mergecraft model: the role's agent through its adapter, for a terminal (cli) or worker-start.
-    def model(*args):
-        r, calls, _ = mergecraft_cmd(['model', *args], sandbox)
+    def model(*args, extra_env=None):
+        r, calls, _ = mergecraft_cmd(['model', *args], sandbox, extra_env=extra_env)
         assert not calls, calls
         return r
-    for builder_agent in ['codex', 'claude']:
+    for builder_agent in ['codex', 'claude', 'antigravity', 'agy']:
         write_models(BUILDER=builder_agent)
         for R, agent in dict(AGENTS, BUILDER=builder_agent).items():
-            flags = claude_flags(R) if agent == 'claude' else codex_flags(R)
+            cli_bin = 'agy' if agent in ('antigravity', 'agy') else agent
+            orca_agent = 'antigravity' if agent in ('antigravity', 'agy') else agent
+            flags = codex_flags(R) if agent == 'codex' else claude_flags(R)
             for args in [[], ['--for', 'cli']]:
                 r = model(R.lower(), *args)
-                assert r.returncode == 0 and r.stdout.split() == [agent, *flags], (R, args, r.stdout, r.stderr)
+                assert r.returncode == 0 and r.stdout.split() == [cli_bin, *flags], (R, agent, args, r.stdout, r.stderr)
             r = model(R.lower(), '--for', 'worker-start')
-            assert r.returncode == 0 and r.stdout.split() == ['--agent', agent, *claude_flags(R)], (R, r.stdout, r.stderr)
+            assert r.returncode == 0 and r.stdout.split() == ['--agent', orca_agent, *claude_flags(R)], (R, agent, r.stdout, r.stderr)
+    for role in ['lead', 'reviewer', 'builder', 'tester']:
+        for agy_name in ['antigravity', 'agy']:
+            override = {f'MERGECRAFT_{role.upper()}': f"{agy_name}/org/m 'quote'/e-env"}
+            cli_out = model(role, extra_env=override)
+            assert cli_out.returncode == 0, cli_out.stderr
+            command_log.unlink(missing_ok=True)
+            subprocess.run(['zsh', '-c', cli_out.stdout.strip()], cwd=sandbox, env=env, check=True)
+            assert [json.loads(l) for l in command_log.read_text().splitlines()] == [["--model", "org/m 'quote'", "--effort", "e-env"]]
+            ws_out = model(role, '--for', 'worker-start', extra_env=override)
+            assert ws_out.returncode == 0 and '--agent antigravity ' in ws_out.stdout, ws_out.stdout
     (flow / 'models.conf').write_text((flow / 'models.conf').read_text() + 'SCRIBE_AGENT=codex\nSCRIBE_MODEL=t\nSCRIBE_EFFORT=e\n')
     r = model('scribe')
     assert r.returncode == 0 and r.stdout.split() == ['codex', '-m', 't', '-c', 'model_reasoning_effort=e'], r.stdout
+    for agy_name in ['antigravity', 'agy']:
+        r = model('scribe', extra_env={'MERGECRAFT_SCRIBE': f'{agy_name}/m-scribe/e-scribe'})
+        assert r.returncode == 0 and r.stdout.split() == ['agy', '--model', 'm-scribe', '--effort', 'e-scribe'], r.stdout
+        r = model('scribe', '--for', 'worker-start', extra_env={'MERGECRAFT_SCRIBE': f'{agy_name}/m-scribe/e-scribe'})
+        assert r.returncode == 0 and r.stdout.split() == ['--agent', 'antigravity', '--model', 'm-scribe', '--effort', 'e-scribe'], r.stdout
     write_models(BUILDER='vim')
     for args in [['builder'], ['builder', '--for', 'worker-start']]:
         r = model(*args)
         assert r.returncode != 0 and not r.stdout and 'unknown agent' in r.stderr, (args, r.stdout, r.stderr)
+        assert 'antigravity' in r.stderr and 'agy' in r.stderr, r.stderr
     write_models()
     for bad in [[], ['boss'], ['lead', '--for', 'vim'], ['lead', '--for'], ['a-b'], ['lead', 'x', 'y']]:
         r = model(*bad)
@@ -1011,22 +1081,37 @@ exec(sys.stdin.read())
     # mergecraft start resolves the override in its target worktree: the cwd, a path or an Orca selector.
     git('config', '--local', 'mergecraft.reviewer', 'codex/m-rev/e-rev', cwd=fresh)
     git('config', '--local', 'mergecraft.builder', 'claude/m-b/e-b', cwd=fresh)
+    git('config', '--local', 'mergecraft.tester', 'agy/org/m-t/e-t', cwd=fresh)
     fenv['MERGECRAFT_NEW_PATH'] = str(linked)   # what `orca worktree show` answers
-    for role, want in [('reviewer', ['codex', '--model', 'm-rev', '--effort', 'e-rev']), ('builder', ['claude', '--model', 'm-b', '--effort', 'e-b'])]:
+    for role, want in [('reviewer', ['codex', '--model', 'm-rev', '--effort', 'e-rev']),
+                       ('builder', ['claude', '--model', 'm-b', '--effort', 'e-b']),
+                       ('tester', ['antigravity', '--model', 'org/m-t', '--effort', 'e-t'])]:
         req.write_text(head(role))
         for cwd, extra, sel in [(linked, [], 'current'), (sandbox, [str(linked)], 'path:' + str(linked)),
                                 (sandbox, [str(linked / 'sub')], 'path:' + str(linked)), (sandbox, ['id:wt-2'], 'id:wt-2')]:
             r, calls, _ = mergecraft_cmd(['start', role, str(req), *extra], cwd)
             assert r.returncode == 0 and calls[-1][2:8] == ['--agent', *want] and value(calls[-1], '--worktree') == sel, (role, extra, r.stderr, calls)
+        # MERGECRAFT_<ROLE> beats the worktree's git config in mergecraft start, for both antigravity and agy.
+        for agy_name in ['antigravity', 'agy']:
+            r, calls, _ = mergecraft_cmd(['start', role, str(req)], linked,
+                                         extra_env={f'MERGECRAFT_{role.upper()}': f"{agy_name}/org/m 'env'/e-env"})
+            assert r.returncode == 0 and calls[-1][2:8] == ['--agent', 'antigravity', '--model', "org/m 'env'", '--effort', 'e-env'], (role, agy_name, calls)
+        # Empty MERGECRAFT_<ROLE> falls through to the worktree's git config.
+        r, calls, _ = mergecraft_cmd(['start', role, str(req)], linked, extra_env={f'MERGECRAFT_{role.upper()}': ''})
+        assert r.returncode == 0 and calls[-1][2:8] == ['--agent', *want], (role, calls)
         r, calls, _ = mergecraft_cmd(['start', role, str(req)], sandbox)   # another target: models.conf
         assert r.returncode == 0 and value(calls[-1], '--model') == MODELS[role.upper()][0], (r.stderr, calls)
+    req.write_text(head('builder'))
     for bad in ['codex/m-rev', 'vim/m/e']:
         git('config', '--local', 'mergecraft.builder', bad, cwd=fresh)
         r, calls, _ = mergecraft_cmd(['start', 'builder', str(req)], linked)
         assert r.returncode != 0 and not calls and not r.stdout, (bad, r.stderr, calls)
+    for bad_env in ['antigravity/m', 'antigravity//e', '/m/e', 'antigravity/m/', 'vim/m/e']:
+        r, calls, _ = mergecraft_cmd(['start', 'builder', str(req)], linked, extra_env={'MERGECRAFT_BUILDER': bad_env})
+        assert r.returncode != 0 and not calls and not r.stdout and ('MERGECRAFT_BUILDER' in r.stderr or 'unknown agent' in r.stderr), (bad_env, r.stderr, calls)
     git('config', '--local', '--remove-section', 'mergecraft', cwd=fresh)
     fenv['MERGECRAFT_NEW_PATH'] = str(wt_path)
-    print('PASS: mergecraft start passes the override of its target worktree (cwd, path, Orca selector) for claude and codex; bad values stop before Orca')
+    print('PASS: mergecraft start passes MERGECRAFT_<ROLE> or target worktree git config (cwd, path, Orca selector) for claude, codex and antigravity/agy; bad values stop before Orca')
 
     # Extension: a new role is its role file plus three models.conf lines; no other file changes.
     copy, home2 = sandbox / 'copy', sandbox / 'home2'
@@ -1039,14 +1124,18 @@ exec(sys.stdin.read())
     (copy / 'agents/mergecraft/scribe.md').write_text('# Mergecraft — Scribe\n\nTest the change.\n')
     (copy / 'agents/mergecraft/scribe-request.template.md').write_text(head('scribe'))
     with (copy / 'mergecraft/models.conf').open('a') as f:
-        f.write('SCRIBE_AGENT=codex\nSCRIBE_MODEL=t-test\nSCRIBE_EFFORT=e-test\n')
+        f.write('SCRIBE_AGENT=antigravity\nSCRIBE_MODEL=t-test\nSCRIBE_EFFORT=e-test\n')
     assert roles_and_skills(copy) == roles_and_skills(REPO) | {'scribe'}
     r, calls, _ = mergecraft_cmd(['model', 'scribe'], sandbox, copy, home2)
-    assert r.returncode == 0 and r.stdout.split() == ['codex', '-m', 't-test', '-c', 'model_reasoning_effort=e-test'], (r.stdout, r.stderr)
+    assert r.returncode == 0 and r.stdout.split() == ['agy', '--model', 't-test', '--effort', 'e-test'], (r.stdout, r.stderr)
     req.write_text(head('scribe'))
     r, calls, _ = mergecraft_cmd(['start', 'scribe', str(req)], sandbox, copy, home2)
-    assert r.returncode == 0 and calls == [['orchestration', 'worker-start', '--agent', 'codex', '--model', 't-test',
+    assert r.returncode == 0 and calls == [['orchestration', 'worker-start', '--agent', 'antigravity', '--model', 't-test',
                                             '--effort', 'e-test', '--worktree', 'current', '--spec-file', str(req), '--json']], (r.stderr, calls)
+    r, calls, _ = mergecraft_cmd(['start', 'scribe', str(req)], sandbox, copy, home2,
+                                 extra_env={'MERGECRAFT_SCRIBE': 'agy/t-env/e-env'})
+    assert r.returncode == 0 and calls == [['orchestration', 'worker-start', '--agent', 'antigravity', '--model', 't-env',
+                                            '--effort', 'e-env', '--worktree', 'current', '--spec-file', str(req), '--json']], (r.stderr, calls)
     (copy / 'agents/mergecraft/scribe.md').unlink()
     r, calls, _ = mergecraft_cmd(['start', 'scribe', str(req)], sandbox, copy, home2)
     assert r.returncode != 0 and not calls and 'role file' in r.stderr, (r.stderr, calls)
@@ -1154,7 +1243,7 @@ for flags in ['mergecraft start reviewer <request-path>', 'mergecraft start test
               'mergecraft start --keep-open builder <request-path>',
               '--command "$(mergecraft model builder)"']:
     assert flags in lead, flags
-assert not re.search(r'--agent \w|--command "?(claude|codex)\b', lead), 'agent started without models.conf'
+assert not re.search(r'--agent \w|--command "?(claude|codex|agy|antigravity)\b', lead), 'agent started without models.conf'
 for name, text in code.items():
-    assert not re.search(r'--command "?(claude|codex)\b', text), ('launcher hard-codes an agent', name)
+    assert not re.search(r'--command "?(claude|codex|agy|antigravity)\b', text), ('launcher hard-codes an agent', name)
 print('PASS: role models and efforts live only in models.conf; the Lead starts agents with mergecraft start/model')

@@ -40,7 +40,7 @@ Với thay đổi cần Reviewer độc lập, Builder soát kế hoạch một 
 
 ## Cài đặt
 
-Để mở layout, thêm repo Git vào Orca và bảo đảm có thể gọi Git, zsh, Python 3 và CLI `orca` qua PATH. Cấu hình và đăng nhập các CLI được chọn cho từng vai trò (mặc định là Claude và Codex). Thêm `~/.local/bin` vào PATH để gọi lệnh `mergecraft`. Chạy trình cài đặt từ thư mục gốc của repo. Nếu cài bằng link, hãy giữ lại bản checkout đó. Tracker là plugin tùy chọn, cần Orca từ 1.4.311 trở lên và quyền nạp plugin. [Hướng dẫn bật Tracker](README.md#optional-orca-tracker)
+Để mở layout, thêm repo Git vào Orca và bảo đảm có thể gọi Git, zsh, Python 3 và CLI `orca` qua PATH. Cấu hình và đăng nhập các CLI được chọn cho từng vai trò (mặc định là Claude và Codex, hoặc Antigravity `agy` nếu cấu hình). Thêm `~/.local/bin` vào PATH để gọi lệnh `mergecraft`. Chạy trình cài đặt từ thư mục gốc của repo. Nếu cài bằng link, hãy giữ lại bản checkout đó. Tracker là plugin tùy chọn, cần Orca từ 1.4.311 trở lên và quyền nạp plugin. [Hướng dẫn bật Tracker](README.md#optional-orca-tracker)
 
 ```sh
 ./install.sh                         # tạo liên kết tới bản checkout này
@@ -64,7 +64,7 @@ mergecraft track [worktree]                          # tracker ngay trong termin
 mergecraft start [--keep-open] <role> <request.md> [worktree]   # mở worker mới cho một vai trò; Reviewer chỉ sau khi bạn đồng ý; --keep-open giữ worker mở sau khi báo kết quả (Builder thứ hai)
 mergecraft ls [-r repo]                              # liệt kê worktree
 mergecraft set-status <status> [worktree]            # đổi dòng Status trong plan; từ chối bước chuyển không hợp lệ (không có status: in bảng)
-mergecraft model <role> [--for cli|worker-start]     # in lệnh agent hoặc cờ worker-start của một vai trò trong worktree này (xem phần Model)
+mergecraft model <role> [--for cli|worker-start]     # in lệnh agent hoặc cờ worker-start của một vai trò: MERGECRAFT_<ROLE>, git config, rồi models.conf (xem phần Model)
 mergecraft status                                    # kiểm tra link cài đặt
 ```
 
@@ -89,7 +89,7 @@ Nếu bật [Mergecraft Tracker](README.md#optional-orca-tracker), bấm **Merge
 
 Tracker hiển thị trạng thái trực tiếp của từng agent trong worktree, cùng thanh **Agents** có thể thu gọn và mở rộng để xem các agent đang hoạt động trong khi nút **Next** luôn hiện. Bấm vào tên worktree để mở worktree đó, bấm vào chip agent để chuyển đến pane tương ứng, hoặc bấm **Next** để lần lượt đến các agent đang cần bạn.
 
-Bạn giao việc → Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Reviewer** (hoặc Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Codex và Claude do bạn tự chọn/chuyển trong Orca; Mergecraft không chọn tài khoản.
+Bạn giao việc → Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Reviewer** (hoặc Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Claude, Codex và Antigravity do bạn tự chọn/chuyển trong Orca; Mergecraft không chọn tài khoản.
 
 Quy tắc của từng vai trò chỉ nằm trong các file tiếng Anh, file này không chép lại:
 
@@ -122,21 +122,25 @@ Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả l�
 
 - Thêm skill: tạo thư mục `skills/<tên>/` có `SKILL.md` (frontmatter `name` trùng tên thư mục, có `description`) và `agents/openai.yaml` khai báo `allow_implicit_invocation` cho Codex.
 - Thêm vai trò: tạo `agents/mergecraft/<role>.md` mở đầu bằng `# Mergecraft — <Role>`; vai trò nào được mở từ một request (mọi vai trò trừ Lead) cần thêm `agents/mergecraft/<role>-request.template.md` có dòng đầu là `Read ~/.agents/mergecraft/<role>.md before anything else.`; thêm ba dòng `<ROLE>_AGENT/_MODEL/_EFFORT` vào `models.conf`, rồi viết vào `lead.md` khi nào Lead gọi nó bằng `mergecraft start <role> <request>`.
-- Thêm CLI agent: thêm một nhánh trong `agent_flags` của `bin/mergecraft`.
+- Thêm CLI agent: thêm nhánh trong `agent_bin` và `agent_flags` của `bin/mergecraft` để ánh xạ tên adapter sang tệp thực thi CLI cùng cờ model/effort, và thêm nhánh khởi động Lead trong `mergecraft/layout.sh` nếu CLI đó dùng cho Lead.
 
 `tests/verify_mergecraft.py` báo lỗi nếu thiếu một trong các phần trên.
 
 ## Model
 
-`~/.orca/mergecraft/models.conf` giữ agent, model và effort mặc định của từng vai trò. Muốn đổi riêng một vai trò, đặt `mergecraft.<role>` thành `<agent>/<model>/<effort>` (agent là `claude` hoặc `codex`) bằng `git config`; git đọc giá trị trong worktree, mức hẹp nhất thắng:
+`~/.orca/mergecraft/models.conf` giữ agent, model và effort mặc định của từng vai trò. Các adapter `<agent>` được hỗ trợ gồm `claude`, `codex` và `antigravity` (`agy` cũng được chấp nhận làm bí danh và chuẩn hóa về `antigravity`). Trong các pane terminal (`mergecraft model <role>` / `--for cli`), `antigravity` chạy `agy --model <model> --effort <effort>`; khi mở worker qua `mergecraft start` (`--for worker-start`), lệnh truyền `--agent antigravity --model <model> --effort <effort>` cho Orca. Khi ghép `<model>` với `<effort>`, hãy dùng mã model gốc từ `orca agent models --agent antigravity` (không dùng bí danh CLI đã gắn sẵn hậu tố effort).
+
+Muốn ghi đè riêng một vai trò mà không sửa `models.conf`, đặt biến môi trường `MERGECRAFT_<ROLE>` hoặc `mergecraft.<role>` trong `git config` thành `<agent>/<model>/<effort>` theo thứ tự ưu tiên từ cao xuống thấp:
 
 | Mức | Lệnh |
 |---|---|
+| Biến môi trường (lệnh/shell hiện tại) | `MERGECRAFT_BUILDER=<agent>/<model>/<effort> mergecraft ...` (chưa đặt hoặc `""` sẽ chuyển xuống mức sau; giá trị khác rỗng nhưng sai định dạng bị từ chối ngay) |
 | Task (worktree này) | `git config --worktree mergecraft.builder <agent>/<model>/<effort>`; cần bật `git config extensions.worktreeConfig true` một lần cho mỗi repo |
 | Repo (mọi worktree của nó) | `git config --local mergecraft.builder <agent>/<model>/<effort>` |
 | Máy (mọi repo) | `git config --global mergecraft.builder <agent>/<model>/<effort>` |
+| Mặc định (`models.conf`) | `<ROLE>_AGENT`, `<ROLE>_MODEL` và `<ROLE>_EFFORT` trong `~/.orca/mergecraft/models.conf` |
 
-Muốn quay về thì chạy `git config --unset` với cùng cờ mức. Chạy `mergecraft model <role>` trong một worktree để xem vai trò đó đang dùng gì; giá trị không đủ ba phần hoặc agent chưa có adapter sẽ bị từ chối. Lead và pane Builder nhận lệnh lúc mở layout (Lead nhận pane đó bằng `worker-start --terminal`, lệnh này không đi kèm được `--model` hay `--effort`), nên thay đổi chỉ tới hai pane này sau khi chạy lại `mergecraft open`; vai trò mở bằng `mergecraft start` dùng giá trị mới ngay. Lead chạy Claude nạp `lead.md` làm system prompt; Lead chạy Codex nhận lời nhắc đầu tiên bảo đọc file đó.
+Để bỏ ghi đè biến môi trường, dùng `unset` (hoặc `MERGECRAFT_<ROLE>=""`); với `git config`, chạy `git config --unset` kèm cùng cờ mức để quay về mức sau. Chạy `mergecraft model <role>` trong một worktree để xem vai trò đó đang dùng gì; giá trị không đủ ba phần hoặc agent chưa có adapter sẽ bị từ chối. Lead và pane Builder nhận lệnh lúc mở layout (Lead nhận pane đó bằng `worker-start --terminal`, lệnh này không đi kèm được `--model` hay `--effort`), nên thay đổi chỉ tới hai pane này sau khi chạy lại `mergecraft open`; vai trò mở bằng `mergecraft start` dùng giá trị mới ngay. Lead chạy Claude nạp `lead.md` làm system prompt; Lead chạy Codex nhận lời nhắc đầu tiên bảo đọc file đó, còn Lead chạy Antigravity nhận cùng lời nhắc đầu tiên qua `--prompt-interactive`.
 
 Để dùng profile Codex `mergecraft-builder` đã có cho pane Builder, tạo liên kết `${XDG_CONFIG_HOME:-$HOME/.config}/mergecraft/builder-bin/node` trỏ tới tệp thực thi Node tương thích. Chỉ dùng thư mục này cho Node. Từ lần chạy `mergecraft open` hoặc `mergecraft new` tiếp theo, Builder chạy Codex sẽ dùng Node đó và `-p mergecraft-builder` nếu tài khoản Orca của pane có tệp `mergecraft-builder.config.toml`. Xóa liên kết Node để khôi phục cách chạy mặc định.
 

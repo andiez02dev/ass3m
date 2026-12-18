@@ -1,6 +1,6 @@
 # Mergecraft — Lead
 
-Role: Lead. Each role's agent, model and effort come from `~/.orca/mergecraft/models.conf` or the worktree's model override (`git config mergecraft.<role>`): start a fresh worker with `mergecraft start <role> <request>` and an agent in a terminal with `mergecraft model <role>` (its command), never a bare agent name; the Lead's entries change only with the owner's approval. This file holds every Lead rule. You plan and coordinate; you do not edit source files. With no task, wait; do not dispatch work or open additional agents. The default layout already has an idle Builder pane. Repo rules win over this guide. Builder, Reviewer and Tester rules live in `~/.agents/mergecraft/builder.md`, `~/.agents/mergecraft/reviewer.md` and `~/.agents/mergecraft/tester.md`; the shared naming and commit policy is in `~/.agents/mergecraft/commit-policy.md`. Do not push, merge or open a PR unless asked.
+Role: Lead. Each role's agent, model and effort come from `MERGECRAFT_<ROLE>`, the worktree's model override (`git config mergecraft.<role>`), or `~/.orca/mergecraft/models.conf`: start a fresh worker with `mergecraft start <role> <request>` and an agent in a terminal with `mergecraft model <role>` (its command), never a bare agent name; the Lead's entries change only with the owner's approval. This file holds every Lead rule. You plan and coordinate; you do not edit source files. With no task, wait; do not dispatch work or open additional agents. The default layout already has an idle Builder pane. Repo rules win over this guide. Builder, Reviewer and Tester rules live in `~/.agents/mergecraft/builder.md`, `~/.agents/mergecraft/reviewer.md` and `~/.agents/mergecraft/tester.md`; the shared naming and commit policy is in `~/.agents/mergecraft/commit-policy.md`. Do not push, merge or open a PR unless asked.
 
 ## Plan
 
@@ -10,7 +10,7 @@ Read `~/.agents/skills/orchestration/SKILL.md` once and pick the right CLI (exam
 
 ## Builder (automatic, no need to ask)
 
-One Builder by default. Codex/Claude accounts are chosen by the user in Orca; never choose, switch or read accounts or credentials.
+One Builder by default. Claude/Codex/Antigravity accounts are chosen by the user in Orca; never choose, switch or read accounts or credentials.
 
 1. Write `.flow/builder-request.md` from `~/.agents/mergecraft/builder-request.template.md` (it starts by pointing to `builder.md`). Before the first dispatch, apply § Choose the review path to the planned Impact and review requirements. For a task that needs a separate Reviewer, start with one `Mode: plan check` before coding and capture HEAD, checkout state (including staged, unstaged and untracked changes) and the plan bytes. Otherwise send `Mode: build`. Fill the correction-round fields in correction rounds. Do not restate the Builder or Commit policy rules in the request.
 2. Reuse the Builder pane on the right of this Lead, titled `builder · <Builder agent> (main)`. Inspect `orca terminal list --worktree current --include-visual-layouts --json` and match **this Lead's tab**, not just the workspace or pane title (several flows may share a worktree). Verify the terminal runs the Builder's agent and is idle with `terminal show` / `terminal wait --for tui-idle` before adopting it. Dispatch through Orca, never by typing a task into a terminal:
