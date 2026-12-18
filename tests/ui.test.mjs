@@ -5,9 +5,30 @@ import http from 'node:http'
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { CONTENT_SECURITY_POLICY, createUiServer, openBrowser } from '../mergecraft/ui/server.mjs'
+
+const fixtureHome = await mkdtemp(join(tmpdir(), 'mergecraft-fixture-home-'))
+after(() => rm(fixtureHome, { recursive: true, force: true }))
+const hookConfig = {
+  GIT_CONFIG_COUNT: '1',
+  GIT_CONFIG_KEY_0: 'core.hooksPath',
+  GIT_CONFIG_VALUE_0: '/dev/null'
+}
+Object.assign(process.env, hookConfig, {
+  HOME: fixtureHome,
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null'
+})
+
+test('fixture Git uses a disposable HOME and disables hooks', () => {
+  const hooksPath = execFileSync('git', ['config', '--get', 'core.hooksPath'], {
+    cwd: fixtureHome,
+    encoding: 'utf8'
+  }).trim()
+  assert.deepEqual([process.env.HOME, hooksPath], [fixtureHome, '/dev/null'])
+})
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(TEST_DIR, '..')
@@ -26,6 +47,7 @@ const TINY_PNG = Buffer.from(
 
 function isolatedGitEnv(home) {
   return {
+    ...hookConfig,
     PATH: process.env.PATH,
     HOME: home,
     GIT_CONFIG_NOSYSTEM: '1',
@@ -306,6 +328,8 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
 
   // Reviews detail endpoint on wt-10
   const wt10Id = byName('wt-10').id
+  const misnamed = join(wt10, '.flow/review-2.md')
+  await writeFile(misnamed, makeReview(wt10Head, 'PASS', 'Reviewer'))
   const revList = await httpRequest(ui.port, `/api/worktrees/${wt10Id}/reviews`)
   assert.equal(revList.status, 200)
   assert.equal(revList.json.latest, 'review-r10.md')
@@ -316,6 +340,8 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
       ['review-r9.md', 9, 'CHANGES', false]
     ]
   )
+
+  await rm(misnamed)
 
   const r10Detail = await httpRequest(ui.port, `/api/worktrees/${wt10Id}/reviews/review-r10.md`)
   assert.equal(r10Detail.status, 200)

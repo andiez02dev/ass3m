@@ -12,15 +12,26 @@ If you already use coding agents, the work between sessions adds up. You have to
 - **Know when a review is stale.** A review PASS is tied to a commit SHA. Add a commit after review and that PASS no longer applies. The local `mergecraft set-status review-pass` check also requires a clean checkout and a report with no blocking findings.
 - **Pick up a task where you left it.** Use [Orca Tracker](#optional-orca-tracker) to see which agent needs you and jump to its pane. Use `mergecraft ui` to read plans, review rounds, test reports, and screenshots in your browser. The files live under `.flow/` in the worktree and stay out of your PR diff.
 
+## Flow
+
+1. **Intake** — The Tech Lead clarifies the task and records decisions.
+2. **Plan** — The Tech Lead defines the scope, acceptance and checks.
+3. **Build** — The Builder implements and commits the change.
+4. **Verify** — The Builder records checks and the QA Tester records running-app evidence when needed.
+5. **Review** — The Code Reviewer or Tech Lead records a verdict for the commit.
+6. **Ship** — The Tech Lead prepares the PR and asks for approval before pushing or opening it.
+
+See [Handoffs and recovery](docs/handoffs.md) for the records and gates at each stage.
+
 ## From plan to pull request
 
 Say a checkout request times out after placing an order. Retrying should return the existing order, but today it creates a duplicate.
 
-1. **Lead** records the expected behavior and checks in `.flow/plan.md`. **Builder** fixes it on the task branch and runs the checks.
-2. **Tester**, if needed, reproduces the bug or verifies the fix in the running app and saves the evidence. **Reviewer** checks the commit and records the verdict. Lead can review small, low-risk changes directly and asks before opening an independent Reviewer.
+1. **Tech Lead** records the expected behavior and checks in `.flow/plan.md`. **Builder** fixes it on the task branch and runs the checks.
+2. **QA Tester**, if needed, reproduces the bug or verifies the fix in the running app and saves the evidence. **Code Reviewer** checks the commit and records the verdict. Tech Lead can review small, low-risk changes directly and asks before opening an independent Code Reviewer.
 3. **You** read the result and decide whether to approve the push and PR. If the Builder commits another fix first, the old PASS no longer covers the new commit.
 
-[![Mergecraft in Orca with Lead and Builder sessions and the Tracker panel showing two worktrees](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
+[![Mergecraft in Orca with Tech Lead and Builder sessions and the Tracker panel showing two worktrees](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
 
 ## Try it on one task
 
@@ -30,17 +41,17 @@ Say a checkout request times out after placing an order. Retrying should return 
 mergecraft new fix-checkout-retry
 ```
 
-This opens a task worktree with a Lead and a Builder pane. Give the Lead the bug and what should happen after the fix.
+This opens a task worktree with a Tech Lead and a Builder pane. Give the Tech Lead the bug and what should happen after the fix.
 
 ## Roles
 
-- **Lead** (`layout.sh`): writes `.flow/plan.md`, starts the Builder automatically, **asks you before every Reviewer**, writes `.flow/pr.md` after PASS and asks before push/PR. Rules: [`agents/mergecraft/lead.md`](agents/mergecraft/lead.md).
-- **Builder**: builds, runs Verify, commits logical changes. Rules: [`agents/mergecraft/builder.md`](agents/mergecraft/builder.md).
-- **Tester** (on demand): runs end-to-end cases or reproduces a reported bug. [Tester rules](agents/mergecraft/tester.md) For Playwright CLI and Maestro setup, see the [E2E toolset guide](agents/mergecraft/e2e/README.md).
-- **Reviewer** (fresh session): reviews the diff, reuses valid Builder evidence and runs risk-focused checks with `scoped-verify`. Rules: [`agents/mergecraft/reviewer.md`](agents/mergecraft/reviewer.md).
+- **Tech Lead** (`lead`): writes `.flow/plan.md`, starts the Builder automatically, **asks you before every Code Reviewer**, writes `.flow/pr.md` after PASS and asks before push/PR. Rules: [`agents/mergecraft/lead.md`](agents/mergecraft/lead.md).
+- **Builder** (`builder`): builds, runs Verify, commits logical changes. Rules: [`agents/mergecraft/builder.md`](agents/mergecraft/builder.md).
+- **QA Tester** (`tester`, on demand): runs end-to-end cases or reproduces a reported bug. [QA Tester rules](agents/mergecraft/tester.md) For Playwright CLI and Maestro setup, see the [E2E toolset guide](agents/mergecraft/e2e/README.md).
+- **Code Reviewer** (`reviewer`, fresh session): reviews the diff, reuses valid Builder evidence and runs risk-focused checks with `scoped-verify`. Rules: [`agents/mergecraft/reviewer.md`](agents/mergecraft/reviewer.md).
 - **Naming and commit policy** (all roles): [`agents/mergecraft/commit-policy.md`](agents/mergecraft/commit-policy.md).
 
-The Lead keeps private notes outside every repo: a cross-repo lessons file (`~/.agents/mergecraft-lessons.md`) and one profile per repo with its environment, Verify and Scoped checks (`~/.agents/mergecraft-repos/<repo folder name>.md`, from `agents/mergecraft/repo-profile.template.md`); see `lead.md` § Plan and § Lessons. It also orders `.flow/pr.md` for review (§ Finish after PASS).
+The Tech Lead keeps private notes outside every repo: a cross-repo lessons file (`~/.agents/mergecraft-lessons.md`) and one profile per repo with its environment, Verify and Scoped checks (`~/.agents/mergecraft-repos/<repo folder name>.md`, from `agents/mergecraft/repo-profile.template.md`); see `lead.md` § Plan and § Lessons. It also orders `.flow/pr.md` for review (§ Finish after PASS).
 
 `agents/AGENTS.md` supplies the shared rules when Claude and Codex use the installed instruction links. It points each Mergecraft role to `~/.agents/mergecraft/<role>.md` and points agents choosing a new worktree name to the shared naming policy. Each rule lives in one file; `tests/verify_mergecraft.py` fails if a moved rule is copied into another.
 
@@ -85,7 +96,7 @@ mergecraft new FNX-60-prevent-duplicate-invitations [-b base] [-r repo]  # creat
 mergecraft open [worktree]                            # open Mergecraft in a task worktree; worktree = name from `mergecraft ls` or path, default cwd
 mergecraft track [worktree]                           # tracker in this terminal
 mergecraft ui [--port <port>] [--no-open]             # local Web UI dashboard for this repo (127.0.0.1, default port 4173)
-mergecraft start [--keep-open] <role> <request.md> [worktree]   # fresh worker for a role; the Reviewer only after you approved the round; --keep-open keeps it open after it reports (a second Builder)
+mergecraft start [--keep-open] <role> <request.md> [worktree]   # fresh worker for a role; the Code Reviewer only after you approved the round; --keep-open keeps it open after it reports (a second Builder)
 mergecraft ls [-r repo]                               # worktrees of the current repo (all repos outside one)
 mergecraft set-status <status> [worktree]             # change the plan's Status line; refuses moves the flow does not allow (no status: list them)
 mergecraft model <role> [--for cli|worker-start]      # a role's agent command or worker-start flags for this worktree: MERGECRAFT_<ROLE>, git config, else models.conf (see Models)
@@ -100,7 +111,7 @@ For a task without a ticket, use a name such as `mergecraft new explain-model-se
 
 `mergecraft ui` starts the zero-dependency Mergecraft Console bound strictly to `127.0.0.1` (default port `4173`; pass `--port 0` for an ephemeral OS port or `--no-open` to skip opening the browser). It lists all worktrees of the current Git repository with live SSE refresh and lets you inspect each worktree's `.flow/plan.md`, numbered review rounds (`.flow/review-r<n>.md`), test reports and `.flow/test/` raster screenshots, and effective role configurations (`MERGECRAFT_<ROLE>`, `git config`, `models.conf`). Use **Models & Roles** to preview and save changes at worktree, repository, machine, or fallback scope. **Guides & Rules** shows installed Mergecraft instructions and templates. **Doctor & Hygiene** checks the installation and can delete local branches already merged into `main` after confirmation, provided no worktree has the branch checked out.
 
-The default opens one terminal tab with the Lead on the left and an idle Builder on the right. The terminal tracker appears below the Lead when the plugin is unavailable. When a task is ready, the Lead adopts that same Builder pane through orchestration; it does not open a separate Builder tab. Opening the layout starts both CLIs but dispatches no task. The Reviewer (and any second Builder) starts as a fresh worker with `mergecraft start`, the Reviewer only after your consent; a second Builder gets `--keep-open` so it stays open for fixes, the Reviewer closes after it reports. The Lead starts the on-demand Tester with `mergecraft start tester <request-path>`. The request comes from `~/.agents/mergecraft/<role>-request.template.md`; its first line must be `Read ~/.agents/mergecraft/<role>.md before anything else.`
+The default opens one terminal tab with the Tech Lead on the left and an idle Builder on the right. The terminal tracker appears below the Tech Lead when the plugin is unavailable. When a task is ready, the Tech Lead adopts that same Builder pane through orchestration; it does not open a separate Builder tab. Opening the layout starts both CLIs but dispatches no task. The Code Reviewer (and any second Builder) starts as a fresh worker with `mergecraft start`, the Code Reviewer only after your consent; a second Builder gets `--keep-open` so it stays open for fixes, the Code Reviewer closes after it reports. The Tech Lead starts the on-demand QA Tester with `mergecraft start tester <request-path>`. The request comes from `~/.agents/mergecraft/<role>-request.template.md`; its first line must be `Read ~/.agents/mergecraft/<role>.md before anything else.`
 
 Bundled skills: `scoped-verify`, `verification-before-completion`, `tdd`, `diagnosing-bugs`. `orchestration`/`orca-cli` come with Orca. Claude/Codex/Antigravity accounts are chosen by you in Orca; the flow never picks accounts. Repo rules always win over this flow.
 
@@ -125,8 +136,8 @@ When your installed launcher includes this change, `mergecraft new` and `mergecr
 
 ## Extend
 - **Skill**: add `skills/<name>/` with `SKILL.md` (frontmatter `name: <name>` and a `description`) and `agents/openai.yaml` with its Codex policy (`allow_implicit_invocation: true` so Codex may load it whenever it fits, which every bundled skill uses; `false` only for a skill that must be invoked as `$name`). `./install.sh` links every skill folder.
-- **Role**: add `agents/mergecraft/<role>.md` opening with `# Mergecraft — <Role>`; for a role started from a request (every role but the Lead), `agents/mergecraft/<role>-request.template.md` whose first line is `Read ~/.agents/mergecraft/<role>.md before anything else.`; three lines `<ROLE>_AGENT/_MODEL/_EFFORT` in `mergecraft/models.conf`, and the sentences in `lead.md` that say when the Lead calls it with `mergecraft start <role> <request>`.
-- **Agent CLI**: branches in `agent_bin` and `agent_flags` in `bin/mergecraft` mapping its adapter name to its terminal binary and model/effort flags, plus a Lead startup branch in `mergecraft/layout.sh` if the CLI can run the Lead.
+- **Role**: add `agents/mergecraft/<role>.md` opening with `# Mergecraft — <Role>`, where the title names the role key with up to one qualifier before it (for example, `# Mergecraft — Code Reviewer` for `reviewer`); for a role started from a request (every role but the Tech Lead), `agents/mergecraft/<role>-request.template.md` whose first line is `Read ~/.agents/mergecraft/<role>.md before anything else.`; three lines `<ROLE>_AGENT/_MODEL/_EFFORT` in `mergecraft/models.conf`, and the sentences in `lead.md` that say when the Tech Lead calls it with `mergecraft start <role> <request>`.
+- **Agent CLI**: branches in `agent_bin` and `agent_flags` in `bin/mergecraft` mapping its adapter name to its terminal binary and model/effort flags, plus a Tech Lead startup branch in `mergecraft/layout.sh` if the CLI can run the Tech Lead.
 
 `tests/verify_mergecraft.py` fails when a role lacks its role file, request template or config lines, or a skill lacks its frontmatter or policy.
 
@@ -143,7 +154,7 @@ To override one role without editing `models.conf`, set `MERGECRAFT_<ROLE>` in t
 | Machine (every repo) | `git config --global mergecraft.builder <agent>/<model>/<effort>` |
 | Default (`models.conf`) | `<ROLE>_AGENT`, `<ROLE>_MODEL` and `<ROLE>_EFFORT` in `~/.orca/mergecraft/models.conf` |
 
-Clear an exported `MERGECRAFT_<ROLE>` with `unset` (or `MERGECRAFT_<ROLE>=""`), and `git config --unset` with the same level flag goes back to the next level. `mergecraft model <role>`, run in a worktree, prints what it resolves to; a value without three parts or an agent without an adapter is refused. The Lead and the Builder pane take their command when the layout opens (the Lead adopts that pane with `worker-start --terminal`, which cannot take `--model` or `--effort`), so a change reaches them only after `mergecraft open` again; a role started with `mergecraft start` picks it up at once. A Claude Lead loads `lead.md` as its system prompt; a Codex Lead gets an initial prompt to read it, and an Antigravity Lead gets `--prompt-interactive` with the same initial prompt.
+Clear an exported `MERGECRAFT_<ROLE>` with `unset` (or `MERGECRAFT_<ROLE>=""`), and `git config --unset` with the same level flag goes back to the next level. `mergecraft model <role>`, run in a worktree, prints what it resolves to; a value without three parts or an agent without an adapter is refused. The Tech Lead and the Builder pane take their command when the layout opens (the Tech Lead adopts that pane with `worker-start --terminal`, which cannot take `--model` or `--effort`), so a change reaches them only after `mergecraft open` again; a role started with `mergecraft start` picks it up at once. A Claude Tech Lead loads `lead.md` as its system prompt; a Codex Tech Lead gets an initial prompt to read it, and an Antigravity Tech Lead gets `--prompt-interactive` with the same initial prompt.
 
 To use an existing `mergecraft-builder` Codex profile in the Builder pane, link a compatible Node executable at `${XDG_CONFIG_HOME:-$HOME/.config}/mergecraft/builder-bin/node`. Keep that directory dedicated to Node. On the next `mergecraft open` or `mergecraft new`, a Codex Builder will use that Node and `-p mergecraft-builder` if its Orca account contains `mergecraft-builder.config.toml`. Removing the Node link restores the default launch.
 

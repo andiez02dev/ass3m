@@ -1,10 +1,29 @@
 import { execFileSync } from 'node:child_process'
-import { test } from 'node:test'
+import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import activate, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
+
+const fixtureHome = await mkdtemp(join(tmpdir(), 'mergecraft-fixture-home-'))
+after(() => rm(fixtureHome, { recursive: true, force: true }))
+Object.assign(process.env, {
+  HOME: fixtureHome,
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_COUNT: '1',
+  GIT_CONFIG_KEY_0: 'core.hooksPath',
+  GIT_CONFIG_VALUE_0: '/dev/null'
+})
+
+test('fixture Git uses a disposable HOME and disables hooks', () => {
+  const hooksPath = execFileSync('git', ['config', '--get', 'core.hooksPath'], {
+    cwd: fixtureHome,
+    encoding: 'utf8'
+  }).trim()
+  assert.deepEqual([process.env.HOME, hooksPath], [fixtureHome, '/dev/null'])
+})
 
 test('one phase per local worktree, including selection from a second layout', async t => {
   const root = await mkdtemp(join(tmpdir(), 'mergecraft-'))
@@ -585,6 +604,17 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
     ['base', false, true, 'Review outdated'], ['current', true, false, 'Review passed']
   ])
   assert.equal(status, 'Mergecraft · Review passed')
+
+  const firstRound = join(task, '.flow/review-r1.md')
+  const misnamed = join(task, '.flow/review-2.md')
+  await writeFile(firstRound, evidence(head(task), 'CHANGES'))
+  await tick()
+  assert.equal(row('current').label, 'Review unverified')
+  await writeFile(misnamed, evidence(head(task)))
+  await tick()
+  assert.equal(row('current').label, 'Review unverified')
+  await rm(misnamed)
+  await rm(firstRound)
 
   await writeFile(join(task, '.flow/review-r9.md'), evidence(head(task)))
   review = join(task, '.flow/review-r10.md')

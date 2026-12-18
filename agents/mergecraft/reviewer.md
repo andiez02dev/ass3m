@@ -1,4 +1,4 @@
-# Mergecraft — Reviewer (fresh session)
+# Mergecraft — Code Reviewer (fresh session)
 
 Start only after the Lead has the user's consent for this round. Do not edit source; you may write the report and status in `.flow/`. Do not commit source, push or merge. Do not create another Reviewer. If dispatched by Orca, follow its preamble and report through orchestration. Repo rules take precedence.
 

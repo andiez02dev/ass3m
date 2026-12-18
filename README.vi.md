@@ -8,19 +8,30 @@ Khi dùng nhiều phiên agent, bạn phải chuyển kế hoạch qua lại, t�
 
 ## Vì sao đáng dùng?
 
-- **Giao việc qua lại mà không phải chép lịch sử chat.** Mặc định Claude lập kế hoạch và review, Codex viết mã và kiểm thử. Hai bên đọc tệp trong cùng một worktree. Khi cần sửa, Lead giao lại cho phiên Builder đã quen với thay đổi đó. [Cấu hình từng vai trò](README.md#models).
+- **Giao việc qua lại mà không phải chép lịch sử chat.** Mặc định Claude lập kế hoạch và review, Codex viết mã và kiểm thử. Hai bên đọc tệp trong cùng một worktree. Khi cần sửa, Tech Lead giao lại cho phiên Builder đã quen với thay đổi đó. [Cấu hình từng vai trò](README.md#models).
 - **Biết khi nào kết quả review đã cũ.** PASS gắn với mã SHA của commit. Nếu có commit mới, PASS cũ hết hiệu lực. Lệnh cục bộ `mergecraft set-status review-pass` còn kiểm tra worktree sạch và báo cáo không có lỗi chặn.
 - **Quay lại task đang dở và biết đang chờ ai.** [Orca Tracker](README.md#optional-orca-tracker) cho biết agent nào cần bạn và mở đúng pane. `mergecraft ui` cho xem kế hoạch, các vòng review, báo cáo test và ảnh chụp ngay trên trình duyệt. Các tệp nằm trong `.flow/` của worktree và không xuất hiện trong diff của PR.
+
+## Quy trình
+
+1. **Intake** — Tech Lead làm rõ yêu cầu và ghi lại các quyết định.
+2. **Plan** — Tech Lead xác định phạm vi, tiêu chí chấp nhận và các bước kiểm tra.
+3. **Build** — Builder triển khai và commit thay đổi.
+4. **Verify** — Builder ghi kết quả kiểm tra và QA Tester lưu bằng chứng từ ứng dụng đang chạy khi cần.
+5. **Review** — Code Reviewer hoặc Tech Lead ghi kết luận cho commit được review.
+6. **Ship** — Tech Lead chuẩn bị PR và xin phép trước khi push hoặc mở PR.
+
+Xem [Bàn giao và khôi phục phiên làm việc](docs/handoffs.md) để biết hồ sơ và điều kiện chuyển bước.
 
 ## Từ kế hoạch đến pull request
 
 Ví dụ yêu cầu thanh toán hết thời gian chờ dù đơn hàng đã được tạo. Khi thử lại, app cần trả về đơn cũ, nhưng hiện tại lại tạo thêm một đơn.
 
-1. **Lead** ghi hành vi mong đợi và các bước kiểm tra vào `.flow/plan.md`. **Builder** sửa trên nhánh của task rồi chạy các bước kiểm tra đó.
-2. **Tester**, nếu cần, tái hiện lỗi hoặc xác nhận bản sửa trên app thật và lưu bằng chứng. **Reviewer** kiểm tra commit và ghi kết quả. Lead có thể tự review thay đổi nhỏ, ít rủi ro và hỏi bạn trước khi mở Reviewer độc lập.
+1. **Tech Lead** ghi hành vi mong đợi và các bước kiểm tra vào `.flow/plan.md`. **Builder** sửa trên nhánh của task rồi chạy các bước kiểm tra đó.
+2. **QA Tester**, nếu cần, tái hiện lỗi hoặc xác nhận bản sửa trên app thật và lưu bằng chứng. **Code Reviewer** kiểm tra commit và ghi kết quả. Tech Lead có thể tự review thay đổi nhỏ, ít rủi ro và hỏi bạn trước khi mở Code Reviewer độc lập.
 3. **Bạn** đọc kết quả rồi quyết định có duyệt push và mở PR hay không. Nếu Builder tạo thêm commit trước đó, PASS cũ không còn áp dụng cho commit mới.
 
-[![Mergecraft trong Orca với hai phiên Lead và Builder cùng bảng Tracker hiển thị hai worktree](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
+[![Mergecraft trong Orca với hai phiên Tech Lead và Builder cùng bảng Tracker hiển thị hai worktree](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
 
 ## Thử với một task
 
@@ -30,7 +41,7 @@ Ví dụ yêu cầu thanh toán hết thời gian chờ dù đơn hàng đã đ�
 mergecraft new fix-checkout-retry
 ```
 
-Lệnh mở worktree của task với hai pane Lead và Builder. Hãy nói với Lead lỗi đang xảy ra và hành vi bạn mong đợi sau khi sửa.
+Lệnh mở worktree của task với hai pane Tech Lead và Builder. Hãy nói với Tech Lead lỗi đang xảy ra và hành vi bạn mong đợi sau khi sửa.
 
 ## Cài đặt
 
@@ -56,7 +67,7 @@ mergecraft new FNX-60-prevent-duplicate-invitations [-b base] [-r repo]  # tạo
 mergecraft open [worktree]                           # mở Mergecraft trong worktree của task; worktree = tên trong `mergecraft ls` hoặc đường dẫn, mặc định thư mục hiện tại
 mergecraft track [worktree]                          # tracker ngay trong terminal này
 mergecraft ui [--port <port>] [--no-open]            # mở giao diện Web cục bộ cho repo hiện tại (127.0.0.1, mặc định cổng 4173)
-mergecraft start [--keep-open] <role> <request.md> [worktree]   # mở worker mới cho một vai trò; Reviewer chỉ sau khi bạn đồng ý; --keep-open giữ worker mở sau khi báo kết quả (Builder thứ hai)
+mergecraft start [--keep-open] <role> <request.md> [worktree]   # mở worker mới cho một vai trò; Code Reviewer chỉ sau khi bạn đồng ý; --keep-open giữ worker mở sau khi báo kết quả (Builder thứ hai)
 mergecraft ls [-r repo]                              # liệt kê worktree
 mergecraft set-status <status> [worktree]            # đổi dòng Status trong plan; từ chối bước chuyển không hợp lệ (không có status: in bảng)
 mergecraft model <role> [--for cli|worker-start]     # in lệnh agent hoặc cờ worker-start của một vai trò: MERGECRAFT_<ROLE>, git config, rồi models.conf (xem phần Model)
@@ -81,25 +92,25 @@ Mở Mergecraft cho một worktree bất kỳ đã có trong Orca:
 ~/.orca/mergecraft/layout.sh /đường/dẫn/worktree "Tên riêng"
 ```
 
-Mặc định mở **một tab: Lead bên trái, Builder (mặc định là Codex) bên phải**, tên `Mergecraft · <tên thư mục>`. Agent, model và effort của từng vai trò xem ở phần Model. Lead dùng luật trong `~/.agents/mergecraft/lead.md`. Hai CLI khởi động sẵn, chưa có task thì chờ bạn giao việc. Mở Mergecraft cũng thêm `/.flow/` vào file `info/exclude` dùng chung của repo (nếu `.flow/` chưa bị bỏ qua) để ghi chú riêng trong `.flow/` không lọt vào git; `.gitignore` của repo không bị sửa. Mở Mergecraft không tự chuyển focus; các terminal cũ không bị đóng hoặc đổi cấu hình.
+Mặc định mở **một tab: Tech Lead bên trái, Builder (mặc định là Codex) bên phải**, tên `Mergecraft · <tên thư mục>`. Agent, model và effort của từng vai trò xem ở phần Model. Tech Lead dùng luật trong `~/.agents/mergecraft/lead.md`. Hai CLI khởi động sẵn, chưa có task thì chờ bạn giao việc. Mở Mergecraft cũng thêm `/.flow/` vào file `info/exclude` dùng chung của repo (nếu `.flow/` chưa bị bỏ qua) để ghi chú riêng trong `.flow/` không lọt vào git; `.gitignore` của repo không bị sửa. Mở Mergecraft không tự chuyển focus; các terminal cũ không bị đóng hoặc đổi cấu hình.
 
-Nếu bật [Mergecraft Tracker](README.md#optional-orca-tracker), bấm **Mergecraft** trên thanh trạng thái để mở bảng tiến độ bên phải. Khi Orca báo plugin ở trạng thái running hoặc idle, `mergecraft new` và `mergecraft open` chỉ mở hai pane Lead và Builder. Khi plugin chưa chạy, Mergecraft tự mở pane tracker như cũ. Bạn vẫn có thể chạy `mergecraft track` trong terminal.
+Nếu bật [Mergecraft Tracker](README.md#optional-orca-tracker), bấm **Mergecraft** trên thanh trạng thái để mở bảng tiến độ bên phải. Khi Orca báo plugin ở trạng thái running hoặc idle, `mergecraft new` và `mergecraft open` chỉ mở hai pane Tech Lead và Builder. Khi plugin chưa chạy, Mergecraft tự mở pane tracker như cũ. Bạn vẫn có thể chạy `mergecraft track` trong terminal.
 
 Tracker hiển thị trạng thái trực tiếp của từng agent trong worktree, cùng thanh **Agents** có thể thu gọn và mở rộng để xem các agent đang hoạt động trong khi nút **Next** luôn hiện. Bấm vào tên worktree để mở worktree đó, bấm vào chip agent để chuyển đến pane tương ứng, hoặc bấm **Next** để lần lượt đến các agent đang cần bạn.
 
-Bạn giao việc → Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Reviewer** (hoặc Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Claude, Codex và Antigravity do bạn tự chọn/chuyển trong Orca; Mergecraft không chọn tài khoản.
+Bạn giao việc → Tech Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Code Reviewer** (hoặc Tech Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Claude, Codex và Antigravity do bạn tự chọn/chuyển trong Orca; Mergecraft không chọn tài khoản.
 
 Quy tắc của từng vai trò chỉ nằm trong các file tiếng Anh, file này không chép lại:
 
-- Lead: `~/.agents/mergecraft/lead.md` (cách chọn Lead review hay Reviewer riêng, file lessons, hồ sơ repo trong `~/.agents/mergecraft-repos/`, `.flow/pr.md`).
-- Builder: `~/.agents/mergecraft/builder.md`.
-- Tester (khi cần) chạy các ca kiểm thử đầu cuối hoặc tái hiện lỗi đã báo cáo. [Quy tắc của Tester](agents/mergecraft/tester.md) Xem [hướng dẫn bộ công cụ E2E](agents/mergecraft/e2e/README.md) để cài đặt Playwright CLI và Maestro.
-- Reviewer: `~/.agents/mergecraft/reviewer.md` (dùng lại bằng chứng của Builder, khi nào chạy lại Verify).
+- **Tech Lead** (`lead`): `~/.agents/mergecraft/lead.md` (cách chọn Tech Lead review hay Code Reviewer riêng, file lessons, hồ sơ repo trong `~/.agents/mergecraft-repos/`, `.flow/pr.md`).
+- **Builder** (`builder`): `~/.agents/mergecraft/builder.md`.
+- **QA Tester** (`tester`, khi cần) chạy các ca kiểm thử đầu cuối hoặc tái hiện lỗi đã báo cáo. [Quy tắc của QA Tester](agents/mergecraft/tester.md) Xem [hướng dẫn bộ công cụ E2E](agents/mergecraft/e2e/README.md) để cài đặt Playwright CLI và Maestro.
+- **Code Reviewer** (`reviewer`, phiên mới): `~/.agents/mergecraft/reviewer.md` (dùng lại bằng chứng của Builder, khi nào chạy lại Verify).
 - Quy tắc đặt tên và commit (tên worktree và nhánh, tiêu đề PR, amend/fixup, viết lại lịch sử): `~/.agents/mergecraft/commit-policy.md`.
 
-Sau khi bạn đồng ý review, Lead mở Reviewer bằng `mergecraft start reviewer .flow/review-request-r2.md`. File request viết từ `~/.agents/mergecraft/reviewer-request.template.md`; dòng đầu của nó phải là `Read ~/.agents/mergecraft/reviewer.md before anything else.`, nếu không lệnh sẽ từ chối. Lệnh không tự hỏi hay kiểm tra sự đồng ý của bạn; việc hỏi trước là luật của Lead. Builder thứ hai được mở bằng `mergecraft start --keep-open builder <request>` để vẫn mở cho các lượt sửa; Reviewer không có cờ này nên tự đóng sau khi báo kết quả.
+Sau khi bạn đồng ý review, Tech Lead mở Code Reviewer bằng `mergecraft start reviewer .flow/review-request-r2.md`. File request viết từ `~/.agents/mergecraft/reviewer-request.template.md`; dòng đầu của nó phải là `Read ~/.agents/mergecraft/reviewer.md before anything else.`, nếu không lệnh sẽ từ chối. Lệnh không tự hỏi hay kiểm tra sự đồng ý của bạn; việc hỏi trước là luật của Tech Lead. Builder thứ hai được mở bằng `mergecraft start --keep-open builder <request>` để vẫn mở cho các lượt sửa; Code Reviewer không có cờ này nên tự đóng sau khi báo kết quả.
 
-Khi cần Tester, Lead mở phiên bằng `mergecraft start tester <request-path>` với file request viết từ `~/.agents/mergecraft/tester-request.template.md`.
+Khi cần QA Tester, Tech Lead mở phiên bằng `mergecraft start tester <request-path>` với file request viết từ `~/.agents/mergecraft/tester-request.template.md`.
 
 ## Kiểm tra
 
@@ -124,8 +135,8 @@ Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả l�
 ## Mở rộng
 
 - Thêm skill: tạo thư mục `skills/<tên>/` có `SKILL.md` (frontmatter `name` trùng tên thư mục, có `description`) và `agents/openai.yaml` khai báo `allow_implicit_invocation` cho Codex.
-- Thêm vai trò: tạo `agents/mergecraft/<role>.md` mở đầu bằng `# Mergecraft — <Role>`; vai trò nào được mở từ một request (mọi vai trò trừ Lead) cần thêm `agents/mergecraft/<role>-request.template.md` có dòng đầu là `Read ~/.agents/mergecraft/<role>.md before anything else.`; thêm ba dòng `<ROLE>_AGENT/_MODEL/_EFFORT` vào `models.conf`, rồi viết vào `lead.md` khi nào Lead gọi nó bằng `mergecraft start <role> <request>`.
-- Thêm CLI agent: thêm nhánh trong `agent_bin` và `agent_flags` của `bin/mergecraft` để ánh xạ tên adapter sang tệp thực thi CLI cùng cờ model/effort, và thêm nhánh khởi động Lead trong `mergecraft/layout.sh` nếu CLI đó dùng cho Lead.
+- Thêm vai trò: tạo `agents/mergecraft/<role>.md` mở đầu bằng `# Mergecraft — <Role>`, trong đó tiêu đề dùng khóa vai trò và có thể thêm một từ mô tả ở trước (ví dụ `# Mergecraft — Code Reviewer` cho `reviewer`); vai trò nào được mở từ một request (mọi vai trò trừ Tech Lead) cần thêm `agents/mergecraft/<role>-request.template.md` có dòng đầu là `Read ~/.agents/mergecraft/<role>.md before anything else.`; thêm ba dòng `<ROLE>_AGENT/_MODEL/_EFFORT` vào `models.conf`, rồi viết vào `lead.md` khi nào Tech Lead gọi nó bằng `mergecraft start <role> <request>`.
+- Thêm CLI agent: thêm nhánh trong `agent_bin` và `agent_flags` của `bin/mergecraft` để ánh xạ tên adapter sang tệp thực thi CLI cùng cờ model/effort, và thêm nhánh khởi động Tech Lead trong `mergecraft/layout.sh` nếu CLI đó dùng cho Tech Lead.
 
 `tests/verify_mergecraft.py` báo lỗi nếu thiếu một trong các phần trên.
 
@@ -143,7 +154,7 @@ Muốn ghi đè riêng một vai trò mà không sửa `models.conf`, đặt bi�
 | Máy (mọi repo) | `git config --global mergecraft.builder <agent>/<model>/<effort>` |
 | Mặc định (`models.conf`) | `<ROLE>_AGENT`, `<ROLE>_MODEL` và `<ROLE>_EFFORT` trong `~/.orca/mergecraft/models.conf` |
 
-Để bỏ ghi đè biến môi trường, dùng `unset` (hoặc `MERGECRAFT_<ROLE>=""`); với `git config`, chạy `git config --unset` kèm cùng cờ mức để quay về mức sau. Chạy `mergecraft model <role>` trong một worktree để xem vai trò đó đang dùng gì; giá trị không đủ ba phần hoặc agent chưa có adapter sẽ bị từ chối. Lead và pane Builder nhận lệnh lúc mở layout (Lead nhận pane đó bằng `worker-start --terminal`, lệnh này không đi kèm được `--model` hay `--effort`), nên thay đổi chỉ tới hai pane này sau khi chạy lại `mergecraft open`; vai trò mở bằng `mergecraft start` dùng giá trị mới ngay. Lead chạy Claude nạp `lead.md` làm system prompt; Lead chạy Codex nhận lời nhắc đầu tiên bảo đọc file đó, còn Lead chạy Antigravity nhận cùng lời nhắc đầu tiên qua `--prompt-interactive`.
+Để bỏ ghi đè biến môi trường, dùng `unset` (hoặc `MERGECRAFT_<ROLE>=""`); với `git config`, chạy `git config --unset` kèm cùng cờ mức để quay về mức sau. Chạy `mergecraft model <role>` trong một worktree để xem vai trò đó đang dùng gì; giá trị không đủ ba phần hoặc agent chưa có adapter sẽ bị từ chối. Tech Lead và pane Builder nhận lệnh lúc mở layout (Tech Lead nhận pane đó bằng `worker-start --terminal`, lệnh này không đi kèm được `--model` hay `--effort`), nên thay đổi chỉ tới hai pane này sau khi chạy lại `mergecraft open`; vai trò mở bằng `mergecraft start` dùng giá trị mới ngay. Tech Lead chạy Claude nạp `lead.md` làm system prompt; Tech Lead chạy Codex nhận lời nhắc đầu tiên bảo đọc file đó, còn Tech Lead chạy Antigravity nhận cùng lời nhắc đầu tiên qua `--prompt-interactive`.
 
 Để dùng profile Codex `mergecraft-builder` đã có cho pane Builder, tạo liên kết `${XDG_CONFIG_HOME:-$HOME/.config}/mergecraft/builder-bin/node` trỏ tới tệp thực thi Node tương thích. Chỉ dùng thư mục này cho Node. Từ lần chạy `mergecraft open` hoặc `mergecraft new` tiếp theo, Builder chạy Codex sẽ dùng Node đó và `-p mergecraft-builder` nếu tài khoản Orca của pane có tệp `mergecraft-builder.config.toml`. Xóa liên kết Node để khôi phục cách chạy mặc định.
 

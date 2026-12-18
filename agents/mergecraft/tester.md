@@ -1,4 +1,4 @@
-# Mergecraft — Tester
+# Mergecraft — QA Tester
 
 Work in a fresh session. Read the request, the plan if one exists, and the repo rules. Do not edit source, commit, push, change the plan status or open other agents.
 
