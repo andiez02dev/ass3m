@@ -14,7 +14,7 @@ if GD=$(git -C "$WT" rev-parse --absolute-git-dir 2>/dev/null) \
 fi
 TITLE="${2:-Mergecraft · $(basename "$WT")}"
 FLOW="$HOME/.orca/mergecraft"
-# Agents come from the target worktree's git config (mergecraft.<role>), else models.conf.
+# Agents come from MERGECRAFT_<ROLE>, the target worktree's git config (mergecraft.<role>), else models.conf.
 LEAD_CMD=$(cd -- "$WT" && mergecraft model lead)
 BUILDER_CMD=$(cd -- "$WT" && mergecraft model builder)
 BUILDER_START=$BUILDER_CMD
@@ -25,13 +25,13 @@ if [[ $BUILDER_CMD == 'codex '* && -x $BUILDER_BIN/node ]]; then
   BUILDER_START="if [ -f $profile ]; then PATH=${(q)BUILDER_BIN}:\"\$PATH\" $BUILDER_CMD -p mergecraft-builder; else $BUILDER_CMD; fi"
 fi
 GUIDE="$HOME/.agents/mergecraft/lead.md"
-# A Claude Lead loads its role file as the system prompt; a Codex Lead gets a first prompt to read it.
+# A Claude Lead loads its role file as the system prompt; Codex and Antigravity Leads get a first prompt to read it.
+BOOTSTRAP="Read $GUIDE before anything else and follow that Lead role guide. No task is assigned yet. Do not dispatch workers or modify files. Wait for the next request."
 case $LEAD_CMD in
   'claude '*) LEAD_START="$LEAD_CMD --append-system-prompt-file ${(q)GUIDE}" ;;
-  'codex '*)
-    BOOTSTRAP="Read $GUIDE before anything else and follow that Lead role guide. No task is assigned yet. Do not dispatch workers or modify files. Wait for the next request."
-    LEAD_START="$LEAD_CMD ${(q)BOOTSTRAP}" ;;
-  *) print -u2 -- "layout.sh: no way to start a Lead on '${${(z)LEAD_CMD}[1]}' (claude or codex)"; exit 1 ;;
+  'codex '*)  LEAD_START="$LEAD_CMD ${(q)BOOTSTRAP}" ;;
+  'agy '*)    LEAD_START="$LEAD_CMD --prompt-interactive ${(q)BOOTSTRAP}" ;;
+  *) print -u2 -- "layout.sh: no way to start a Lead on '${${(z)LEAD_CMD}[1]}' (claude, codex, or antigravity)"; exit 1 ;;
 esac
 # .flow/ holds private notes: keep it out of git through the repo's shared exclude file (the
 # common dir's info/exclude, also from linked worktrees), never through the repo's .gitignore.

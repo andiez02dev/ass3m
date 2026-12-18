@@ -14,8 +14,10 @@ test('agent states and outcomes map to Tracker states', () => {
   }
   for (const [title, agent, role] of [
     ['lead · task', 'codex', 'lead'], ['Builder · codex (main)', null, 'builder'],
+    ['lead · agy --model m --effort e', 'antigravity', 'lead'],
+    ['builder · agy (main)', 'antigravity', 'builder'],
     ['REVIEWER · task', 'claude', 'reviewer'], ['tester · task', null, 'tester'],
-    ['a pane', 'codex', 'codex'], [null, null, 'agent']
+    ['a pane', 'codex', 'codex'], ['a pane', 'antigravity', 'antigravity'], [null, null, 'agent']
   ]) assert.equal(paneRole(title, agent), role)
 })
 

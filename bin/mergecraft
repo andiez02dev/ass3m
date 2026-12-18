@@ -22,7 +22,7 @@ Usage: mergecraft <command> [args]
                                    review-pass requires a clean checkout and PASS for current HEAD with no blocking findings in the
                                    highest numbered .flow/review-r<n>.md (legacy .flow/review.md if none)
   model <role> [--for cli|worker-start]   print a role's agent command (cli, default) or
-                                   worker-start flags for this worktree: git config mergecraft.<role>, else models.conf
+                                   worker-start flags for this worktree: MERGECRAFT_<ROLE>, git config mergecraft.<role>, else models.conf
   status                           check the Mergecraft install links
 
 <worktree> is a path or a name from `mergecraft ls`; omitted = current worktree (current directory outside Git).
@@ -43,34 +43,49 @@ typeset -A NEXT=(
   review-pass building
 )
 
-# One adapter per agent CLI: how it takes a model and an effort. A new CLI = one branch here.
-agent_flags() {   # <agent> <model> <effort>
+# One adapter per agent CLI: its terminal binary and how it takes a model and an effort.
+# `agy` is accepted as an alias for Orca's `antigravity` agent id.
+agent_bin() {   # <agent>
   case $1 in
-    claude) print -r -- "--model ${(q)2} --effort ${(q)3}" ;;
-    codex)  print -r -- "-m ${(q)2} -c model_reasoning_effort=${(q)3}" ;;
-    *) die "unknown agent '$1' (adapters: claude, codex); fix models.conf or add one to agent_flags" ;;
+    claude|codex) print -r -- "$1" ;;
+    antigravity|agy) print -r -- agy ;;
+    *) die "unknown agent '$1' (adapters: claude, codex, antigravity; alias: agy); fix models.conf or add one to agent_bin/agent_flags" ;;
   esac
 }
 
-# A role's start command: `git config mergecraft.<role>` = <agent>/<model>/<effort> when set, read
-# in the target worktree so git's own order applies (worktree > repo > global), else
-# <ROLE>_AGENT/_MODEL/_EFFORT from models.conf, looked up by name.
+agent_flags() {   # <agent> <model> <effort>
+  case $1 in
+    claude|antigravity|agy) print -r -- "--model ${(q)2} --effort ${(q)3}" ;;
+    codex)                  print -r -- "-m ${(q)2} -c model_reasoning_effort=${(q)3}" ;;
+    *) die "unknown agent '$1' (adapters: claude, codex, antigravity; alias: agy); fix models.conf or add one to agent_bin/agent_flags" ;;
+  esac
+}
+
+# A role's start command: MERGECRAFT_<ROLE> = <agent>/<model>/<effort> when set and non-empty, else
+# `git config mergecraft.<role>` read in the target worktree so git's own order applies
+# (worktree > repo > global), else <ROLE>_AGENT/_MODEL/_EFFORT from models.conf, looked up by name.
 #   cli          -> agent CLI plus its flags, for a terminal --command
 #   worker-start -> --agent/--model/--effort for `orca orchestration worker-start`
 role_cmd() {   # <role> <cli|worker-start> [directory in the target worktree]
   [[ $1 =~ ^[A-Za-z][A-Za-z0-9_]*$ ]] || die "unknown role '$1'"
-  local R=${(U)1} key="mergecraft.${(L)1}" a m e o flags
+  local R=${(U)1} key="mergecraft.${(L)1}" env_var="MERGECRAFT_${(U)1}" a m e o bin flags
   source "$FLOW/models.conf"
   a=${(P)${:-${R}_AGENT}:-}; m=${(P)${:-${R}_MODEL}:-}; e=${(P)${:-${R}_EFFORT}:-}
-  if o=$(git -C "${3:-$PWD}" config --get "$key"); then   # exit 1 = no key: keep models.conf
+  if [[ -n ${(P)env_var:-} ]]; then
+    o=${(P)env_var}
     # The model is the middle part, so it may itself hold a slash.
-    [[ $o =~ '^[^/]+/.+/[^/]+$' ]] || die "git config $key must be <agent>/<model>/<effort>, not '$o'"
+    [[ $o != *[$'\r\n']* && $o =~ '^[^/]+/.+/[^/]+$' ]] || die "$env_var must be <agent>/<model>/<effort>, not '$o'"
+    a=${o%%/*}; m=${${o#*/}%/*}; e=${o##*/}
+  elif o=$(git -C "${3:-$PWD}" config --get "$key"); then   # exit 1 = no key: keep models.conf
+    [[ $o != *[$'\r\n']* && $o =~ '^[^/]+/.+/[^/]+$' ]] || die "git config $key must be <agent>/<model>/<effort>, not '$o'"
     a=${o%%/*}; m=${${o#*/}%/*}; e=${o##*/}
   elif (( $? != 1 )); then die "cannot read git config $key in ${3:-$PWD}"; fi
   [[ -n $a && -n $m && -n $e ]] || die "unknown role '$1': set ${R}_AGENT, ${R}_MODEL and ${R}_EFFORT in $FLOW/models.conf"
+  [[ $a == agy ]] && a=antigravity
+  bin=$(agent_bin "$a")
   flags=$(agent_flags "$a" "$m" "$e")
   case $2 in
-    cli) print -r -- "${(q)a} $flags" ;;
+    cli) print -r -- "${(q)bin} $flags" ;;
     worker-start) print -r -- "--agent ${(q)a} --model ${(q)m} --effort ${(q)e}" ;;
     *) die "unknown target '$2' (cli or worker-start)" ;;
   esac
@@ -149,9 +164,9 @@ print(w["path"])')
     wt=$(resolve_wt "${1:-}")   # separate assignment so a failed lookup stops here
     case $cmd in open) exec "$FLOW/layout.sh" "$wt" ;; track) exec "$FLOW/track.sh" "$wt" ;; esac ;;
   start)
-    # Any role: flags from models.conf, rules from ~/.agents/mergecraft/<role>.md, which the
-    # request must point to on its first line. Asks nothing: the Lead gets consent first.
-    # Without --keep-open the worker closes after it reports (the Reviewer).
+    # Any role: flags from MERGECRAFT_<ROLE>, git config or models.conf; rules from
+    # ~/.agents/mergecraft/<role>.md, which the request must point to on its first line.
+    # Asks nothing: the Lead gets consent first. Without --keep-open the worker closes after it reports (the Reviewer).
     keep=(); [[ ${1:-} == --keep-open ]] && { keep=(--keep-open); shift; }
     (( $# == 2 || $# == 3 )) || die "usage: mergecraft start [--keep-open] <role> <request-file> [worktree]"
     [[ $1 =~ ^[A-Za-z][A-Za-z0-9_]*$ ]] || die "unknown role '$1'"
