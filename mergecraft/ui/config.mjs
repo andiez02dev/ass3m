@@ -524,14 +524,17 @@ export async function writeRoleConfig(worktreePath, body, options = {}) {
     if (scope === 'worktree') {
       const enabled = await isWorktreeConfigEnabled(worktreePath, env)
       if (!enabled) {
-        const explicitWorktree = await run('git', ['-C', worktreePath, 'config', '--local', '--get', 'core.worktree'], {
-          env, timeout: 3000
-        }).then(() => true, err => {
-          if (err.code === 1) return false
-          throw new HttpError(409, 'Cannot verify repository settings for worktree overrides')
-        })
-        if (explicitWorktree) {
-          throw new HttpError(409, 'This repository sets core.worktree. Enable worktree config manually before saving.')
+        for (const key of ['core.worktree', 'core.bare']) {
+          const type = key === 'core.bare' ? ['--bool'] : []
+          const needsMigration = await run('git', ['-C', worktreePath, 'config', '--local', '--includes', ...type, '--get', key], {
+            env, timeout: 3000
+          }).then(({ stdout }) => key === 'core.worktree' || stdout.trim() === 'true', err => {
+            if (err.code === 1) return false
+            throw new HttpError(409, 'Cannot verify repository settings for worktree overrides')
+          })
+          if (needsMigration) {
+            throw new HttpError(409, `This repository sets ${key}. Enable worktree config manually before saving.`)
+          }
         }
         await run('git', ['-C', worktreePath, 'config', '--local', 'extensions.worktreeConfig', 'true'], {
           env,

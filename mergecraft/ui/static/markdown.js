@@ -30,15 +30,10 @@ export function sanitizeUrl(rawUrl, options = {}) {
   const trimmed = rawUrl.trim()
   if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return null
 
-  const flowTestPrefix = trimmed.startsWith('./.flow/test/')
-    ? trimmed.slice('./.flow/test/'.length)
-    : trimmed.startsWith('.flow/test/')
-      ? trimmed.slice('.flow/test/'.length)
-      : null
-
-  if (flowTestPrefix !== null && assetBaseUrl) {
-    if (hasSafePathSegments(flowTestPrefix) && RASTER_EXT_RE.test(flowTestPrefix)) {
-      const encoded = flowTestPrefix
+  const evidencePath = trimmed.replace(/^(?:\.\/)?(?:\.flow\/)?test\//, '')
+  if (assetBaseUrl && evidencePath !== trimmed) {
+    if (hasSafePathSegments(evidencePath) && RASTER_EXT_RE.test(evidencePath)) {
+      const encoded = evidencePath
         .split('/')
         .map(seg => encodeURIComponent(decodeURIComponent(seg)))
         .join('/')

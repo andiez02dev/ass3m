@@ -660,6 +660,26 @@ test('XSS-safe Markdown rendering neutralizes HTML and unsafe schemes while rend
   assert.match(html, /<img class="md-img" src="\/api\/worktrees\/abcdef012345\/assets\/shot\.png" alt="shot" loading="lazy">/)
 })
 
+test('flow Markdown renders report-relative raster evidence through the worktree asset route', () => {
+  const assetBaseUrl = '/api/worktrees/abcdef012345/assets'
+  for (const prefix of ['test/', './test/', '.flow/test/', './.flow/test/']) {
+    const markdown = `[Evidence](${prefix}nested/Run%201.PNG) ![Screenshot](${prefix}shot.webp)`
+    const html = renderMarkdown(markdown, { assetBaseUrl })
+    assert.ok(html.includes(`href="${assetBaseUrl}/nested/Run%201.PNG"`), html)
+    assert.ok(html.includes(`src="${assetBaseUrl}/shot.webp"`), html)
+    assert.doesNotMatch(renderMarkdown(markdown), /<(a|img)\b/)
+  }
+
+  for (const url of ['test/../plan.md', './test/%2e%2e/shot.png', 'test/nested%2fshot.png',
+    'test/details.log', './test/vector.svg', 'notes/shot.png']) {
+    assert.doesNotMatch(renderMarkdown(`[Evidence](${url}) ![Screenshot](${url})`, { assetBaseUrl }), /<(a|img)\b/)
+  }
+  const other = renderMarkdown('[Anchor](#screenshots) [External](https://example.com/) ![Static](/static/shot.png)', { assetBaseUrl })
+  assert.match(other, /href="#screenshots"/)
+  assert.match(other, /href="https:\/\/example\.com\/"/)
+  assert.match(other, /src="\/static\/shot\.png"/)
+})
+
 test('SSE /api/events streams ready and live .flow/ change notifications and closes cleanly', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-sse-')))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -855,7 +875,7 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
   await verifyLiveCli(join(linkHome, '.local', 'bin', 'mergecraft'), linkEnv)
 })
 
-async function controlFixture(t) {
+async function controlFixture(t, { bare = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-control-')))
   const home = join(root, 'home')
   const repo = join(root, 'repo')
@@ -877,8 +897,14 @@ fi
   const fixtureGit = (...args) => execFileSync('git', args, { encoding: 'utf8', env }).trim()
   fixtureGit('init', '-q', '-b', 'main', repo)
   fixtureGit('-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'initial', '--allow-empty')
+  const commonRepo = bare ? join(root, 'repo.git') : repo
+  const cwd = bare ? join(root, 'linked-main') : repo
+  if (bare) {
+    fixtureGit('clone', '-q', '--bare', repo, commonRepo)
+    fixtureGit('-C', commonRepo, 'worktree', 'add', '-q', cwd, 'main')
+  }
   await writeFile(modelsConfPath, '# Keep this comment\nBUILDER_AGENT=codex\nBUILDER_MODEL=default\nBUILDER_EFFORT=medium\nEXTRA=value\n')
-  const ui = await createUiServer({ cwd: repo, port: 0, modelsConfPath, guidesDir, env, pollIntervalMs: 0 })
+  const ui = await createUiServer({ cwd, port: 0, modelsConfPath, guidesDir, env, pollIntervalMs: 0 })
   t.after(async () => {
     await ui.close()
     await rm(root, { recursive: true, force: true })
@@ -891,7 +917,7 @@ fi
     headers: { Origin: ui.url, 'X-Mergecraft-Token': token, 'Content-Type': 'application/json', ...headers },
     body: payload === undefined ? undefined : JSON.stringify(payload)
   })
-  return { root, home, repo, modelsConfPath, guidesDir, fixtureGit, request, ui }
+  return { root, home, repo: commonRepo, cwd, modelsConfPath, guidesDir, fixtureGit, request, ui }
 }
 
 test('role writes reject invalid requests and persist with CLI-compatible scope precedence', async t => {
@@ -922,6 +948,7 @@ test('role writes reject invalid requests and persist with CLI-compatible scope 
   assert.equal((await put('global', { model: 'machine' })).status, 200)
   assert.equal((await put('local', { model: 'repository' })).status, 200)
   assert.equal((await put('worktree')).status, 200)
+  assert.equal(fixtureGit('-C', repo, 'config', '--local', '--bool', '--get', 'extensions.worktreeConfig'), 'true')
   assert.equal(fixtureGit('-C', worktree, 'config', '--show-scope', '--get', 'mergecraft.builder'), 'worktree\tcodex/org/build-v2/high')
   assert.equal(fixtureGit('-C', repo, 'config', '--get', 'mergecraft.builder'), 'codex/repository/high')
   let result = await request(`/api/config?worktreeId=${worktreeId}`)
@@ -936,6 +963,49 @@ test('role writes reject invalid requests and persist with CLI-compatible scope 
   await rename(worktree, join(root, 'moved'))
   fixtureGit('init', '-q', '-b', 'main', worktree)
   assert.equal((await put('local')).status, 409)
+})
+
+test('worktree role saves refuse to enable config when a shared Git setting needs migration', async t => {
+  for (const bare of [true, false]) {
+    await t.test(bare ? 'shared core.bare' : 'shared core.worktree', async t => {
+      const { root, repo, cwd, fixtureGit, request } = await controlFixture(t, { bare })
+      const otherWorktree = join(root, 'other')
+      fixtureGit('-C', cwd, 'worktree', 'add', '-qb', 'other', otherWorktree)
+      if (!bare) fixtureGit('-C', repo, 'config', '--local', 'core.worktree', repo)
+
+      const gitDir = bare ? repo : join(repo, '.git')
+      const sharedConfig = join(gitDir, 'config')
+      const configBefore = await readFile(sharedConfig)
+      const refsBefore = fixtureGit('-C', repo, 'show-ref')
+      const worktreeConfig = fixtureGit('-C', otherWorktree, 'rev-parse', '--path-format=absolute', '--git-path', 'config.worktree')
+      for (const path of [cwd, otherWorktree]) assert.equal(fixtureGit('-C', path, 'status', '--porcelain'), '')
+
+      const dashboard = await request('/api/worktrees')
+      assert.equal(dashboard.status, 200)
+      const worktreeId = dashboard.json.worktrees.find(wt => wt.path === otherWorktree).id
+      const update = { scope: 'worktree', worktreeId, role: 'builder', agent: 'codex', model: 'fixture', effort: 'high' }
+      const result = await request('/api/config', 'PUT', update)
+      assert.equal(result.status, 409, 'Worktree save should refuse automatic enablement')
+      assert.match(result.json.error, bare ? /core\.bare.*manually/ : /core\.worktree.*manually/)
+      assert.deepEqual(await readFile(sharedConfig), configBefore)
+      await assert.rejects(readFile(worktreeConfig), { code: 'ENOENT' })
+      assert.equal(fixtureGit('-C', repo, 'show-ref'), refsBefore)
+      for (const path of [cwd, otherWorktree]) assert.equal(fixtureGit('-C', path, 'status', '--porcelain'), '')
+
+      if (bare) {
+        fixtureGit('-C', repo, 'config', '--file', join(repo, 'config.worktree'), 'core.bare', 'true')
+        fixtureGit('-C', repo, 'config', '--local', '--unset', 'core.bare')
+        fixtureGit('-C', repo, 'config', '--local', 'extensions.worktreeConfig', 'true')
+        const migratedConfig = await readFile(sharedConfig)
+        const saved = await request('/api/config', 'PUT', update)
+        assert.equal(saved.status, 200, saved.text)
+        assert.equal(fixtureGit('-C', otherWorktree, 'config', '--show-scope', '--get', 'mergecraft.builder'), 'worktree\tcodex/fixture/high')
+        assert.deepEqual(await readFile(sharedConfig), migratedConfig)
+        assert.equal(fixtureGit('-C', repo, 'show-ref'), refsBefore)
+        for (const path of [cwd, otherWorktree]) assert.equal(fixtureGit('-C', path, 'status', '--porcelain'), '')
+      }
+    })
+  }
 })
 
 test('models.conf updates the effective assignment while preserving unrelated bytes and Lead defaults', async t => {
