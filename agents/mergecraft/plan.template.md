@@ -1,6 +1,7 @@
 # <task title>
 
 Status: planned
+Next: <Owner | Tech Lead | Builder | QA Tester | Code Reviewer> — <action>; <request, report or Dispatch>
 Ticket: <uppercase key or none>
 Base branch: main
 Base SHA: <commit the branch was cut from>

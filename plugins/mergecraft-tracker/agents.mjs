@@ -1,5 +1,15 @@
 const roles = ['lead', 'builder', 'reviewer', 'tester']
+const roleNames = new Map([
+  ['lead', 'Tech Lead'],
+  ['builder', 'Builder'],
+  ['tester', 'QA Tester'],
+  ['reviewer', 'Code Reviewer']
+])
 const labels = { needs: 'Needs you', failed: 'Failed', stopped: 'Stopped', done: 'Done', working: 'Working' }
+
+export function roleName(role) {
+  return roleNames.get(role) ?? role
+}
 
 export function paneState(state, outcome) {
   if (state === 'blocked' || state === 'waiting') return 'needs'

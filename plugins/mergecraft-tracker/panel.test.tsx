@@ -62,10 +62,10 @@ test('agent chips and Next focus panes and report unavailable status', async () 
   agents = { counts: allCounts, unavailable: true, next, queued: 2 }
   await view.post('tracker.changed')
   for (const [text, tone, variant, icon] of [
-    ['builder · Needs you', 'warning', 'solid', 'bell'],
-    ['reviewer · Failed', 'danger', 'solid', 'error'],
-    ['tester · Working', 'accent', 'ghost', 'activity'],
-    ['lead · Stopped', 'neutral', 'ghost', 'stop'],
+    ['Builder · Needs you', 'warning', 'solid', 'bell'],
+    ['Code Reviewer · Failed', 'danger', 'solid', 'error'],
+    ['QA Tester · Working', 'accent', 'ghost', 'activity'],
+    ['Tech Lead · Stopped', 'neutral', 'ghost', 'stop'],
     ['codex · Done', 'neutral', 'ghost', 'check']
   ]) {
     const props = view.find(button(text))?.props
@@ -79,11 +79,11 @@ test('agent chips and Next focus panes and report unavailable status', async () 
   assert.equal(firstRowChips[2].children[0].type, 'Button')
   assert.equal(agentsBar().props.border, 'warning')
   assert.equal(agentsBar().props.background, 'warning')
-  const jump = button('Next: reviewer')
-  assert.equal(view.find(button('Next: reviewer · Second task')), null)
+  const jump = button('Next: Code Reviewer')
+  assert.equal(view.find(button('Next: Code Reviewer · Second task')), null)
   assert.equal(view.find(jump)?.props.tone, 'danger')
   assert.equal(view.find(jump)?.props.size, 'xs')
-  assert.equal(view.find(jump)?.props.tooltip, 'Focus reviewer · Second task (2 in queue)')
+  assert.equal(view.find(jump)?.props.tooltip, 'Focus Code Reviewer · Second task (2 in queue)')
   const nextGroup = agentsBar().children[0].children[1]
   assert.deepEqual([nextGroup.props.maxWidth, nextGroup.props.minWidth, nextGroup.props.wrap], ['100%', 0, true])
   assert.equal(nextGroup.children[1].type, 'Button')
@@ -100,7 +100,7 @@ test('agent chips and Next focus panes and report unavailable status', async () 
   agents = { ...agents, next: { ...next, name: 'feature/APP-9691-companion-video-call', state: 'needs' } }
   await view.post('tracker.changed')
   assert.equal(view.find(jump)?.props.tone, 'warning')
-  assert.equal(view.find(jump)?.props.tooltip, 'Focus reviewer · feature/APP-9691-companion-video-call (2 in queue)')
+  assert.equal(view.find(jump)?.props.tooltip, 'Focus Code Reviewer · feature/APP-9691-companion-video-call (2 in queue)')
   assert.equal(agentsBar().children[0].children[1].children[2].children[0].children[0], 'feature/APP-9691-companion-video-call')
   assert.equal(agentsBar().children[0].children[1].children[2].children[0].props.truncate, true)
   assert.equal(view.find({ type: 'RelativeTime' })?.props.format, 'duration')
@@ -123,13 +123,13 @@ test('agent chips and Next focus panes and report unavailable status', async () 
     assert.equal(nameTrack.children[0].props.truncate, true)
   }
   assert.deepEqual(activeStack.children.map(item => textOf(item.children[0])),
-    ['builder · Needs you', 'reviewer · Failed', 'builder · Working', 'tester · Working'])
+    ['Builder · Needs you', 'Code Reviewer · Failed', 'Builder · Working', 'QA Tester · Working'])
   assert.deepEqual(activeStack.children.map(item => textOf(item.children[1])),
     ['First task', 'First task', 'Alpha task', 'First task'])
   assert.equal(view.find({ text: '1 done · 1 stopped' }), null)
   assert.ok(view.find({ text: '2 working · 1 done · 1 stopped' }))
   assert.ok(view.find({ text: 'Some agent status is unavailable.' }))
-  await view.press(button('builder · Needs you'))
+  await view.press(button('Builder · Needs you'))
   const controls = view.tree().children[0]
   assert.equal(controls.children[1]?.type, 'Callout')
   assert.equal(controls.children[1]?.props.tone, 'neutral')
@@ -137,12 +137,16 @@ test('agent chips and Next focus panes and report unavailable status', async () 
   await view.press(toggle('Hide agents'))
   await view.press(button('codex · Done'))
   assert.equal(view.find({ type: 'Callout' }), null)
-  await view.press(button('builder · Needs you'))
+  await view.press(button('Builder · Needs you'))
   assert.ok(view.find({ text: 'Try again.' }))
+  await view.press(button('Tech Lead · Stopped'))
+  await view.press(button('QA Tester · Working'))
+  await view.press(button('Code Reviewer · Failed'))
   await view.press(jump)
   assert.equal(view.find({ type: 'Callout' }), null)
   assert.deepEqual(calls, [
-    ['focus', { terminalId: '1' }], ['focus', { workspaceId: 'a' }], ['focus', { terminalId: '1' }], ['next']
+    ['focus', { terminalId: '1' }], ['focus', { workspaceId: 'a' }], ['focus', { terminalId: '1' }],
+    ['focus', { terminalId: '4' }], ['focus', { terminalId: '3' }], ['focus', { terminalId: '2' }], ['next']
   ])
   other.agents = []
   row.agents = [{ terminalId: null, role: 'codex', label: 'Done', state: 'done' }]
@@ -209,13 +213,13 @@ test('an open panel follows the active repo and makes All worktrees an explicit 
         Object.assign(rows[1], { tester })
         await view.post('tracker.changed')
         assert.equal(view.find({ type: 'Badge', text })?.props.tone, tone)
-        assert.ok(shows('Phase') && shows('Tester'))
+        assert.ok(shows('Phase') && shows('QA Tester'))
         assert.ok(shows('Passed'))
       }
       delete rows[1].tester
       await view.post('tracker.changed')
       assert.ok(!shows('—'))
-      assert.ok(!shows('Tester'))
+      assert.ok(!shows('QA Tester'))
       assert.ok(shows('Phase'))
       assert.equal(view.findAll({ type: 'Badge', text: /^(Review|Tester) / }).length, 0)
     }

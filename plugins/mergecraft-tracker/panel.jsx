@@ -1,5 +1,5 @@
 import { atom, Badge, Box, Button, Callout, IconButton, Input, Link, plugin, read, RelativeTime, Row, Separator, set, Stack, Text } from 'orca'
-import { countSummary } from './agents.mjs'
+import { countSummary, roleName } from './agents.mjs'
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 const state = atom({ rows: [], note: 'Loading worktrees…' })
@@ -124,9 +124,9 @@ function AgentChip({ agent, workspaceId }) {
   const { terminalId, role, title, state, label } = agent
   const { tone, variant, icon } = chipStyle[state]
   const button = <Button size="xs" variant={variant} tone={tone} icon={icon}
-    tooltip={`${title || role} · ${terminalId ? 'click to focus' : 'open worktree'}`}
+    tooltip={`${title || roleName(role)} · ${terminalId ? 'click to focus' : 'open worktree'}`}
     onPress={() => focusAgent('tracker.focus', terminalId ? { terminalId } : { workspaceId })}>
-    {`${role} · ${label}`}
+    {`${roleName(role)} · ${label}`}
   </Button>
   if (state !== 'working') return button
   return <Box radius="sm" border="accent" background="accent">{button}</Box>
@@ -164,8 +164,8 @@ function AgentsBar({ agents, rows }) {
           <RelativeTime at={next.since} format="duration" />
         </Text>
         <Button size="xs" icon="next" variant="solid" tone={chipStyle[next.state].tone}
-          tooltip={`Focus ${next.role} · ${next.name} (${queued} in queue)`} onPress={() => focusAgent('tracker.next')}>
-          {`Next: ${next.role}`}
+          tooltip={`Focus ${roleName(next.role)} · ${next.name} (${queued} in queue)`} onPress={() => focusAgent('tracker.next')}>
+          {`Next: ${roleName(next.role)}`}
         </Button>
         <Box grow minWidth={0} maxWidth="100%">
           <Text size="xs" muted truncate>{next.name}</Text>
@@ -225,7 +225,7 @@ function WorktreeRow({ row }) {
         <Badge tone={tone}>{label}</Badge>
       </Box>
       {tester && <Box direction="row" wrap align="center" gap="xs">
-        <Text size="xs" muted>Tester</Text>
+        <Text size="xs" muted>QA Tester</Text>
         <Badge tone={tester[1]}>{tester[0]}</Badge>
       </Box>}
     </Box>
