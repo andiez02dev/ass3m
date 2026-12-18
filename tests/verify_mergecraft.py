@@ -1311,6 +1311,9 @@ for role in ['builder', 'tester', 'reviewer']:
 tester = texts['agents/mergecraft/tester.md']
 assert all(field in tester for field in ['Tested SHA:', 'Result:', 'including untouched cases', 'original tested SHA',
                                           '`FAIL` if any failed', '`BLOCKED` if any are blocked or lack evidence'])
+tool_rules = tester.split('## Tools\n', 1)[1].split('## Report\n', 1)[0]
+for phrase in ['~/.agents/mergecraft/e2e/pw', 'mergecraft doctor', '.flow/test/evidence/']:
+    assert phrase in tool_rules, phrase
 assert '~/.agents/mergecraft/tester.md' in texts['agents/mergecraft/lead.md'].split('## Plan')[0]
 assert '## Impact' in texts['agents/mergecraft/plan.template.md']
 for phrase in ['duplicate full', 'unpublished', 'two-endpoint', 'merge-base', 'that impact missed', 'fill its impact']:
