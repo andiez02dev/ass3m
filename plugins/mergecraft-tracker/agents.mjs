@@ -60,11 +60,11 @@ export function countSummary(total) {
 
 export function statusItem(selectedRow, total) {
   const attention = total.needs + total.failed
-  const base = selectedRow ? 'Mergecraft · ' + selectedRow.label : 'Mergecraft'
+  const base = selectedRow ? 'ASS3M · ' + selectedRow.label : 'ASS3M'
   const summary = countSummary(total)
   return {
     text: attention ? base + ' · ' + needsYou(attention) : base,
     tone: total.failed ? 'danger' : total.needs ? 'warning' : 'neutral',
-    tooltip: summary ? 'Mergecraft — ' + summary : 'Mergecraft'
+    tooltip: summary ? 'ASS3M — ' + summary : 'ASS3M'
   }
 }

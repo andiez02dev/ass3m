@@ -1,6 +1,6 @@
 # E2E toolset
 
-Run `mergecraft doctor` before testing. It reports tool versions and available devices. The setup below installs tools on the machine. Product worktrees use their existing dependencies.
+Run `ass3m doctor` before testing. It reports tool versions and available devices. The setup below installs tools on the machine. Product worktrees use their existing dependencies.
 
 ## Web setup
 
@@ -12,7 +12,7 @@ export PATH="$HOME/.nvm/versions/node/v24.22.2/bin:$PATH"
 npm install -g @playwright/cli@"$PLAYWRIGHT_CLI_VERSION"
 ```
 
-Ensure Git ignores `.flow/` in the test worktree before creating seeds. Run `~/.agents/mergecraft/e2e/pw t1 open http://127.0.0.1:3000/`. Keep the same run ID for later commands, such as `pw t1 screenshot` and `pw t1 close` (using the same wrapper path). The screenshot command prints the generated path under `.flow/test/evidence/t1/`. The shared config uses isolated headless Chrome with fake mic and camera input. Its loopback origin allowlist and Chrome resolver rule guard against accidental calls to remote hosts. They are not a security boundary and the resolver rule does not cover IP literals. Use an absolute path to the wrapper in the Mergecraft task worktree when testing changes before installation.
+Ensure Git ignores `.flow/` in the test worktree before creating seeds. Run `~/.agents/mergecraft/e2e/pw t1 open http://127.0.0.1:3000/`. Keep the same run ID for later commands, such as `pw t1 screenshot` and `pw t1 close` (using the same wrapper path). The screenshot command prints the generated path under `.flow/test/evidence/t1/`. The shared config uses isolated headless Chrome with fake mic and camera input. Its loopback origin allowlist and Chrome resolver rule guard against accidental calls to remote hosts. They are not a security boundary and the resolver rule does not cover IP literals. Use an absolute path to the wrapper in the ASS3M task worktree when testing changes before installation.
 
 For raw CDP or cases that need Puppeteer, import `launch` and `applySeed` from `~/.agents/mergecraft/e2e/harness.mjs`, using the expanded path in Node. `launch({worktree, run})` uses that worktree's Puppeteer and returns `{browser, page, dir}`. Close the browser in a `finally` block. See the [Tester rules](../tester.md) for selectors, waits, seed handling and evidence.
 
@@ -66,4 +66,4 @@ claude mcp add --scope user maestro -- "$HOME/.maestro/bin/maestro" mcp
 codex mcp add maestro -- "$HOME/.maestro/bin/maestro" mcp
 ```
 
-To bump a pin, update [versions.conf](versions.conf), install the new version, run `mergecraft doctor`, and rerun the plan's W0 web capability checks.
+To bump a pin, update [versions.conf](versions.conf), install the new version, run `ass3m doctor`, and rerun the plan's W0 web capability checks.

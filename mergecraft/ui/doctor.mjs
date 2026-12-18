@@ -11,6 +11,7 @@ const run = promisify(execFile)
 const UI_DIR = dirname(fileURLToPath(import.meta.url))
 
 const INSTALL_TARGETS = [
+  ['~/.local/bin/ass3m', ['.local', 'bin', 'ass3m']],
   ['~/.local/bin/mergecraft', ['.local', 'bin', 'mergecraft']],
   ['~/.orca/mergecraft', ['.orca', 'mergecraft']],
   ['~/.agents/mergecraft', ['.agents', 'mergecraft']],

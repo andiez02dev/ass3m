@@ -219,7 +219,7 @@ test('an open panel follows the active repo and makes All worktrees an explicit 
       assert.ok(shows('Phase'))
       assert.equal(view.findAll({ type: 'Badge', text: /^(Review|Tester) / }).length, 0)
     }
-    if (id === 'empty') assert.ok(shows('No Mergecraft worktrees in this repository.'))
+    if (id === 'empty') assert.ok(shows('No ASS3M worktrees in this repository.'))
     if (id === null) assert.ok(shows('Open a repository to see its worktrees.'))
   }
   assert.deepEqual(view.errors, [])
@@ -472,7 +472,7 @@ test('Tracker actions put persistent feedback immediately below the controls', a
   await view.press(button('Plan'))
   expectFeedback('danger', reply.message)
 
-  reply = { ok: false, tone: 'neutral', message: 'A Mergecraft layout is already open or starting.' }
+  reply = { ok: false, tone: 'neutral', message: 'An ASS3M layout is already open or starting.' }
   await view.press(button('Layout'))
   expectFeedback('neutral', reply.message)
   assert.deepEqual(requests.at(-1), { kind: 'layout', workspaceId: 'task', projectId: 'repo' })

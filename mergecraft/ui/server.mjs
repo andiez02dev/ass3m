@@ -614,13 +614,13 @@ function parseCliArgs(argv) {
       noOpen = true
     } else if (arg === '--port') {
       if (i + 1 >= argv.length) {
-        throw new Error('usage: mergecraft ui [--port <0..65535>] [--no-open]')
+        throw new Error('usage: ass3m ui [--port <0..65535>] [--no-open]')
       }
       port = parsePortValue(argv[++i])
     } else if (arg.startsWith('--port=')) {
       port = parsePortValue(arg.slice('--port='.length))
     } else {
-      throw new Error(`unknown option for ui: ${arg} (usage: mergecraft ui [--port <0..65535>] [--no-open])`)
+      throw new Error(`unknown option for ui: ${arg} (usage: ass3m ui [--port <0..65535>] [--no-open])`)
     }
   }
   return { port, noOpen }
@@ -651,7 +651,7 @@ async function runCli() {
   try {
     parsed = parseCliArgs(process.argv.slice(2))
   } catch (err) {
-    process.stderr.write(`mergecraft ui: ${err.message}\n`)
+    process.stderr.write(`ass3m ui: ${err.message}\n`)
     process.exit(1)
   }
 
@@ -664,19 +664,19 @@ async function runCli() {
   } catch (err) {
     if (err && err.code === 'EADDRINUSE') {
       process.stderr.write(
-        `mergecraft ui: port ${parsed.port} is already in use on 127.0.0.1; pass --port <other> (or --port 0)\n`
+        `ass3m ui: port ${parsed.port} is already in use on 127.0.0.1; pass --port <other> (or --port 0)\n`
       )
       process.exit(1)
     }
     if (err && err.code === 'ENOTGIT') {
-      process.stderr.write(`mergecraft ui: not inside a Git repository (${process.cwd()})\n`)
+      process.stderr.write(`ass3m ui: not inside a Git repository (${process.cwd()})\n`)
       process.exit(1)
     }
-    process.stderr.write(`mergecraft ui: ${err?.message || String(err)}\n`)
+    process.stderr.write(`ass3m ui: ${err?.message || String(err)}\n`)
     process.exit(1)
   }
 
-  process.stdout.write(`Mergecraft UI listening at ${instance.url} (${instance.repo.name})\n`)
+  process.stdout.write(`ASS3M UI listening at ${instance.url} (${instance.repo.name})\n`)
 
   if (!parsed.noOpen) {
     openBrowser(instance.url)

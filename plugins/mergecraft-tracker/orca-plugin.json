@@ -1,8 +1,8 @@
 {
   "manifestVersion": 2,
   "id": "mergecraft-tracker",
-  "name": "Mergecraft",
-  "description": "Mergecraft phases for linked worktrees and their agents' live status.",
+  "name": "ASS3M",
+  "description": "ASS3M phases for linked worktrees and their agents' live status.",
   "version": "0.1.0",
   "engines": { "orca": ">=1.4.312" },
   "execution": "trusted-worker",
@@ -16,11 +16,11 @@
   ],
   "contributes": {
     "events": [{ "on": "workspace.changed" }, { "on": "agent.status.changed" }],
-    "panels": [{ "id": "tracker", "title": "Mergecraft", "icon": "hammer", "entry": "panel.jsx", "ui": "components" }],
+    "panels": [{ "id": "tracker", "title": "ASS3M", "icon": "hammer", "entry": "panel.jsx", "ui": "components" }],
     "commands": [
-      { "id": "tracker.open", "title": "Open Mergecraft Tracker" },
-      { "id": "tracker.next", "title": "Mergecraft: Jump to next agent that needs you" }
+      { "id": "tracker.open", "title": "Open ASS3M Tracker" },
+      { "id": "tracker.next", "title": "ASS3M: Jump to next agent that needs you" }
     ],
-    "statusBarItems": [{ "id": "phase", "text": "Mergecraft", "icon": "hammer", "tooltip": "Mergecraft", "command": "tracker.open" }]
+    "statusBarItems": [{ "id": "phase", "text": "ASS3M", "icon": "hammer", "tooltip": "ASS3M", "command": "tracker.open" }]
   }
 }

@@ -1,5 +1,5 @@
 <!-- Omit this instruction from the report. From the worktree root, publish the completed draft to the selected path:
-     mergecraft publish-review .flow/review-r<n>.md < draft
+     ass3m publish-review .flow/review-r<n>.md < draft
      On collision, retain the draft and report the collision to the Lead. -->
 # Review — <task> — round <n>
 

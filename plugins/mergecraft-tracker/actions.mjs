@@ -140,9 +140,9 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
         const current = await host.call('terminal.list', { workspaceId: input.workspaceId })
         if (current.truncated) return refused('Orca returned a partial terminal list. Check the worktree before opening a layout.')
         terminals = current.terminals
-        if (terminals.some(t => /^(Mergecraft · |lead · |builder · )/.test(t.title || '')) ||
+        if (terminals.some(t => /^(ASS3M · |Mergecraft · |lead · |builder · )/.test(t.title || '')) ||
             (lastLayout?.path === target.path && Date.now() - lastLayout.at < 5000)) {
-          return refused('A Mergecraft layout is already open or starting.', 'neutral')
+          return refused('An ASS3M layout is already open or starting.', 'neutral')
         }
         args = ['open', target.path]
         cwd = target.path
@@ -153,7 +153,7 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
       const key = reservationKey(kind, ...identity)
       const { value } = await host.call('storage.get', { key })
       if (kind === 'layout' && Array.isArray(value)) {
-        if (terminals.some(t => value.includes(t.id))) return refused('A Mergecraft layout is already open.', 'neutral')
+        if (terminals.some(t => value.includes(t.id))) return refused('An ASS3M layout is already open.', 'neutral')
       } else if (value !== null && value !== true &&
                  (typeof value !== 'number' || Date.now() - value < 5 * 60_000)) {
         return refused('A previous attempt may have started. Check Orca before continuing from a terminal.')
@@ -171,7 +171,7 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
       } catch (error) {
         if (error.syscall?.startsWith('spawn ') && ['ENOENT', 'EACCES'].includes(error.code)) {
           await host.call('storage.delete', { key })
-          return refused('The installed Mergecraft command could not start.')
+          return refused('The installed ass3m command could not start.')
         }
         const created = kind === 'new' && createdWorktree(error.stdout)
         if (created) {
@@ -179,7 +179,7 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
           if (path) await host.call('storage.set', { key: reservationKey('layout', path), value: Date.now() })
           return refused('The worktree was created, but the layout may be incomplete. Check it in Orca before continuing.', 'warning')
         }
-        return refused('Mergecraft could not confirm completion. Check the worktree and any open terminals before continuing.')
+        return refused('ASS3M could not confirm completion. Check the worktree and any open terminals before continuing.')
       }
       const layoutPath = kind === 'layout' ? target.path : await localRoot(createdWorktree(receipt?.stdout))
       if (layoutPath) {

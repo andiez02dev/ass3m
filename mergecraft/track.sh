@@ -11,7 +11,7 @@ fi
 
 while true; do
   out=$(
-    printf '%sMergecraft%s · %s\n' "$bold" "$reset" "$(basename "$REPO")"
+    printf '%sASS3M%s · %s\n' "$bold" "$reset" "$(basename "$REPO")"
     printf '%sUpdated %s%s\n' "$dim" "$(date +%H:%M:%S)" "$reset"
     printf '\n'
     git -C "$REPO" worktree list --porcelain | while IFS= read -r entry; do

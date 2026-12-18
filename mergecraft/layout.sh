@@ -4,15 +4,15 @@ set -euo pipefail
 WT="${1:-$PWD}"; WT="${WT:A}"
 # A flow lives in its own linked worktree, so its .flow/ goes when the worktree is removed; in a
 # main checkout (git dir = common dir) it would stay and make every later session there look like a
-# Mergecraft task. A target outside git keeps working as before.
+# ASS3M task. A target outside git keeps working as before.
 if GD=$(git -C "$WT" rev-parse --absolute-git-dir 2>/dev/null) \
    && [[ $GD == $(git -C "$WT" rev-parse --path-format=absolute --git-common-dir) ]]; then
-  print -u2 -- "mergecraft: $WT is a repo's main checkout, not a task worktree; a flow opens only in its own linked worktree.
-  New task:      mergecraft new <name>
-  Existing task: mergecraft open <worktree>   (mergecraft ls lists them)"
+  print -u2 -- "ass3m: $WT is a repo's main checkout, not a task worktree; a flow opens only in its own linked worktree.
+  New task:      ass3m new <name>
+  Existing task: ass3m open <worktree>   (ass3m ls lists them)"
   exit 1
 fi
-TITLE="${2:-Mergecraft · $(basename "$WT")}"
+TITLE="${2:-ASS3M · $(basename "$WT")}"
 FLOW="$HOME/.orca/mergecraft"
 # Agents come from MERGECRAFT_<ROLE>, the target worktree's git config (mergecraft.<role>), else models.conf.
 LEAD_CMD=$(cd -- "$WT" && mergecraft model lead)

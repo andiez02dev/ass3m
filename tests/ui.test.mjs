@@ -143,6 +143,8 @@ test('localhost binding, Host/Origin/method guards, static allowlist, and CSP he
   const logo = await httpRequest(ui.port, '/static/mergecraft-logo.svg')
   assert.equal(logo.headers['content-type'], 'image/svg+xml')
   assert.deepEqual(logo.buffer, await readFile(join(REPO_ROOT, 'assets', 'mergecraft-logo.svg')))
+  assert.match(logo.buffer.toString(), />ASS3M<\/title>/)
+  assert.match((await httpRequest(ui.port, '/')).buffer.toString(), /<title>ASS3M Control Center<\/title>/)
 
   const fav = await httpRequest(ui.port, '/favicon.ico')
   assert.equal(fav.status, 204)
@@ -856,6 +858,7 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
     GIT_CONFIG_GLOBAL: join(root, 'empty.gitconfig')
   }
   await verifyLiveCli(BIN_MERGECRAFT, cleanEnv)
+  await verifyLiveCli(join(REPO_ROOT, 'bin', 'ass3m'), cleanEnv)
 
   // 2. Disposable HOME `--copy` install via install.sh (uses ~/.local/bin/mergecraft -> ~/.orca/mergecraft/ui/server.mjs)
   const copyHome = join(root, 'copy-home')
@@ -865,7 +868,10 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
   assert.equal(installRes.code, 0, installRes.stderr)
 
   const installedBin = join(copyHome, '.local', 'bin', 'mergecraft')
-  await verifyLiveCli(installedBin, installEnv)
+  await verifyLiveCli(join(copyHome, '.local', 'bin', 'ass3m'), installEnv)
+  const copyStatus = await runCliSync(installedBin, ['status'], { cwd: root, env: installEnv })
+  assert.notEqual(copyStatus.code, 0)
+  assert.match(copyStatus.stderr, /run it from the repo/)
 
   const linkHome = join(root, 'link-home')
   await mkdir(linkHome)
@@ -873,6 +879,8 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
   const linkInstall = await runCliSync(INSTALL_SH, [], { cwd: root, env: linkEnv })
   assert.equal(linkInstall.code, 0, linkInstall.stderr)
   await verifyLiveCli(join(linkHome, '.local', 'bin', 'mergecraft'), linkEnv)
+  const linkStatus = await runCliSync(join(linkHome, '.local', 'bin', 'ass3m'), ['status'], { cwd: root, env: linkEnv })
+  assert.equal(linkStatus.code, 0, linkStatus.stderr)
 })
 
 async function controlFixture(t, { bare = false } = {}) {
@@ -1046,6 +1054,9 @@ test('Doctor only deletes a confirmed, unchanged, merged branch with no checkout
   const unmergedTip = gitAt(join(root, 'unmerged'), 'rev-parse', 'HEAD')
   gitAt(repo, 'worktree', 'remove', join(root, 'unmerged'))
   const doctor = (await request('/api/doctor')).json
+  assert.deepEqual(doctor.installLinks.slice(0, 2).map(link => link.label), [
+    '~/.local/bin/ass3m', '~/.local/bin/mergecraft'
+  ])
   assert.ok(doctor.installLinks.some(link => link.status === 'missing'))
   assert.ok(doctor.clis.some(cli => cli.name === 'git' && cli.found))
   assert.equal(doctor.plugin.valid, true)

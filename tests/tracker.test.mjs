@@ -55,7 +55,7 @@ test('one phase per local worktree, including selection from a second layout', a
     events: { on(name, fn) { if (name === 'workspace.changed') refresh = fn } },
     panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() {} }
   })
-  assert.equal(status, 'Mergecraft · Planned')
+  assert.equal(status, 'ASS3M · Planned')
   assert.deepEqual(snapshot().rows.map(row => row.name), ['a', 'b', 'c'])
   assert.deepEqual(snapshot().selection, {
     workspaceId: 'a', projectId: 'r1', project: 'same repo name', linked: true, plan: true
@@ -73,18 +73,18 @@ test('one phase per local worktree, including selection from a second layout', a
   }
   await select('c', 'r1', 'c')
   assert.deepEqual(names(), order)
-  assert.equal(status, 'Mergecraft · Changes requested')
+  assert.equal(status, 'ASS3M · Changes requested')
   assert.equal(current()?.label, 'Changes requested')
   assert.equal(current()?.project, 'same repo name')
   await select('a2', 'r1', 'a')
   assert.deepEqual(names(), order)
   await select('r1', 'r1')
   assert.deepEqual(names(), order)
-  assert.equal(status, 'Mergecraft')
+  assert.equal(status, 'ASS3M')
   const primary = join(root, 'r1')
   git('-C', primary, 'switch', '-qc', 'feature/test')
   await tick()
-  assert.equal(status, 'Mergecraft · Building')
+  assert.equal(status, 'ASS3M · Building')
   assert.equal(current()?.name, 'feature/test')
   assert.deepEqual(names(), [...order, 'feature/test'])
   const marked = () => snapshot().rows.filter(row => row.base).map(row => row.id)
@@ -125,29 +125,29 @@ test('one phase per local worktree, including selection from a second layout', a
   await select('r1', 'r1', 'feature/test')
   await rename(join(primary, '.flow'), join(primary, 'saved-flow'))
   await tick()
-  assert.equal(status, 'Mergecraft')
+  assert.equal(status, 'ASS3M')
   await rename(join(primary, 'saved-flow'), join(primary, '.flow'))
   git('-C', primary, 'switch', '-q', 'main')
   await tick()
-  assert.equal(status, 'Mergecraft')
+  assert.equal(status, 'ASS3M')
   assert.ok(!snapshot().rows.some(row => row.id === 'r1'))
   git('-C', primary, 'switch', '-q', '--detach', 'feature/test')
   await tick()
-  assert.equal(status, 'Mergecraft')
+  assert.equal(status, 'ASS3M')
   await select('r2', 'r2')
   await select('r3', 'r3')
   await select(null, null)
   await select('ambiguous', null)
   await select('remote', null)
   await select('b', 'r2', 'b')
-  assert.equal(status, 'Mergecraft · Built')
+  assert.equal(status, 'ASS3M · Built')
   await writeFile(join(root, 'b/.flow/new'), 'Status: review-pass\n')
   await rename(join(root, 'b/.flow/new'), join(root, 'b/.flow/plan.md'))
   await tick()
-  assert.equal(status, 'Mergecraft · Review unverified')
+  assert.equal(status, 'ASS3M · Review unverified')
   selected = 'missing'
   await refresh({ context: { workspaceId: selected } })
-  assert.equal(status, 'Mergecraft')
+  assert.equal(status, 'ASS3M')
 
   const b = rows.find(row => row.id === 'b')
   const c = rows.find(row => row.id === 'c')
@@ -188,12 +188,12 @@ test('one phase per local worktree, including selection from a second layout', a
   const [removed] = rows.splice(index, 1)
   await tick()
   assert.ok(!snapshot().rows.some(row => row.id === 'b'))
-  assert.equal(status, 'Mergecraft')
+  assert.equal(status, 'ASS3M')
   await writeFile(trace, '')
   rows.push(removed)
   await tick()
   assert.match(await readFile(trace, 'utf8'), /rev-parse/)
-  assert.equal(status, 'Mergecraft · Review unverified')
+  assert.equal(status, 'ASS3M · Review unverified')
 
   const marker = join(removed.path, '.git')
   await rename(marker, marker + '.saved')
@@ -204,13 +204,13 @@ test('one phase per local worktree, including selection from a second layout', a
   await rename(marker + '.saved', marker)
   const gitdir = (await readFile(marker, 'utf8')).trim().slice('gitdir: '.length)
   await tick()
-  assert.equal(status, 'Mergecraft · Review unverified')
+  assert.equal(status, 'ASS3M · Review unverified')
   await rename(gitdir, gitdir + '.offline')
   await tick()
   assert.ok(!snapshot().rows.some(row => row.id === 'b'))
   await rename(gitdir + '.offline', gitdir)
   await tick()
-  assert.equal(status, 'Mergecraft · Review unverified', 'transient Git failure must be retried')
+  assert.equal(status, 'ASS3M · Review unverified', 'transient Git failure must be retried')
 
   const cli = join(root, 'test-orca')
   const original = process.env.ORCA_CLI_COMMAND
@@ -297,7 +297,7 @@ test('live agent status and focus span tracked worktrees in different repositori
   const jumpCommand = commands.get('tracker.next')
   assert.equal(peakLists, 2, 'agent lists for separate worktrees overlap')
   assert.deepEqual(snapshot().rows.map(row => row.id), ['one', 'two'])
-  assert.equal(status.text, 'Mergecraft · Built · 2 need you')
+  assert.equal(status.text, 'ASS3M · Built · 2 need you')
   assert.equal(status.tone, 'warning')
   const statusChanged = events.get('agent.status.changed')
   const event = { terminalId: 'failed', state: 'working', receivedAt: 6, sessionId: 'session-1',
@@ -319,8 +319,8 @@ test('live agent status and focus span tracked worktrees in different repositori
   assert.deepEqual(agentRequests, ['one', 'two', 'one', 'two', 'one', 'two'], 'a new transition still refreshes')
   assert.deepEqual(snapshot().rows[0].agents.map(a => a.label), ['Needs you', 'Failed'])
   assert.deepEqual(snapshot().agents.counts, { needs: 2, failed: 1, working: 0, done: 1, stopped: 0 })
-  assert.deepEqual(status, { id: 'phase', text: 'Mergecraft · Built · 3 need you', tone: 'danger',
-    tooltip: 'Mergecraft — 2 need you · 1 failed · 1 done' })
+  assert.deepEqual(status, { id: 'phase', text: 'ASS3M · Built · 3 need you', tone: 'danger',
+    tooltip: 'ASS3M — 2 need you · 1 failed · 1 done' })
 
   for (const input of [null, [], {}, { terminalId: 'unknown' }, { terminalId: 1 },
     { terminalId: 'wait', extra: true }, { workspaceId: 'unknown' }, { workspaceId: 'one', extra: true }]) {
@@ -379,7 +379,7 @@ test('live agent status and focus span tracked worktrees in different repositori
     'tracker.next: Orca did not move to that pane. Try again.',
     'tracker.next: No agent needs you.'
   ])
-  assert.deepEqual(status, { id: 'phase', text: 'Mergecraft · Built', tone: 'neutral', tooltip: 'Mergecraft — 1 done' })
+  assert.deepEqual(status, { id: 'phase', text: 'ASS3M · Built', tone: 'neutral', tooltip: 'ASS3M — 1 done' })
   lists.one = [failed]
   await tick()
   assert.equal(snapshot().rows[0].agents[0].label, 'Done', 'a removed pane does not retain its outcome')
@@ -464,10 +464,12 @@ test('panel actions validate the selected local repository and stop unsafe or du
   ]) assert.equal((await request('new', fields)).ok, false)
   assert.deepEqual(calls, [])
 
-  terminals = [{ title: 'Mergecraft · task' }]
-  assert.deepEqual(await request('layout'), {
-    ok: false, tone: 'neutral', message: 'A Mergecraft layout is already open or starting.'
-  })
+  for (const title of ['Mergecraft · task', 'ASS3M · task']) {
+    terminals = [{ title }]
+    assert.deepEqual(await request('layout'), {
+      ok: false, tone: 'neutral', message: 'An ASS3M layout is already open or starting.'
+    })
+  }
   terminals = []
   switchAfterReservation = true
   assert.equal((await request('layout')).ok, false)
@@ -584,7 +586,7 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   assert.deepEqual(snapshot().rows.map(({ id, selected, base, label }) => [id, selected, Boolean(base), label]), [
     ['base', false, true, 'Review outdated'], ['current', true, false, 'Review passed']
   ])
-  assert.equal(status, 'Mergecraft · Review passed')
+  assert.equal(status, 'ASS3M · Review passed')
 
   await writeFile(join(task, '.flow/review-r9.md'), evidence(head(task)))
   review = join(task, '.flow/review-r10.md')
@@ -601,7 +603,7 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
     assert.notEqual(head(task), previous)
     await tick()
     assert.equal(row('current').label, 'Review outdated')
-    assert.equal(status, 'Mergecraft · Review outdated')
+    assert.equal(status, 'ASS3M · Review outdated')
     await writeFile(review, evidence(head(task)))
     await tick()
     assert.equal(row('current').label, 'Review passed')
@@ -621,7 +623,7 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
     await writeFile(review, content)
     await tick()
     assert.equal(row('current').label, 'Review unverified')
-    assert.equal(status, 'Mergecraft · Review unverified')
+    assert.equal(status, 'ASS3M · Review unverified')
   }
   await rm(review)
   await symlink('absent', review)
