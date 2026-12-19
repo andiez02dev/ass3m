@@ -23,6 +23,21 @@ If you already use coding agents, the work between sessions adds up. You have to
 
 See [Handoffs and recovery](docs/handoffs.md) for the records and gates at each stage.
 
+## Skills
+
+[The ASS3M installer](#install) links each bundled skill directory into both `~/.agents/skills/` and `~/.claude/skills/`. Use `./install.sh --copy` to copy the directories instead. No separate install is needed for any bundled skill. [Claude Code](https://code.claude.com/docs/en/skills) discovers personal skills in `~/.claude/skills/`. [Codex](https://learn.chatgpt.com/docs/build-skills) and the [Antigravity CLI](https://antigravity.google/docs/skills/#cli-skill-locations) discover them in `~/.agents/skills/`. ASS3M installs files and the agent decides when to load them, following the role and repo rules.
+
+| When | Bundled skill |
+| --- | --- |
+| Build, before proposing a fix for a bug, crash, failing test, or slowdown | [`diagnosing-bugs`](skills/diagnosing-bugs/SKILL.md) guides diagnosis. |
+| Build, for a new feature or behavior change with an existing test setup | [`tdd`](skills/tdd/SKILL.md) guides test-first implementation. |
+| Verify and Review, when choosing checks from the diff | [`scoped-verify`](skills/scoped-verify/SKILL.md) can narrow checks during Builder correction rounds. The Tech Lead or Code Reviewer uses it to validate evidence and choose review checks. The Builder still runs the full plan Verify on final HEAD before final review. |
+| Verify through Ship, before claiming success, committing, or opening a PR | [`verification-before-completion`](skills/verification-before-completion/SKILL.md) calls for a fresh relevant check and its observed result. |
+
+Intake and writing the plan need no additional skill. Before dispatch, the [Tech Lead](agents/mergecraft/lead.md) reads Orca’s [`orchestration`](https://github.com/stablyai/orca/blob/main/skills/orchestration/SKILL.md) skill to adopt and coordinate workers. [`orca-cli`](https://github.com/stablyai/orca/blob/main/skills/orca-cli/SKILL.md) is available on demand for worktree and terminal operations. If either is missing, use [Orca’s skill setup](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/skills.mdx).
+
+For on-demand QA, set up the tools only for the platform under test. The web path uses Playwright CLI with Chrome, and the mobile path uses Maestro with a device or simulator. Web cases that need Puppeteer use the product worktree’s existing Puppeteer. See [web setup](agents/mergecraft/e2e/README.md#web-setup) and [mobile setup](agents/mergecraft/e2e/README.md#mobile-setup).
+
 ## From plan to pull request
 
 Say a checkout request times out after placing an order. Retrying should return the existing order, but today it creates a duplicate.
@@ -124,7 +139,7 @@ For a task without a ticket, use a name such as `ass3m new explain-model-selecti
 
 The default opens one terminal tab with the Tech Lead on the left and an idle Builder on the right. The terminal tracker appears below the Tech Lead when the plugin is unavailable. When a task is ready, the Tech Lead adopts that same Builder pane through orchestration; it does not open a separate Builder tab. Opening the layout starts both CLIs but dispatches no task. The Code Reviewer (and any second Builder) starts as a fresh worker with `ass3m start`, the Code Reviewer only after your consent; a second Builder gets `--keep-open` so it stays open for fixes, the Code Reviewer closes after it reports. The Tech Lead starts the on-demand QA Tester with `ass3m start tester <request-path>`. The request comes from `~/.agents/mergecraft/<role>-request.template.md`; its first line must be `Read ~/.agents/mergecraft/<role>.md before anything else.`
 
-Bundled skills: `scoped-verify`, `verification-before-completion`, `tdd`, `diagnosing-bugs`. `orchestration`/`orca-cli` come with Orca. Claude/Codex/Antigravity accounts are chosen by you in Orca; the flow never picks accounts. Repo rules always win over this flow.
+Claude/Codex/Antigravity accounts are chosen by you in Orca; the flow never picks accounts. Repo rules always win over this flow.
 
 ## Optional Orca tracker
 

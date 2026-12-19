@@ -23,6 +23,21 @@ Khi dùng nhiều phiên agent, bạn phải chuyển kế hoạch qua lại, t�
 
 Xem [Bàn giao và khôi phục phiên làm việc](docs/handoffs.md) để biết hồ sơ và điều kiện chuyển bước.
 
+## Skills
+
+[Trình cài đặt ASS3M](#cài-đặt) tạo liên kết cho từng thư mục skill đi kèm ở cả `~/.agents/skills/` và `~/.claude/skills/`. Dùng `./install.sh --copy` nếu muốn sao chép các thư mục. Không cần cài riêng từng skill đi kèm. [Claude Code](https://code.claude.com/docs/en/skills) tìm skill cá nhân trong `~/.claude/skills/`. [Codex](https://learn.chatgpt.com/docs/build-skills) và [Antigravity CLI](https://antigravity.google/docs/skills/#cli-skill-locations) tìm trong `~/.agents/skills/`. ASS3M cài các tệp, còn agent nạp skill khi phù hợp với quy tắc của vai trò và repo.
+
+| Khi nào | Skill đi kèm |
+| --- | --- |
+| Build, trước khi đề xuất cách sửa bug, crash, bài kiểm thử thất bại hoặc vấn đề hiệu năng | [`diagnosing-bugs`](skills/diagnosing-bugs/SKILL.md) hướng dẫn tìm nguyên nhân. |
+| Build, khi thêm tính năng hoặc đổi hành vi và repo đã có thiết lập kiểm thử | [`tdd`](skills/tdd/SKILL.md) hướng dẫn viết kiểm thử trước khi triển khai. |
+| Verify và Review, khi chọn các bước kiểm tra theo diff | [`scoped-verify`](skills/scoped-verify/SKILL.md) giúp Builder thu hẹp phạm vi kiểm tra ở các lượt sửa. Tech Lead hoặc Code Reviewer dùng skill này để xác nhận bằng chứng và chọn bước kiểm tra khi review. Builder vẫn chạy toàn bộ các bước Verify trong plan trên HEAD cuối trước lượt review cuối. |
+| Từ Verify đến Ship, trước khi báo thành công, commit hoặc mở PR | [`verification-before-completion`](skills/verification-before-completion/SKILL.md) yêu cầu chạy lại bước kiểm tra phù hợp và xác nhận kết quả thực tế. |
+
+Intake và việc viết plan không cần thêm skill. Trước khi giao việc, [Tech Lead](agents/mergecraft/lead.md) đọc skill [`orchestration`](https://github.com/stablyai/orca/blob/main/skills/orchestration/SKILL.md) của Orca để tiếp quản pane Builder và điều phối worker. Dùng [`orca-cli`](https://github.com/stablyai/orca/blob/main/skills/orca-cli/SKILL.md) khi cần thao tác với worktree hoặc terminal. Nếu thiếu một trong hai skill, xem [hướng dẫn cài skill của Orca](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/skills.mdx).
+
+Khi cần QA, chỉ thiết lập công cụ cho nền tảng được kiểm thử. Web dùng Playwright CLI với Chrome, còn mobile dùng Maestro với thiết bị hoặc trình mô phỏng. Các ca web cần Puppeteer dùng bản có sẵn trong worktree của sản phẩm. Xem [thiết lập web](agents/mergecraft/e2e/README.md#web-setup) và [thiết lập mobile](agents/mergecraft/e2e/README.md#mobile-setup).
+
 ## Từ kế hoạch đến pull request
 
 Ví dụ yêu cầu thanh toán hết thời gian chờ dù đơn hàng đã được tạo. Khi thử lại, app cần trả về đơn cũ, nhưng hiện tại lại tạo thêm một đơn.
