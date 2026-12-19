@@ -45,11 +45,11 @@ This opens a task worktree with a Tech Lead and a Builder pane. Give the Tech Le
 
 ## Roles
 
-- **Tech Lead** (`lead`): writes `.flow/plan.md`, starts the Builder automatically, **asks you before every Code Reviewer**, writes `.flow/pr.md` after PASS and asks before push/PR. Rules: [`agents/mergecraft/lead.md`](agents/mergecraft/lead.md).
-- **Builder** (`builder`): builds, runs Verify, commits logical changes. Rules: [`agents/mergecraft/builder.md`](agents/mergecraft/builder.md).
-- **QA Tester** (`tester`, on demand): runs end-to-end cases or reproduces a reported bug. [QA Tester rules](agents/mergecraft/tester.md) For Playwright CLI and Maestro setup, see the [E2E toolset guide](agents/mergecraft/e2e/README.md).
-- **Code Reviewer** (`reviewer`, fresh session): reviews the diff, reuses valid Builder evidence and runs risk-focused checks with `scoped-verify`. Rules: [`agents/mergecraft/reviewer.md`](agents/mergecraft/reviewer.md).
-- **Naming and commit policy** (all roles): [`agents/mergecraft/commit-policy.md`](agents/mergecraft/commit-policy.md).
+- **Tech Lead** (`lead`): writes `.flow/plan.md`, starts the Builder automatically, **asks you before every Code Reviewer**, writes `.flow/pr.md` after PASS and asks before push/PR. [Tech Lead rules](agents/mergecraft/lead.md).
+- **Builder** (`builder`): builds, runs Verify, commits logical changes. [Builder rules](agents/mergecraft/builder.md).
+- **QA Tester** (`tester`, on demand): runs end-to-end cases or reproduces a reported bug. [QA Tester rules](agents/mergecraft/tester.md). For Playwright CLI and Maestro setup, see the [E2E toolset guide](agents/mergecraft/e2e/README.md).
+- **Code Reviewer** (`reviewer`, fresh session): reviews the diff, reuses valid Builder evidence and runs risk-focused checks with `scoped-verify`. [Code Reviewer rules](agents/mergecraft/reviewer.md).
+- **Naming and commit policy** (all roles): [Naming and commit policy](agents/mergecraft/commit-policy.md).
 
 The Tech Lead keeps private notes outside every repo: a cross-repo lessons file (`~/.agents/mergecraft-lessons.md`) and one profile per repo with its environment, Verify and Scoped checks (`~/.agents/mergecraft-repos/<repo folder name>.md`, from `agents/mergecraft/repo-profile.template.md`); see `lead.md` § Plan and § Lessons. It also orders `.flow/pr.md` for review (§ Finish after PASS).
 
@@ -69,7 +69,7 @@ The Tech Lead keeps private notes outside every repo: a cross-repo lessons file 
 
 ## Install
 
-To open a layout, register the Git repository in Orca and make Git, zsh, Python 3 and the `orca` CLI available on PATH (`ass3m ui` and the optional Orca Tracker also use Node.js 18 or newer). Configure and sign in to the agent CLIs selected for your roles (Claude and Codex by default, or Antigravity `agy` when configured). Add `~/.local/bin` to PATH for the `mergecraft` command. Run the installer from a checkout you intend to keep when using links.
+To open a layout, register the Git repository in Orca and make Git, zsh, Python 3 and the `orca` CLI available on PATH (`ass3m ui` and the optional Orca Tracker also use Node.js 18 or newer). Configure and sign in to the agent CLIs selected for your roles (Claude and Codex by default, or Antigravity `agy` when configured). Add `~/.local/bin` to PATH for the `ass3m` command. Run the installer from a checkout you intend to keep when using links.
 
 ```zsh
 ./install.sh                         # link to this checkout
