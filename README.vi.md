@@ -47,7 +47,7 @@ Lệnh mở worktree của task với hai pane Tech Lead và Builder. Hãy nói 
 
 Nếu đang dùng Mergecraft, chạy lại `./install.sh` từ bản checkout bạn sẽ giữ, hoặc dùng `./install.sh --copy` nếu trước đây cài bằng cách chép tệp. Cả hai chế độ đều tạo `~/.local/bin/ass3m` trỏ tới trình chạy `mergecraft` đang cài, để các script và plugin cũ tiếp tục hoạt động. Xem [hướng dẫn nâng cấp và giữ cấu hình](README.md#upgrade-from-mergecraft) trước khi cập nhật checkout, và [cách quay lại bản trước](README.md#restore-a-previous-installation) khi cần. Kiểm tra bằng `./install.sh --status` từ checkout.
 
-Để mở layout, thêm repo Git vào Orca và bảo đảm có thể gọi Git, zsh, Python 3 và CLI `orca` qua PATH (`ass3m ui` và plugin Tracker tùy chọn cần thêm Node.js 18 trở lên). Cấu hình và đăng nhập các CLI được chọn cho từng vai trò (mặc định là Claude và Codex, hoặc Antigravity `agy` nếu cấu hình). Thêm `~/.local/bin` vào PATH để gọi lệnh `mergecraft`. Chạy trình cài đặt từ thư mục gốc của repo. Nếu cài bằng link, hãy giữ lại bản checkout đó. Tracker là plugin tùy chọn, cần Orca từ 1.4.311 trở lên và quyền nạp plugin. [Hướng dẫn bật Tracker](README.md#optional-orca-tracker)
+Để mở layout, thêm repo Git vào Orca và bảo đảm có thể gọi Git, zsh, Python 3 và CLI `orca` qua PATH (`ass3m ui` và plugin Tracker tùy chọn cần thêm Node.js 18 trở lên). Cấu hình và đăng nhập các CLI được chọn cho từng vai trò (mặc định là Claude và Codex, hoặc Antigravity `agy` nếu cấu hình). Thêm `~/.local/bin` vào PATH để gọi lệnh `ass3m`. Chạy trình cài đặt từ thư mục gốc của repo. Nếu cài bằng link, hãy giữ lại bản checkout đó. Tracker là plugin tùy chọn, cần Orca từ 1.4.311 trở lên và quyền nạp plugin. [Hướng dẫn bật Tracker](README.md#optional-orca-tracker).
 
 ```sh
 ./install.sh                         # tạo liên kết tới bản checkout này
@@ -106,7 +106,7 @@ Quy tắc của từng vai trò chỉ nằm trong các file tiếng Anh, file n�
 
 - **Tech Lead** (`lead`): `~/.agents/mergecraft/lead.md` (cách chọn Tech Lead review hay Code Reviewer riêng, file lessons, hồ sơ repo trong `~/.agents/mergecraft-repos/`, `.flow/pr.md`).
 - **Builder** (`builder`): `~/.agents/mergecraft/builder.md`.
-- **QA Tester** (`tester`, khi cần) chạy các ca kiểm thử đầu cuối hoặc tái hiện lỗi đã báo cáo. [Quy tắc của QA Tester](agents/mergecraft/tester.md) Xem [hướng dẫn bộ công cụ E2E](agents/mergecraft/e2e/README.md) để cài đặt Playwright CLI và Maestro.
+- **QA Tester** (`tester`, khi cần) chạy các ca kiểm thử đầu cuối hoặc tái hiện lỗi đã báo cáo. [Quy tắc của QA Tester](agents/mergecraft/tester.md). Xem [hướng dẫn bộ công cụ E2E](agents/mergecraft/e2e/README.md) để cài đặt Playwright CLI và Maestro.
 - **Code Reviewer** (`reviewer`, phiên mới): `~/.agents/mergecraft/reviewer.md` (dùng lại bằng chứng của Builder, khi nào chạy lại Verify).
 - Quy tắc đặt tên và commit (tên worktree và nhánh, tiêu đề PR, amend/fixup, viết lại lịch sử): `~/.agents/mergecraft/commit-policy.md`.
 
