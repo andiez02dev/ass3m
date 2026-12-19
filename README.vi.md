@@ -1,16 +1,16 @@
-# Mergecraft
+# ASS3M
 
 Bản tiếng Anh: [README.md](README.md).
 
 **Chuyển việc từ Claude sang Codex trong [Orca](https://github.com/stablyai/orca) và biết chính xác commit nào đã qua review trước khi mở PR.**
 
-Khi dùng nhiều phiên agent, bạn phải chuyển kế hoạch qua lại, tìm kết quả test và nhớ commit nào đã được review trước khi có bản sửa mới. Mergecraft tạo một Git worktree riêng cho mỗi task và lưu kế hoạch, yêu cầu cùng kết quả kiểm tra để các phiên dùng chung.
+Khi dùng nhiều phiên agent, bạn phải chuyển kế hoạch qua lại, tìm kết quả test và nhớ commit nào đã được review trước khi có bản sửa mới. ASS3M tạo một Git worktree riêng cho mỗi task và lưu kế hoạch, yêu cầu cùng kết quả kiểm tra để các phiên dùng chung.
 
 ## Vì sao đáng dùng?
 
 - **Giao việc qua lại mà không phải chép lịch sử chat.** Mặc định Claude lập kế hoạch và review, Codex viết mã và kiểm thử. Hai bên đọc tệp trong cùng một worktree. Khi cần sửa, Tech Lead giao lại cho phiên Builder đã quen với thay đổi đó. [Cấu hình từng vai trò](README.md#models).
-- **Biết khi nào kết quả review đã cũ.** PASS gắn với mã SHA của commit. Nếu có commit mới, PASS cũ hết hiệu lực. Lệnh cục bộ `mergecraft set-status review-pass` còn kiểm tra worktree sạch và báo cáo không có lỗi chặn.
-- **Quay lại task đang dở và biết đang chờ ai.** [Orca Tracker](README.md#optional-orca-tracker) cho biết agent nào cần bạn và mở đúng pane. `mergecraft ui` cho xem kế hoạch, các vòng review, báo cáo test và ảnh chụp ngay trên trình duyệt. Các tệp nằm trong `.flow/` của worktree và không xuất hiện trong diff của PR.
+- **Biết khi nào kết quả review đã cũ.** PASS gắn với mã SHA của commit. Nếu có commit mới, PASS cũ hết hiệu lực. Lệnh cục bộ `ass3m set-status review-pass` còn kiểm tra worktree sạch và báo cáo không có lỗi chặn.
+- **Quay lại task đang dở và biết đang chờ ai.** [Orca Tracker](README.md#optional-orca-tracker) cho biết agent nào cần bạn và mở đúng pane. `ass3m ui` cho xem kế hoạch, các vòng review, báo cáo test và ảnh chụp ngay trên trình duyệt. Các tệp nằm trong `.flow/` của worktree và không xuất hiện trong diff của PR.
 
 ## Quy trình
 
@@ -31,25 +31,27 @@ Ví dụ yêu cầu thanh toán hết thời gian chờ dù đơn hàng đã đ�
 2. **QA Tester**, nếu cần, tái hiện lỗi hoặc xác nhận bản sửa trên app thật và lưu bằng chứng. **Code Reviewer** kiểm tra commit và ghi kết quả. Tech Lead có thể tự review thay đổi nhỏ, ít rủi ro và hỏi bạn trước khi mở Code Reviewer độc lập.
 3. **Bạn** đọc kết quả rồi quyết định có duyệt push và mở PR hay không. Nếu Builder tạo thêm commit trước đó, PASS cũ không còn áp dụng cho commit mới.
 
-[![Mergecraft trong Orca với hai phiên Tech Lead và Builder cùng bảng Tracker hiển thị hai worktree](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
+[![ASS3M trong Orca với hai phiên Tech Lead và Builder cùng bảng Tracker hiển thị hai worktree](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
 
 ## Thử với một task
 
-[Cài Mergecraft](#cài-đặt), rồi chạy lệnh sau từ repo Git đã đăng ký trong Orca.
+[Cài ASS3M](#cài-đặt), rồi chạy lệnh sau từ repo Git đã đăng ký trong Orca.
 
 ```sh
-mergecraft new fix-checkout-retry
+ass3m new fix-checkout-retry
 ```
 
 Lệnh mở worktree của task với hai pane Tech Lead và Builder. Hãy nói với Tech Lead lỗi đang xảy ra và hành vi bạn mong đợi sau khi sửa.
 
 ## Cài đặt
 
-Để mở layout, thêm repo Git vào Orca và bảo đảm có thể gọi Git, zsh, Python 3 và CLI `orca` qua PATH (`mergecraft ui` và plugin Tracker tùy chọn cần thêm Node.js 18 trở lên). Cấu hình và đăng nhập các CLI được chọn cho từng vai trò (mặc định là Claude và Codex, hoặc Antigravity `agy` nếu cấu hình). Thêm `~/.local/bin` vào PATH để gọi lệnh `mergecraft`. Chạy trình cài đặt từ thư mục gốc của repo. Nếu cài bằng link, hãy giữ lại bản checkout đó. Tracker là plugin tùy chọn, cần Orca từ 1.4.311 trở lên và quyền nạp plugin. [Hướng dẫn bật Tracker](README.md#optional-orca-tracker)
+Nếu đang dùng Mergecraft, chạy lại `./install.sh` từ bản checkout bạn sẽ giữ, hoặc dùng `./install.sh --copy` nếu trước đây cài bằng cách chép tệp. Cả hai chế độ đều tạo `~/.local/bin/ass3m` trỏ tới trình chạy `mergecraft` đang cài, để các script và plugin cũ tiếp tục hoạt động. Xem [hướng dẫn nâng cấp và giữ cấu hình](README.md#upgrade-from-mergecraft) trước khi cập nhật checkout, và [cách quay lại bản trước](README.md#restore-a-previous-installation) khi cần. Kiểm tra bằng `./install.sh --status` từ checkout.
+
+Để mở layout, thêm repo Git vào Orca và bảo đảm có thể gọi Git, zsh, Python 3 và CLI `orca` qua PATH (`ass3m ui` và plugin Tracker tùy chọn cần thêm Node.js 18 trở lên). Cấu hình và đăng nhập các CLI được chọn cho từng vai trò (mặc định là Claude và Codex, hoặc Antigravity `agy` nếu cấu hình). Thêm `~/.local/bin` vào PATH để gọi lệnh `mergecraft`. Chạy trình cài đặt từ thư mục gốc của repo. Nếu cài bằng link, hãy giữ lại bản checkout đó. Tracker là plugin tùy chọn, cần Orca từ 1.4.311 trở lên và quyền nạp plugin. [Hướng dẫn bật Tracker](README.md#optional-orca-tracker)
 
 ```sh
 ./install.sh                         # tạo liên kết tới bản checkout này
-./install.sh --copy                  # chép các tệp của Mergecraft
+./install.sh --copy                  # chép các tệp của ASS3M
 ./install.sh --replace-instructions   # sao lưu và thay thế chỉ dẫn cá nhân (dùng được cùng --copy)
 ./install.sh --status                # kiểm tra các mục đã cài hoặc được giữ lại
 ./install.sh --uninstall             # gỡ các mục do trình cài đặt quản lý và chưa bị sửa
@@ -60,45 +62,45 @@ Cả hai chế độ cài đều giữ chỉ dẫn cá nhân có sẵn tại `~/
 
 ## Lệnh
 
-Lệnh ngắn `mergecraft` (cài ở `~/.local/bin/mergecraft`), dùng cho mọi repo đã thêm vào Orca. Repo lấy từ `-r <tên|đường dẫn>` hoặc thư mục đang đứng:
+Lệnh ngắn `ass3m` (cài ở `~/.local/bin/ass3m`), dùng cho mọi repo đã thêm vào Orca. Repo lấy từ `-r <tên|đường dẫn>` hoặc thư mục đang đứng:
 
 ```sh
-mergecraft new FNX-60-prevent-duplicate-invitations [-b base] [-r repo]  # tạo worktree và mở Mergecraft
-mergecraft open [worktree]                           # mở Mergecraft trong worktree của task; worktree = tên trong `mergecraft ls` hoặc đường dẫn, mặc định thư mục hiện tại
-mergecraft track [worktree]                          # tracker ngay trong terminal này
-mergecraft ui [--port <port>] [--no-open]            # mở giao diện Web cục bộ cho repo hiện tại (127.0.0.1, mặc định cổng 4173)
-mergecraft start [--keep-open] <role> <request.md> [worktree]   # mở worker mới cho một vai trò; Code Reviewer chỉ sau khi bạn đồng ý; --keep-open giữ worker mở sau khi báo kết quả (Builder thứ hai)
-mergecraft ls [-r repo]                              # liệt kê worktree
-mergecraft set-status <status> [worktree]            # đổi dòng Status trong plan; từ chối bước chuyển không hợp lệ (không có status: in bảng)
-mergecraft model <role> [--for cli|worker-start]     # in lệnh agent hoặc cờ worker-start của một vai trò: MERGECRAFT_<ROLE>, git config, rồi models.conf (xem phần Model)
-mergecraft status                                    # kiểm tra link cài đặt
-mergecraft doctor                                     # kiểm tra công cụ và thiết bị E2E
+ass3m new FNX-60-prevent-duplicate-invitations [-b base] [-r repo]  # tạo worktree và mở ASS3M
+ass3m open [worktree]                           # mở ASS3M trong worktree của task; worktree = tên trong `ass3m ls` hoặc đường dẫn, mặc định thư mục hiện tại
+ass3m track [worktree]                          # tracker ngay trong terminal này
+ass3m ui [--port <port>] [--no-open]            # mở giao diện Web cục bộ cho repo hiện tại (127.0.0.1, mặc định cổng 4173)
+ass3m start [--keep-open] <role> <request.md> [worktree]   # mở worker mới cho một vai trò; Code Reviewer chỉ sau khi bạn đồng ý; --keep-open giữ worker mở sau khi báo kết quả (Builder thứ hai)
+ass3m ls [-r repo]                              # liệt kê worktree
+ass3m set-status <status> [worktree]            # đổi dòng Status trong plan; từ chối bước chuyển không hợp lệ (không có status: in bảng)
+ass3m model <role> [--for cli|worker-start]     # in lệnh agent hoặc cờ worker-start của một vai trò: MERGECRAFT_<ROLE>, git config, rồi models.conf (xem phần Model)
+ass3m status                                    # kiểm tra link cài đặt
+ass3m doctor                                     # kiểm tra công cụ và thiết bị E2E
 ```
 
-`mergecraft set-status review-pass` yêu cầu worktree sạch và kết quả PASS cho mã SHA đầy đủ của HEAD hiện tại, không còn vấn đề cản trở. Mỗi vòng lưu một báo cáo mới ở `.flow/review-r<n>.md`. Lệnh này và cả hai Tracker đọc báo cáo có số vòng lớn nhất, chỉ dùng `.flow/review.md` khi chưa có báo cáo đánh số.
+`ass3m set-status review-pass` yêu cầu worktree sạch và kết quả PASS cho mã SHA đầy đủ của HEAD hiện tại, không còn vấn đề cản trở. Mỗi vòng lưu một báo cáo mới ở `.flow/review-r<n>.md`. Lệnh này và cả hai Tracker đọc báo cáo có số vòng lớn nhất, chỉ dùng `.flow/review.md` khi chưa có báo cáo đánh số.
 
-Với task không có ticket, dùng tên như `mergecraft new explain-model-selection`. Hãy truyền tên đầy đủ. Mergecraft chuyển tên này cho Orca, còn Orca áp dụng tiền tố nhánh Git đã cấu hình. Xem ví dụ về commit và tiêu đề PR trong [quy tắc đặt tên](agents/mergecraft/commit-policy.md#naming).
+Với task không có ticket, dùng tên như `ass3m new explain-model-selection`. Hãy truyền tên đầy đủ. ASS3M chuyển tên này cho Orca, còn Orca áp dụng tiền tố nhánh Git đã cấu hình. Xem ví dụ về commit và tiêu đề PR trong [quy tắc đặt tên](agents/mergecraft/commit-policy.md#naming).
 
-`mergecraft open` từ chối bản checkout chính của repo: mỗi task chạy trong worktree liên kết riêng (`mergecraft new <tên>`), nên `.flow/` của task biến mất khi xoá worktree.
+`ass3m open` từ chối bản checkout chính của repo: mỗi task chạy trong worktree liên kết riêng (`ass3m new <tên>`), nên `.flow/` của task biến mất khi xoá worktree.
 
-`mergecraft ui` mở Mergecraft Console, không phụ thuộc thư viện ngoài (cài trong `~/.orca/mergecraft/ui`), chỉ lắng nghe trên `127.0.0.1` (mặc định cổng `4173`; dùng `--port 0` để hệ điều hành cấp cổng tự động hoặc `--no-open` nếu không muốn tự mở trình duyệt). Giao diện liệt kê mọi worktree của repo Git hiện tại, tự làm mới trực tiếp qua SSE và hiển thị `.flow/plan.md`, các vòng review đánh số (`.flow/review-r<n>.md`), báo cáo kiểm thử cùng ảnh chụp màn hình trong `.flow/test/`, và cấu hình vai trò hiệu lực (`MERGECRAFT_<ROLE>`, `git config`, `models.conf`). Trong **Models & Roles**, bạn có thể xem trước và lưu thay đổi ở cấp worktree, repo, máy hoặc tệp mặc định. **Guides & Rules** hiển thị hướng dẫn và mẫu đi kèm Mergecraft. **Doctor & Hygiene** kiểm tra bản cài đặt và cho phép xóa nhánh cục bộ đã hợp nhất vào `main` sau khi xác nhận, nếu không có worktree nào đang dùng nhánh đó.
+`ass3m ui` mở ASS3M Console, không phụ thuộc thư viện ngoài (cài trong `~/.orca/mergecraft/ui`), chỉ lắng nghe trên `127.0.0.1` (mặc định cổng `4173`; dùng `--port 0` để hệ điều hành cấp cổng tự động hoặc `--no-open` nếu không muốn tự mở trình duyệt). Giao diện liệt kê mọi worktree của repo Git hiện tại, tự làm mới trực tiếp qua SSE và hiển thị `.flow/plan.md`, các vòng review đánh số (`.flow/review-r<n>.md`), báo cáo kiểm thử cùng ảnh chụp màn hình trong `.flow/test/`, và cấu hình vai trò hiệu lực (`MERGECRAFT_<ROLE>`, `git config`, `models.conf`). Trong **Models & Roles**, bạn có thể xem trước và lưu thay đổi ở cấp worktree, repo, máy hoặc tệp mặc định. **Guides & Rules** hiển thị hướng dẫn và mẫu đi kèm ASS3M. **Doctor & Hygiene** kiểm tra bản cài đặt và cho phép xóa nhánh cục bộ đã hợp nhất vào `main` sau khi xác nhận, nếu không có worktree nào đang dùng nhánh đó.
 
 Các script gốc bên dưới vẫn dùng được trực tiếp.
 
-Mở Mergecraft cho một worktree bất kỳ đã có trong Orca:
+Mở ASS3M cho một worktree bất kỳ đã có trong Orca:
 
 ```sh
 ~/.orca/mergecraft/layout.sh /đường/dẫn/worktree
 ~/.orca/mergecraft/layout.sh /đường/dẫn/worktree "Tên riêng"
 ```
 
-Mặc định mở **một tab: Tech Lead bên trái, Builder (mặc định là Codex) bên phải**, tên `Mergecraft · <tên thư mục>`. Agent, model và effort của từng vai trò xem ở phần Model. Tech Lead dùng luật trong `~/.agents/mergecraft/lead.md`. Hai CLI khởi động sẵn, chưa có task thì chờ bạn giao việc. Mở Mergecraft cũng thêm `/.flow/` vào file `info/exclude` dùng chung của repo (nếu `.flow/` chưa bị bỏ qua) để ghi chú riêng trong `.flow/` không lọt vào git; `.gitignore` của repo không bị sửa. Mở Mergecraft không tự chuyển focus; các terminal cũ không bị đóng hoặc đổi cấu hình.
+Mặc định mở **một tab: Tech Lead bên trái, Builder (mặc định là Codex) bên phải**, tên `ASS3M · <tên thư mục>`. Agent, model và effort của từng vai trò xem ở phần Model. Tech Lead dùng luật trong `~/.agents/mergecraft/lead.md`. Hai CLI khởi động sẵn, chưa có task thì chờ bạn giao việc. Mở ASS3M cũng thêm `/.flow/` vào file `info/exclude` dùng chung của repo (nếu `.flow/` chưa bị bỏ qua) để ghi chú riêng trong `.flow/` không lọt vào git; `.gitignore` của repo không bị sửa. Mở ASS3M không tự chuyển focus; các terminal cũ không bị đóng hoặc đổi cấu hình.
 
-Nếu bật [Mergecraft Tracker](README.md#optional-orca-tracker), bấm **Mergecraft** trên thanh trạng thái để mở bảng tiến độ bên phải. Khi Orca báo plugin ở trạng thái running hoặc idle, `mergecraft new` và `mergecraft open` chỉ mở hai pane Tech Lead và Builder. Khi plugin chưa chạy, Mergecraft tự mở pane tracker như cũ. Bạn vẫn có thể chạy `mergecraft track` trong terminal.
+Nếu bật [ASS3M Tracker](README.md#optional-orca-tracker), bấm **ASS3M** trên thanh trạng thái để mở bảng tiến độ bên phải. Khi Orca báo plugin ở trạng thái running hoặc idle, `ass3m new` và `ass3m open` chỉ mở hai pane Tech Lead và Builder. Khi plugin chưa chạy, ASS3M tự mở pane tracker như cũ. Bạn vẫn có thể chạy `ass3m track` trong terminal.
 
 Tracker hiển thị trạng thái trực tiếp của từng agent trong worktree, cùng thanh **Agents** có thể thu gọn và mở rộng để xem các agent đang hoạt động trong khi nút **Next** luôn hiện. Bấm vào tên worktree để mở worktree đó, bấm vào chip agent để chuyển đến pane tương ứng, hoặc bấm **Next** để lần lượt đến các agent đang cần bạn.
 
-Bạn giao việc → Tech Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Code Reviewer** (hoặc Tech Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Claude, Codex và Antigravity do bạn tự chọn/chuyển trong Orca; Mergecraft không chọn tài khoản.
+Bạn giao việc → Tech Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Code Reviewer** (hoặc Tech Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Claude, Codex và Antigravity do bạn tự chọn/chuyển trong Orca; ASS3M không chọn tài khoản.
 
 Quy tắc của từng vai trò chỉ nằm trong các file tiếng Anh, file này không chép lại:
 
@@ -108,9 +110,9 @@ Quy tắc của từng vai trò chỉ nằm trong các file tiếng Anh, file n�
 - **Code Reviewer** (`reviewer`, phiên mới): `~/.agents/mergecraft/reviewer.md` (dùng lại bằng chứng của Builder, khi nào chạy lại Verify).
 - Quy tắc đặt tên và commit (tên worktree và nhánh, tiêu đề PR, amend/fixup, viết lại lịch sử): `~/.agents/mergecraft/commit-policy.md`.
 
-Sau khi bạn đồng ý review, Tech Lead mở Code Reviewer bằng `mergecraft start reviewer .flow/review-request-r2.md`. File request viết từ `~/.agents/mergecraft/reviewer-request.template.md`; dòng đầu của nó phải là `Read ~/.agents/mergecraft/reviewer.md before anything else.`, nếu không lệnh sẽ từ chối. Lệnh không tự hỏi hay kiểm tra sự đồng ý của bạn; việc hỏi trước là luật của Tech Lead. Builder thứ hai được mở bằng `mergecraft start --keep-open builder <request>` để vẫn mở cho các lượt sửa; Code Reviewer không có cờ này nên tự đóng sau khi báo kết quả.
+Sau khi bạn đồng ý review, Tech Lead mở Code Reviewer bằng `ass3m start reviewer .flow/review-request-r2.md`. File request viết từ `~/.agents/mergecraft/reviewer-request.template.md`; dòng đầu của nó phải là `Read ~/.agents/mergecraft/reviewer.md before anything else.`, nếu không lệnh sẽ từ chối. Lệnh không tự hỏi hay kiểm tra sự đồng ý của bạn; việc hỏi trước là luật của Tech Lead. Builder thứ hai được mở bằng `ass3m start --keep-open builder <request>` để vẫn mở cho các lượt sửa; Code Reviewer không có cờ này nên tự đóng sau khi báo kết quả.
 
-Khi cần QA Tester, Tech Lead mở phiên bằng `mergecraft start tester <request-path>` với file request viết từ `~/.agents/mergecraft/tester-request.template.md`.
+Khi cần QA Tester, Tech Lead mở phiên bằng `ass3m start tester <request-path>` với file request viết từ `~/.agents/mergecraft/tester-request.template.md`.
 
 ## Kiểm tra
 
@@ -128,35 +130,35 @@ orca plugin check plugins/mergecraft-tracker
 orca plugin test plugins/mergecraft-tracker
 ```
 
-Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả lập Orca và các agent. Các bài kiểm tra worker, trạng thái agent của Tracker và giao diện Web (`mergecraft ui`) dùng bộ chạy test tích hợp của Node (riêng bài kiểm tra worker và Web UI tạo thêm repo Git tạm). Các bước kiểm tra manifest, nạp thử giao diện và kiểm thử panel cần CLI Orca cùng mô-đun `orca/testing` đi kèm. Chúng chạy độc lập với host giả lập, không cần mở ứng dụng Orca, đăng nhập agent hay kích hoạt plugin. Để kiểm tra tích hợp IDE, tài khoản và điều phối agent, cần chạy riêng một vòng build và review thực tế.
+Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả lập Orca và các agent. Các bài kiểm tra worker, trạng thái agent của Tracker và giao diện Web (`ass3m ui`) dùng bộ chạy test tích hợp của Node (riêng bài kiểm tra worker và Web UI tạo thêm repo Git tạm). Các bước kiểm tra manifest, nạp thử giao diện và kiểm thử panel cần CLI Orca cùng mô-đun `orca/testing` đi kèm. Chúng chạy độc lập với host giả lập, không cần mở ứng dụng Orca, đăng nhập agent hay kích hoạt plugin. Để kiểm tra tích hợp IDE, tài khoản và điều phối agent, cần chạy riêng một vòng build và review thực tế.
 
 [Workflow cho PR](.github/workflows/verify.yml) tự hủy các lượt chạy cũ khi cùng PR có commit mới và chạy song song hai job với Node 24.22.2: `Verify (Linux)` trên `ubuntu-latest` kiểm tra cú pháp zsh, bộ kiểm tra Python và các bài test Node; `Verify (macOS · Orca plugin)` trên `macos-15` tải gói Orca 1.4.312 arm64 có mã SHA-256 cố định để chạy `orca plugin validate`, `orca plugin check` và `orca plugin test`. Xem kết quả cả hai job của đúng commit trên PR để xác nhận toàn bộ tám bước kiểm tra đã qua.
 
 ## Mở rộng
 
 - Thêm skill: tạo thư mục `skills/<tên>/` có `SKILL.md` (frontmatter `name` trùng tên thư mục, có `description`) và `agents/openai.yaml` khai báo `allow_implicit_invocation` cho Codex.
-- Thêm vai trò: tạo `agents/mergecraft/<role>.md` mở đầu bằng `# Mergecraft — <Role>`, trong đó tiêu đề dùng khóa vai trò và có thể thêm một từ mô tả ở trước (ví dụ `# Mergecraft — Code Reviewer` cho `reviewer`); vai trò nào được mở từ một request (mọi vai trò trừ Tech Lead) cần thêm `agents/mergecraft/<role>-request.template.md` có dòng đầu là `Read ~/.agents/mergecraft/<role>.md before anything else.`; thêm ba dòng `<ROLE>_AGENT/_MODEL/_EFFORT` vào `models.conf`, rồi viết vào `lead.md` khi nào Tech Lead gọi nó bằng `mergecraft start <role> <request>`.
+- Thêm vai trò: tạo `agents/mergecraft/<role>.md` mở đầu bằng `# ASS3M — <Role>`, trong đó tiêu đề dùng khóa vai trò và có thể thêm một từ mô tả ở trước (ví dụ `# ASS3M — Code Reviewer` cho `reviewer`); vai trò nào được mở từ một request (mọi vai trò trừ Tech Lead) cần thêm `agents/mergecraft/<role>-request.template.md` có dòng đầu là `Read ~/.agents/mergecraft/<role>.md before anything else.`; thêm ba dòng `<ROLE>_AGENT/_MODEL/_EFFORT` vào `models.conf`, rồi viết vào `lead.md` khi nào Tech Lead gọi nó bằng `ass3m start <role> <request>`.
 - Thêm CLI agent: thêm nhánh trong `agent_bin` và `agent_flags` của `bin/mergecraft` để ánh xạ tên adapter sang tệp thực thi CLI cùng cờ model/effort, và thêm nhánh khởi động Tech Lead trong `mergecraft/layout.sh` nếu CLI đó dùng cho Tech Lead.
 
 `tests/verify_mergecraft.py` báo lỗi nếu thiếu một trong các phần trên.
 
 ## Model
 
-`~/.orca/mergecraft/models.conf` giữ agent, model và effort mặc định của từng vai trò. Các adapter `<agent>` được hỗ trợ gồm `claude`, `codex` và `antigravity` (`agy` cũng được chấp nhận làm bí danh và chuẩn hóa về `antigravity`). Trong các pane terminal (`mergecraft model <role>` / `--for cli`), `antigravity` chạy `agy --model <model> --effort <effort>`; khi mở worker qua `mergecraft start` (`--for worker-start`), lệnh truyền `--agent antigravity --model <model> --effort <effort>` cho Orca. Khi ghép `<model>` với `<effort>`, hãy dùng mã model gốc từ `orca agent models --agent antigravity` (không dùng bí danh CLI đã gắn sẵn hậu tố effort).
+`~/.orca/mergecraft/models.conf` giữ agent, model và effort mặc định của từng vai trò. Các adapter `<agent>` được hỗ trợ gồm `claude`, `codex` và `antigravity` (`agy` cũng được chấp nhận làm bí danh và chuẩn hóa về `antigravity`). Trong các pane terminal (`ass3m model <role>` / `--for cli`), `antigravity` chạy `agy --model <model> --effort <effort>`; khi mở worker qua `ass3m start` (`--for worker-start`), lệnh truyền `--agent antigravity --model <model> --effort <effort>` cho Orca. Khi ghép `<model>` với `<effort>`, hãy dùng mã model gốc từ `orca agent models --agent antigravity` (không dùng bí danh CLI đã gắn sẵn hậu tố effort).
 
 Muốn ghi đè riêng một vai trò mà không sửa `models.conf`, đặt biến môi trường `MERGECRAFT_<ROLE>` hoặc `mergecraft.<role>` trong `git config` thành `<agent>/<model>/<effort>` theo thứ tự ưu tiên từ cao xuống thấp:
 
 | Mức | Lệnh |
 |---|---|
-| Biến môi trường (lệnh/shell hiện tại) | `MERGECRAFT_BUILDER=<agent>/<model>/<effort> mergecraft ...` (chưa đặt hoặc `""` sẽ chuyển xuống mức sau; giá trị khác rỗng nhưng sai định dạng bị từ chối ngay) |
+| Biến môi trường (lệnh/shell hiện tại) | `MERGECRAFT_BUILDER=<agent>/<model>/<effort> ass3m ...` (chưa đặt hoặc `""` sẽ chuyển xuống mức sau; giá trị khác rỗng nhưng sai định dạng bị từ chối ngay) |
 | Task (worktree này) | `git config --worktree mergecraft.builder <agent>/<model>/<effort>`; cần bật `git config extensions.worktreeConfig true` một lần cho mỗi repo |
 | Repo (mọi worktree của nó) | `git config --local mergecraft.builder <agent>/<model>/<effort>` |
 | Máy (mọi repo) | `git config --global mergecraft.builder <agent>/<model>/<effort>` |
 | Mặc định (`models.conf`) | `<ROLE>_AGENT`, `<ROLE>_MODEL` và `<ROLE>_EFFORT` trong `~/.orca/mergecraft/models.conf` |
 
-Để bỏ ghi đè biến môi trường, dùng `unset` (hoặc `MERGECRAFT_<ROLE>=""`); với `git config`, chạy `git config --unset` kèm cùng cờ mức để quay về mức sau. Chạy `mergecraft model <role>` trong một worktree để xem vai trò đó đang dùng gì; giá trị không đủ ba phần hoặc agent chưa có adapter sẽ bị từ chối. Tech Lead và pane Builder nhận lệnh lúc mở layout (Tech Lead nhận pane đó bằng `worker-start --terminal`, lệnh này không đi kèm được `--model` hay `--effort`), nên thay đổi chỉ tới hai pane này sau khi chạy lại `mergecraft open`; vai trò mở bằng `mergecraft start` dùng giá trị mới ngay. Tech Lead chạy Claude nạp `lead.md` làm system prompt; Tech Lead chạy Codex nhận lời nhắc đầu tiên bảo đọc file đó, còn Tech Lead chạy Antigravity nhận cùng lời nhắc đầu tiên qua `--prompt-interactive`.
+Để bỏ ghi đè biến môi trường, dùng `unset` (hoặc `MERGECRAFT_<ROLE>=""`); với `git config`, chạy `git config --unset` kèm cùng cờ mức để quay về mức sau. Chạy `ass3m model <role>` trong một worktree để xem vai trò đó đang dùng gì; giá trị không đủ ba phần hoặc agent chưa có adapter sẽ bị từ chối. Tech Lead và pane Builder nhận lệnh lúc mở layout (Tech Lead nhận pane đó bằng `worker-start --terminal`, lệnh này không đi kèm được `--model` hay `--effort`), nên thay đổi chỉ tới hai pane này sau khi chạy lại `ass3m open`; vai trò mở bằng `ass3m start` dùng giá trị mới ngay. Tech Lead chạy Claude nạp `lead.md` làm system prompt; Tech Lead chạy Codex nhận lời nhắc đầu tiên bảo đọc file đó, còn Tech Lead chạy Antigravity nhận cùng lời nhắc đầu tiên qua `--prompt-interactive`.
 
-Để dùng profile Codex `mergecraft-builder` đã có cho pane Builder, tạo liên kết `${XDG_CONFIG_HOME:-$HOME/.config}/mergecraft/builder-bin/node` trỏ tới tệp thực thi Node tương thích. Chỉ dùng thư mục này cho Node. Từ lần chạy `mergecraft open` hoặc `mergecraft new` tiếp theo, Builder chạy Codex sẽ dùng Node đó và `-p mergecraft-builder` nếu tài khoản Orca của pane có tệp `mergecraft-builder.config.toml`. Xóa liên kết Node để khôi phục cách chạy mặc định.
+Để dùng profile Codex `mergecraft-builder` đã có cho pane Builder, tạo liên kết `${XDG_CONFIG_HOME:-$HOME/.config}/mergecraft/builder-bin/node` trỏ tới tệp thực thi Node tương thích. Chỉ dùng thư mục này cho Node. Từ lần chạy `ass3m open` hoặc `ass3m new` tiếp theo, Builder chạy Codex sẽ dùng Node đó và `-p mergecraft-builder` nếu tài khoản Orca của pane có tệp `mergecraft-builder.config.toml`. Xóa liên kết Node để khôi phục cách chạy mặc định.
 
 ## Khôi phục
 

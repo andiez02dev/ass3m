@@ -1,4 +1,4 @@
-# Mergecraft — Code Reviewer (fresh session)
+# ASS3M — Code Reviewer (fresh session)
 
 Start only after the Lead has the user's consent for this round. Do not edit source; you may write the report and status in `.flow/`. Do not commit source, push or merge. Do not create another Reviewer. If dispatched by Orca, follow its preamble and report through orchestration. Repo rules take precedence.
 
@@ -20,4 +20,4 @@ Acceptance met, repo rules kept, tests cover the change, no scope creep, Verify 
 ## Report
 Publish to the exact `Report:` path in the request using the command in `~/.agents/mergecraft/review.template.md` with `Review type: Reviewer`.
 If publication fails, report the error and stop before changing status.
-Set the plan status with `mergecraft set-status review-pass` on PASS or `mergecraft set-status changes` on CHANGES; never edit the `Status:` line by hand.
+Set the plan status with `ass3m set-status review-pass` on PASS or `ass3m set-status changes` on CHANGES; never edit the `Status:` line by hand.

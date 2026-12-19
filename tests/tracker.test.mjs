@@ -74,7 +74,7 @@ test('one phase per local worktree, including selection from a second layout', a
     events: { on(name, fn) { if (name === 'workspace.changed') refresh = fn } },
     panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() {} }
   })
-  assert.equal(status, 'Mergecraft · Planned')
+  assert.equal(status, 'ASS3M · Planned')
   assert.deepEqual(snapshot().rows.map(row => row.name), ['a', 'b', 'c'])
   assert.deepEqual(snapshot().selection, {
     workspaceId: 'a', projectId: 'r1', project: 'same repo name', linked: true, plan: true
@@ -92,18 +92,18 @@ test('one phase per local worktree, including selection from a second layout', a
   }
   await select('c', 'r1', 'c')
   assert.deepEqual(names(), order)
-  assert.equal(status, 'Mergecraft · Changes requested')
+  assert.equal(status, 'ASS3M · Changes requested')
   assert.equal(current()?.label, 'Changes requested')
   assert.equal(current()?.project, 'same repo name')
   await select('a2', 'r1', 'a')
   assert.deepEqual(names(), order)
   await select('r1', 'r1')
   assert.deepEqual(names(), order)
-  assert.equal(status, 'Mergecraft')
+  assert.equal(status, 'ASS3M')
   const primary = join(root, 'r1')
   git('-C', primary, 'switch', '-qc', 'feature/test')
   await tick()
-  assert.equal(status, 'Mergecraft · Building')
+  assert.equal(status, 'ASS3M · Building')
   assert.equal(current()?.name, 'feature/test')
   assert.deepEqual(names(), [...order, 'feature/test'])
   const marked = () => snapshot().rows.filter(row => row.base).map(row => row.id)
@@ -144,29 +144,29 @@ test('one phase per local worktree, including selection from a second layout', a
   await select('r1', 'r1', 'feature/test')
   await rename(join(primary, '.flow'), join(primary, 'saved-flow'))
   await tick()
-  assert.equal(status, 'Mergecraft')
+  assert.equal(status, 'ASS3M')
   await rename(join(primary, 'saved-flow'), join(primary, '.flow'))
   git('-C', primary, 'switch', '-q', 'main')
   await tick()
-  assert.equal(status, 'Mergecraft')
+  assert.equal(status, 'ASS3M')
   assert.ok(!snapshot().rows.some(row => row.id === 'r1'))
   git('-C', primary, 'switch', '-q', '--detach', 'feature/test')
   await tick()
-  assert.equal(status, 'Mergecraft')
+  assert.equal(status, 'ASS3M')
   await select('r2', 'r2')
   await select('r3', 'r3')
   await select(null, null)
   await select('ambiguous', null)
   await select('remote', null)
   await select('b', 'r2', 'b')
-  assert.equal(status, 'Mergecraft · Built')
+  assert.equal(status, 'ASS3M · Built')
   await writeFile(join(root, 'b/.flow/new'), 'Status: review-pass\n')
   await rename(join(root, 'b/.flow/new'), join(root, 'b/.flow/plan.md'))
   await tick()
-  assert.equal(status, 'Mergecraft · Review unverified')
+  assert.equal(status, 'ASS3M · Review unverified')
   selected = 'missing'
   await refresh({ context: { workspaceId: selected } })
-  assert.equal(status, 'Mergecraft')
+  assert.equal(status, 'ASS3M')
 
   const b = rows.find(row => row.id === 'b')
   const c = rows.find(row => row.id === 'c')
@@ -207,12 +207,12 @@ test('one phase per local worktree, including selection from a second layout', a
   const [removed] = rows.splice(index, 1)
   await tick()
   assert.ok(!snapshot().rows.some(row => row.id === 'b'))
-  assert.equal(status, 'Mergecraft')
+  assert.equal(status, 'ASS3M')
   await writeFile(trace, '')
   rows.push(removed)
   await tick()
   assert.match(await readFile(trace, 'utf8'), /rev-parse/)
-  assert.equal(status, 'Mergecraft · Review unverified')
+  assert.equal(status, 'ASS3M · Review unverified')
 
   const marker = join(removed.path, '.git')
   await rename(marker, marker + '.saved')
@@ -223,13 +223,13 @@ test('one phase per local worktree, including selection from a second layout', a
   await rename(marker + '.saved', marker)
   const gitdir = (await readFile(marker, 'utf8')).trim().slice('gitdir: '.length)
   await tick()
-  assert.equal(status, 'Mergecraft · Review unverified')
+  assert.equal(status, 'ASS3M · Review unverified')
   await rename(gitdir, gitdir + '.offline')
   await tick()
   assert.ok(!snapshot().rows.some(row => row.id === 'b'))
   await rename(gitdir + '.offline', gitdir)
   await tick()
-  assert.equal(status, 'Mergecraft · Review unverified', 'transient Git failure must be retried')
+  assert.equal(status, 'ASS3M · Review unverified', 'transient Git failure must be retried')
 
   const cli = join(root, 'test-orca')
   const original = process.env.ORCA_CLI_COMMAND
@@ -316,7 +316,7 @@ test('live agent status and focus span tracked worktrees in different repositori
   const jumpCommand = commands.get('tracker.next')
   assert.equal(peakLists, 2, 'agent lists for separate worktrees overlap')
   assert.deepEqual(snapshot().rows.map(row => row.id), ['one', 'two'])
-  assert.equal(status.text, 'Mergecraft · Built · 2 need you')
+  assert.equal(status.text, 'ASS3M · Built · 2 need you')
   assert.equal(status.tone, 'warning')
   const statusChanged = events.get('agent.status.changed')
   const event = { terminalId: 'failed', state: 'working', receivedAt: 6, sessionId: 'session-1',
@@ -338,8 +338,8 @@ test('live agent status and focus span tracked worktrees in different repositori
   assert.deepEqual(agentRequests, ['one', 'two', 'one', 'two', 'one', 'two'], 'a new transition still refreshes')
   assert.deepEqual(snapshot().rows[0].agents.map(a => a.label), ['Needs you', 'Failed'])
   assert.deepEqual(snapshot().agents.counts, { needs: 2, failed: 1, working: 0, done: 1, stopped: 0 })
-  assert.deepEqual(status, { id: 'phase', text: 'Mergecraft · Built · 3 need you', tone: 'danger',
-    tooltip: 'Mergecraft — 2 need you · 1 failed · 1 done' })
+  assert.deepEqual(status, { id: 'phase', text: 'ASS3M · Built · 3 need you', tone: 'danger',
+    tooltip: 'ASS3M — 2 need you · 1 failed · 1 done' })
 
   for (const input of [null, [], {}, { terminalId: 'unknown' }, { terminalId: 1 },
     { terminalId: 'wait', extra: true }, { workspaceId: 'unknown' }, { workspaceId: 'one', extra: true }]) {
@@ -398,7 +398,7 @@ test('live agent status and focus span tracked worktrees in different repositori
     'tracker.next: Orca did not move to that pane. Try again.',
     'tracker.next: No agent needs you.'
   ])
-  assert.deepEqual(status, { id: 'phase', text: 'Mergecraft · Built', tone: 'neutral', tooltip: 'Mergecraft — 1 done' })
+  assert.deepEqual(status, { id: 'phase', text: 'ASS3M · Built', tone: 'neutral', tooltip: 'ASS3M — 1 done' })
   lists.one = [failed]
   await tick()
   assert.equal(snapshot().rows[0].agents[0].label, 'Done', 'a removed pane does not retain its outcome')
@@ -483,10 +483,12 @@ test('panel actions validate the selected local repository and stop unsafe or du
   ]) assert.equal((await request('new', fields)).ok, false)
   assert.deepEqual(calls, [])
 
-  terminals = [{ title: 'Mergecraft · task' }]
-  assert.deepEqual(await request('layout'), {
-    ok: false, tone: 'neutral', message: 'A Mergecraft layout is already open or starting.'
-  })
+  for (const title of ['lead · task', 'builder · task']) {
+    terminals = [{ title }]
+    assert.deepEqual(await request('layout'), {
+      ok: false, tone: 'neutral', message: 'An ASS3M layout is already open or starting.'
+    })
+  }
   terminals = []
   switchAfterReservation = true
   assert.equal((await request('layout')).ok, false)
@@ -603,7 +605,7 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   assert.deepEqual(snapshot().rows.map(({ id, selected, base, label }) => [id, selected, Boolean(base), label]), [
     ['base', false, true, 'Review outdated'], ['current', true, false, 'Review passed']
   ])
-  assert.equal(status, 'Mergecraft · Review passed')
+  assert.equal(status, 'ASS3M · Review passed')
 
   const firstRound = join(task, '.flow/review-r1.md')
   const misnamed = join(task, '.flow/review-2.md')
@@ -631,7 +633,7 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
     assert.notEqual(head(task), previous)
     await tick()
     assert.equal(row('current').label, 'Review outdated')
-    assert.equal(status, 'Mergecraft · Review outdated')
+    assert.equal(status, 'ASS3M · Review outdated')
     await writeFile(review, evidence(head(task)))
     await tick()
     assert.equal(row('current').label, 'Review passed')
@@ -651,7 +653,7 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
     await writeFile(review, content)
     await tick()
     assert.equal(row('current').label, 'Review unverified')
-    assert.equal(status, 'Mergecraft · Review unverified')
+    assert.equal(status, 'ASS3M · Review unverified')
   }
   await rm(review)
   await symlink('absent', review)
@@ -716,4 +718,201 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   await rm(older)
   await tick()
   assert.equal(tester(), undefined)
+})
+
+test('Tracker launches locally and verifies live tab titles through the installed CLI boundary', async t => {
+  const { registerActions } = await import('../plugins/mergecraft-tracker/actions.mjs')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracker-launcher-')))
+  const env = { ...process.env }
+  t.after(async () => {
+    for (const key of keys) {
+      if (env[key] === undefined) delete process.env[key]
+      else process.env[key] = env[key]
+    }
+    await rm(root, { recursive: true, force: true })
+  })
+  const selectors = ['ORCA_ENVIRONMENT', 'ORCA_PAIRING_CODE', 'ORCA_REMOTE_PAIRING']
+  const keys = ['HOME', 'USERPROFILE', 'ORCA_USER_DATA_PATH', 'ORCA_CLI_COMMAND', ...selectors]
+  const home = join(root, 'home')
+  const profile = join(root, 'profile')
+  const tools = join(root, 'tools')
+  const bin = join(home, '.local/bin')
+  const cli = join(tools, 'orca')
+  const repo = join(root, 'repo')
+  const task = join(root, 'task')
+  const fresh = join(root, 'fresh')
+  const git = (...args) => execFileSync('git', args, { env: {
+    ...env, HOME: home, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(root, 'gitconfig')
+  } })
+  for (const dir of [bin, tools, profile, fresh]) await mkdir(dir, { recursive: true })
+  git('init', '-q', '-b', 'main', repo)
+  git('-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init', '--allow-empty')
+  git('-C', repo, 'worktree', 'add', '-qb', 'task', task)
+  const capture = join(root, 'capture')
+  const response = join(root, 'response')
+  const launcher = join(bin, 'mergecraft')
+  const mode = join(root, 'mode')
+  await writeFile(launcher, '#!/bin/sh\nexec orca "$@"\n', { mode: 0o755 })
+  await writeFile(cli, `#!/bin/sh
+exec "${process.execPath}" "${join(tools, 'fixture.cjs')}" "$@"
+`, { mode: 0o755 })
+  await writeFile(join(tools, 'fixture.cjs'), `
+const fs = require('node:fs')
+const argv = process.argv.slice(2)
+const selectors = ${JSON.stringify(selectors)}.filter(key => key in process.env)
+fs.appendFileSync(${JSON.stringify(capture)}, JSON.stringify({ argv, cwd: process.cwd(),
+  home: process.env.HOME, profile: process.env.ORCA_USER_DATA_PATH, selectors }) + '\\n')
+if (selectors.length) { console.error('Unknown environment: ' + process.env.ORCA_ENVIRONMENT); process.exit(1) }
+if (argv[0] === 'terminal') { process.stdout.write(fs.readFileSync(${JSON.stringify(response)})); process.exit() }
+const receipt = 'worktree: ' + ${JSON.stringify(fresh)} + '\\n'
+const mode = fs.readFileSync(${JSON.stringify(mode)}, 'utf8')
+if (argv[0] === 'new') process.stdout.write(receipt)
+if (mode === 'partial') process.exit(1)
+console.log('lead=term_1 builder=term_2 tracker=plugin')
+`)
+  await writeFile(mode, 'ok')
+  Object.assign(process.env, { HOME: home, USERPROFILE: home, ORCA_USER_DATA_PATH: profile,
+    ORCA_CLI_COMMAND: cli, ...Object.fromEntries(selectors.map(key => [key, 'fixture-only'])) })
+  const readCalls = async () => (await readFile(capture, 'utf8')).trim().split('\n').filter(Boolean).map(JSON.parse)
+  const storage = new Map()
+  let writes = 0
+  const identityId = 'identity:wt2:local:5a6370ba-5f06-4de8-955b-a8143848c0bb'
+  const physicalId = 'afb4147b-dad3-4487-8037-cae890c3989a::' + task
+  let workspaceId = physicalId
+  let selected = workspaceId
+  let terminals = []
+  let truncated = false
+  let selectAfterMetadata = false
+  let action
+  const host = { call: async (method, params) => {
+    switch (method) {
+      case 'workspace.list': return { workspaces: [
+        { id: workspaceId, kind: 'worktree', hostId: 'local', projectId: 'project', path: task }
+      ] }
+      case 'workspace.readContext':
+        if (selectAfterMetadata && (await readCalls()).some(call => call.argv[0] === 'terminal')) selected = 'changed'
+        return { workspaceId: selected }
+      case 'project.list': return { projects: [{ id: 'project', kind: 'git', hostId: 'local', path: repo }] }
+      case 'terminal.list':
+        assert.deepEqual(params, { workspaceId })
+        return { terminals, truncated }
+      case 'storage.get': return { value: storage.get(params.key) ?? null }
+      case 'storage.set': writes++; storage.set(params.key, params.value); return { ok: true }
+      case 'storage.delete': writes++; storage.delete(params.key); return { ok: true }
+      default: assert.fail(method)
+    }
+  } }
+  const register = () => registerActions({ host, panels: { handle: (_, fn) => { action = fn } } })
+  const request = (kind, fields) => action({ kind, workspaceId, projectId: 'project', ...fields })
+  const reset = async () => {
+    storage.clear()
+    selected = workspaceId
+    writes = 0
+    register()
+    await writeFile(capture, '')
+  }
+  const scoped = ['terminal', 'list', '--worktree', 'path:' + task, '--limit', '50', '--json', '--environment', 'local']
+  const identityScoped = [...scoped.slice(0, 3), identityId, ...scoped.slice(4)]
+  const row = { handle: 'term_1', worktreeId: physicalId, worktreePath: task, executionHostId: 'local', title: 'Neutral tab' }
+  const metadata = (rows, partial = false) => writeFile(response, JSON.stringify({
+    ok: true, result: { terminals: rows, truncated: partial }
+  }))
+  const assertCalls = async (...expected) => {
+    assert.deepEqual(await readCalls(), expected.map(([argv, cwd]) => ({ argv, cwd, home, profile, selectors: [] })))
+  }
+  await t.test('New and no-pane Layout keep launcher receipts and scrub only the child', async () => {
+    await reset()
+    assert.equal((await request('new', { name: 'fresh', base: 'main' })).ok, true)
+    assert.deepEqual([...storage.values()], [['term_1', 'term_2']])
+    assert.equal((await request('layout')).ok, true)
+    assert.deepEqual([...storage.values()], [['term_1', 'term_2'], ['term_1', 'term_2']])
+    await assertCalls([['new', 'fresh', '-r', repo, '-b', 'main'], repo], [['open', task], task])
+    for (const key of selectors) assert.equal(process.env[key], 'fixture-only')
+    await reset()
+    await writeFile(mode, 'partial')
+    assert.equal((await request('new', { name: 'fresh' })).tone, 'warning')
+    assert.equal(storage.size, 2)
+    register()
+    assert.match((await request('new', { name: 'fresh' })).message, /previous attempt/)
+    await assertCalls([['new', 'fresh', '-r', repo], repo])
+    await writeFile(mode, 'ok')
+  })
+
+  workspaceId = identityId
+  for (const [brand, paneCount] of [['Mergecraft', 1], ['ASS3M', 2]]) {
+    await t.test(brand + ' tab under neutral pane titles refuses without reservation writes', async () => {
+      await reset()
+      terminals = Array.from({ length: paneCount }, (_, i) => ({ id: 'term_' + (i + 1), title: 'Inert pane' }))
+      await metadata(terminals.map(({ id }) => ({ ...row, handle: id, title: brand + ' · task' })))
+      assert.match((await request('layout')).message, /already open/)
+      assert.equal(writes, 0)
+      await assertCalls([identityScoped, task])
+    })
+  }
+
+  await t.test('an unrelated tab in the identity-scoped view allows Layout and settles its handles', async () => {
+    await reset()
+    terminals = [{ id: row.handle, title: 'Inert pane' }]
+    await metadata([{ ...row, title: 'ASS3M · different' },
+      { ...row, handle: 'other', title: 'ASS3M · task' }])
+    assert.equal((await request('layout')).ok, true)
+    assert.deepEqual([...storage.values()], [['term_1', 'term_2']])
+    register()
+    assert.match((await request('layout')).message, /already open/)
+    await assertCalls([identityScoped, task], [['open', task], task])
+  })
+
+  await t.test('identity-scoped metadata fails closed without retry or mutation', async () => {
+    terminals = [{ id: row.handle, title: 'Inert pane' }]
+    for (const list of [[], [{ ...row, handle: 'other', title: 'ASS3M · task' }],
+      [{ ...row, worktreeId: ' ' }], [{ ...row, worktreeId: null }], [{ ...row, worktreePath: task + '-other' }],
+      [{ ...row, executionHostId: 'remote' }], [{ ...row, title: null }], [row, row], Array(51).fill(row)]) {
+      await reset()
+      await metadata(list)
+      assert.match((await request('layout')).message, /inspect/i)
+      assert.equal(writes, 0)
+      await assertCalls([identityScoped, task])
+    }
+
+    for (const content of ['invalid JSON', JSON.stringify({ ok: true, result: { terminals: [row], truncated: true } }),
+      JSON.stringify({ ok: false, error: { code: 'selector_not_found' } })]) {
+      await reset()
+      await writeFile(response, content)
+      assert.equal((await request('layout')).tone, 'neutral')
+      assert.equal(writes, 0)
+      await assertCalls([identityScoped, task])
+    }
+
+    await reset()
+    await metadata([row])
+    selectAfterMetadata = true
+    assert.match((await request('layout')).message, /original local worktree/)
+    selectAfterMetadata = false
+    assert.equal(writes, 0)
+    await assertCalls([identityScoped, task])
+
+    await reset()
+    terminals = [terminals[0], terminals[0]]
+    assert.match((await request('layout')).message, /inspect/i)
+    assert.equal(writes, 0)
+    await assertCalls()
+
+    workspaceId = physicalId
+    await reset()
+    terminals = [{ id: row.handle, title: 'Inert pane' }]
+    await metadata([{ ...row, worktreeId: 'other::' + task }])
+    assert.match((await request('layout')).message, /inspect/i)
+    assert.equal(writes, 0)
+    await assertCalls([scoped, task])
+
+    await reset()
+    terminals = [{ id: row.handle, title: 'lead · task' }]
+    assert.match((await request('layout')).message, /already open/)
+    assert.equal(writes, 0)
+    await assertCalls()
+    truncated = true
+    assert.match((await request('layout')).message, /partial terminal list/)
+    assert.equal(writes, 0)
+    await assertCalls()
+  })
 })

@@ -83,15 +83,15 @@ test('Next walks focusable attention across worktrees, wraps, and restarts at a 
 test('status text, tone and tooltip describe attention and reset when cleared', () => {
   const zero = counts([])
   const selected = { label: 'Built' }
-  assert.deepEqual(statusItem(selected, zero), { text: 'Mergecraft · Built', tone: 'neutral', tooltip: 'Mergecraft' })
+  assert.deepEqual(statusItem(selected, zero), { text: 'ASS3M · Built', tone: 'neutral', tooltip: 'ASS3M' })
   assert.deepEqual(statusItem(null, { ...zero, needs: 1 }), {
-    text: 'Mergecraft · 1 needs you', tone: 'warning', tooltip: 'Mergecraft — 1 needs you'
+    text: 'ASS3M · 1 needs you', tone: 'warning', tooltip: 'ASS3M — 1 needs you'
   })
   assert.deepEqual(statusItem(selected, { needs: 2, failed: 1, working: 3, done: 1, stopped: 1 }), {
-    text: 'Mergecraft · Built · 3 need you', tone: 'danger',
-    tooltip: 'Mergecraft — 2 need you · 1 failed · 3 working · 1 done · 1 stopped'
+    text: 'ASS3M · Built · 3 need you', tone: 'danger',
+    tooltip: 'ASS3M — 2 need you · 1 failed · 3 working · 1 done · 1 stopped'
   })
   assert.deepEqual(statusItem(null, { ...zero, failed: 1 }), {
-    text: 'Mergecraft · 1 needs you', tone: 'danger', tooltip: 'Mergecraft — 1 failed'
+    text: 'ASS3M · 1 needs you', tone: 'danger', tooltip: 'ASS3M — 1 failed'
   })
 })

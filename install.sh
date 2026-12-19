@@ -39,13 +39,25 @@ home = Path(os.environ['HOME']).resolve(strict=True)
 common = '.agents/AGENTS.md'
 aliases = ('.claude/CLAUDE.md', '.codex/AGENTS.md')
 instructions = (common, *aliases)
-sources = {'.orca/mergecraft': repo / 'mergecraft', common: repo / 'agents/AGENTS.md',
-           '.agents/mergecraft': repo / 'agents/mergecraft', '.local/bin/mergecraft': repo / 'bin/mergecraft'}
+runtime = '.orca/mergecraft'
+guides = '.agents/mergecraft'
+launcher = '.local/bin/mergecraft'
+canonical = '.local/bin/ass3m'
+sources = {runtime: repo / 'mergecraft', common: repo / 'agents/AGENTS.md',
+           guides: repo / 'agents/mergecraft', launcher: repo / 'bin/mergecraft'}
 for skill in sorted((repo / 'skills').iterdir()):
     if skill.is_dir():
         for parent in ('.agents/skills', '.claude/skills'):
             sources[parent + '/' + skill.name] = skill
 sources.update(dict.fromkeys(aliases, home / common))
+sources[canonical] = home / launcher
+dependencies = {
+    launcher: [('.', os.X_OK)],
+    runtime: [('models.conf', os.R_OK), ('layout.sh', os.X_OK), ('track.sh', os.X_OK),
+              ('review.sh', os.R_OK), ('ui/server.mjs', os.R_OK)],
+    guides: [('lead.md', os.R_OK), ('builder.md', os.R_OK), ('reviewer.md', os.R_OK),
+             ('tester.md', os.R_OK), ('e2e/versions.conf', os.R_OK)],
+}
 private = home / '.mergecraft-install'
 receipt = private / 'state.json'
 backups = home / '.mergecraft-backups'
@@ -286,6 +298,61 @@ def route_conflict(route, *leaves):
     return False
 
 
+def matches_install(path, src, link):
+    if link:
+        return path.is_symlink() and os.readlink(path) == str(src)
+    return not path.is_symlink() and lexists(path) and image(path, package=True) == image(src, package=True)
+
+
+def require_dependencies(changes, protected_routes):
+    for name, files in dependencies.items():
+        live = home / name
+        safe_path(live)
+        src = sources[name]
+        location = src if name in changes else live
+        if name not in changes and not matches_install(live, src, '--copy' not in args):
+            owner = next((home / key for key, route in protected_routes.items() if route_conflict(route, live)), None)
+            detail = f'; retained to preserve {owner}' if owner else ''
+            raise ValueError(f'{home / canonical} requires {live} in the selected install mode{detail}')
+        for relative, mode in files:
+            path = location / relative
+            require(path.is_file() and os.access(path, mode), f'{home / canonical} requires an accessible {path}')
+
+
+def config_bytes(path):
+    try:
+        if path.is_file():
+            return path.read_bytes()
+    except OSError:
+        pass
+    return None
+
+
+def preserve_runtime():
+    live = home / runtime
+    if not lexists(live):
+        return
+    src = sources[runtime]
+    link = '--copy' not in args
+    if not live.is_symlink():
+        require(owned(runtime) if runtime in state['owned'] else matches_install(live, src, link),
+                f'{live} is an edited or unverified runtime copy; retained')
+    if not matches_install(live, src, link):
+        current, candidate = live / 'models.conf', src / 'models.conf'
+        message = f'cannot verify matching model settings in {current} and {candidate}; retained {live}'
+        prior = config_bytes(current)
+        require(prior is not None and prior == config_bytes(candidate), message)
+
+
+def runtime_config(entry, live):
+    # A moved relative link must be interpreted from its original runtime directory.
+    if entry != live and entry.is_symlink():
+        target = Path(os.readlink(entry))
+        if not target.is_absolute():
+            return live.parent / target / 'models.conf'
+    return entry / 'models.conf'
+
+
 def restore_entries():
     key = args[1]
     folder = backups / key
@@ -325,16 +392,24 @@ def finish(pending, resuming=False):
         require(token is None or isinstance(token, list) and valid_record([run, *token]), f'invalid fingerprint for {path}')
     require((after is None) == (action == 'uninstall') and action != 'status', f'invalid pending action at {path}')
     staged = work / 'new'
+    replacing_runtime = action == 'install' and name == runtime and before is not None
     outgoing = backups / run / name if action == 'install' and before else work / 'previous'
     for leaf in (path, staged, outgoing):
         safe_path(leaf)
     require(work.is_dir() and not work.is_symlink(), f'missing staging directory: {work}')
-    if resuming:
+    routes = {}
+    if resuming or replacing_runtime or (action == 'install' and name == canonical):
         for instruction in instructions:
             safe_path(home / instruction)
             if instruction != name and (home / instruction).is_symlink() and not owned(instruction):
-                require(not route_conflict(link_route(home / instruction), path, work, outgoing, receipt),
+                routes[instruction] = route = link_route(home / instruction)
+                if resuming and action == 'uninstall' and name in dependencies and lexists(home / canonical):
+                    require(not route_conflict(route, home / canonical),
+                            f'interrupted at {path}; {home / canonical} retained to preserve {home / instruction}')
+                require(not route_conflict(route, path, work, outgoing, receipt),
                         f'interrupted at {path}; dependent {home / instruction}, retained {work} and {outgoing}')
+    if action == 'install' and name == canonical:
+        require_dependencies({}, routes)
     previous = None
     if action == 'uninstall' or (action == 'restore' and before):
         owner = state['owned'].get(name)
@@ -343,18 +418,40 @@ def finish(pending, resuming=False):
     if action == 'restore':
         previous = state['backups'].get(args[1], {}).get(name, [None, None])[1]
     message = f'interrupted or changed at {path}; inspect {work}, {outgoing} and {receipt}'
+    def compare_runtime(prior, replacement):
+        if not replacing_runtime:
+            return
+        old_config = runtime_config(prior, path)
+        new_config = runtime_config(replacement, path)
+        old_bytes = config_bytes(old_config)
+        if old_bytes is not None and old_bytes == config_bytes(new_config):
+            return
+        if replacement == path and old_bytes is not None:
+            require(identity(path) == after and identity(outgoing) == before, message)
+            place(path, staged)
+            require(identity(staged) == after and identity(outgoing) == before, message)
+            require(config_bytes(old_config) is not None, f'cannot read {old_config}; {message}')
+            place(outgoing, path)
+        raise ValueError(f'cannot verify matching model settings in {old_config} and {new_config}; '
+                         f'inspect {work}, {outgoing} and {receipt}; retry the same invocation once settings agree')
+
     current = identity(path) if lexists(path) else None
     if before is not None and not lexists(outgoing):
         replacement = identity(staged) if lexists(staged) else None
         require(current == before and replacement == after, message)
+        compare_runtime(path, staged)
         place(path, outgoing)
         current = None
     saved = identity(outgoing) if lexists(outgoing) else None
     require(saved == before, message)
     if lexists(staged):
         require(current is None and identity(staged) == after, message)
+        compare_runtime(outgoing, staged)
         place(staged, path)
     require((identity(path) if lexists(path) else None) == after, message)
+    if replacing_runtime:
+        require(identity(outgoing) == before, message)
+        compare_runtime(outgoing, path)
     old = state['owned'].pop(name, None)
     if action == 'install' and before:
         prior = old if old and old[1:] == before else None
@@ -395,6 +492,9 @@ def main():
         safe_path(home / name)
     require(len({path_key(name) for name in names}) == len(names), 'overlapping installer destination names')
     require(not lexists(backups) or (not backups.is_symlink() and backups.is_dir()), f'unsafe backup root: {backups}')
+    if action == 'install':
+        require(not lexists(home / canonical) or owned(canonical), f'{home / canonical} is occupied or edited; retained')
+        preserve_runtime()
     personal_common = lexists(home / common) and not owned(common)
     protected_routes = {}
     for name in instructions:
@@ -453,20 +553,21 @@ def main():
             elif exists or record:
                 conflict(path, 'unowned or changed; retained' if exists else 'managed entry already absent')
         elif src:
+            if name == canonical and exists:
+                require(managed, f'{path} is occupied or edited; retained')
             if (protected or skip_alias) and not replacing:
                 print('preserved instructions' if exists else 'skipped alias', path)
                 continue
             if record and not managed and exists and not (replacing and name in instructions):
                 conflict(path, 'edited managed entry; retained')
                 continue
-            link = name in aliases or '--copy' not in args
-            if exists and not (replacing and protected):
-                if ((link and path.is_symlink() and os.readlink(path) == str(src))
-                        or (not link and image(path, package=True) == image(src, package=True))):
-                    if not managed:
-                        print('unverified match', path)
-                    continue
-            changes[name] = (src, link, identity(path) if exists else None)
+            link = name in (*aliases, canonical) or '--copy' not in args
+            if exists and not (replacing and protected) and matches_install(path, src, link):
+                if not managed:
+                    print('unverified match', path)
+                continue
+            before = record[1:] if managed else identity(path) if exists else None
+            changes[name] = (src, link, before)
 
     # A skipped alias can depend on another skipped alias. Close the protected set before writes.
     while changes:
@@ -497,6 +598,17 @@ def main():
             if alias in changes:
                 del changes[alias]
                 print('skipped alias without common instructions', home / alias)
+    if action == 'install':
+        owner = dependent(canonical)
+        if canonical not in changes and not (owned(canonical) and matches_install(home / canonical, home / launcher, True)):
+            detail = f'; retained to preserve {home / owner}' if owner else ''
+            raise ValueError(f'cannot publish {home / canonical}{detail}')
+        require_dependencies(changes, {name: route for name, route in protected_routes.items() if name not in changes})
+    if action == 'uninstall' and canonical not in changes and lexists(home / canonical) and (owner := dependent(canonical)):
+        for name in dependencies:
+            if name in changes:
+                del changes[name]
+                conflict(home / name, f'{home / canonical} retained to preserve {home / owner}')
     if action == 'restore' and len(problems) > legacy_warnings:
         return
     if changes and not private.exists():
@@ -504,11 +616,13 @@ def main():
         save()
     if action == 'uninstall':
         # Remove managed aliases before their common target, including on interruption.
-        changes = {name: changes[name] for name in dict.fromkeys([*aliases, *changes]) if name in changes}
+        changes = {name: changes[name] for name in dict.fromkeys([canonical, *aliases, *changes]) if name in changes}
     for name, (src, link, before) in changes.items():
         path = home / name
         safe_path(path)
         require((identity(path) if lexists(path) else None) == before, f'changed during preflight: {path}')
+        if action == 'install' and name == runtime:
+            preserve_runtime()
         work = Path(tempfile.mkdtemp(dir=private))
         staged = work / 'new'
         installed = None
@@ -535,7 +649,7 @@ def main():
         save()
         finish(state['pending'])
     if action == 'install' and str(home / '.local/bin') not in os.get_exec_path():
-        print("Add ~/.local/bin to PATH to use the 'mergecraft' command.")
+        print("Add ~/.local/bin to PATH to use the 'ass3m' command.")
     if action == 'uninstall' and backups.exists():
         print('Backups retained at', backups)
 
@@ -543,6 +657,24 @@ def main():
 try:
     main()
 except (OSError, ValueError, RuntimeError, shutil.Error, subprocess.CalledProcessError) as error:
+    pending = state['pending']
+    if action == 'install' and isinstance(pending, dict) and pending.get('name') == runtime and pending.get('before'):
+        live = home / runtime
+        active = 'active runtime could not be verified'
+        try:
+            safe_path(live)
+            if not lexists(live):
+                active = 'no runtime is active'
+            else:
+                fingerprint = identity(live)
+                if fingerprint == pending.get('after'):
+                    active = 'replacement runtime is active'
+                elif fingerprint == pending['before']:
+                    active = 'prior runtime is active'
+        except (OSError, ValueError, RuntimeError):
+            pass
+        sys.exit(f'Installer: {error}; {active} at {live}; pending retained in {receipt}; '
+                 'retry the same invocation after resolving the reported conflict')
     sys.exit(f'Installer: {error}')
 sys.exit(1 if problems else 0)
 PY

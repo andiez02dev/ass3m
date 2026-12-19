@@ -9,16 +9,56 @@ import { classify } from './checkout.mjs'
 const run = promisify(execFile)
 const planPath = '.flow/plan.md'
 const namePattern = /^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$/
+const terminalLimit = 50
 
-function runInstalledMergecraft(args, cwd) {
-  const env = { ...process.env, ORCA_ENVIRONMENT: 'local' }
+function localCommandContext() {
+  const env = { ...process.env }
+  // Orca interprets ORCA_ENVIRONMENT as a saved selector, even for the value 'local'.
+  delete env.ORCA_ENVIRONMENT
   delete env.ORCA_PAIRING_CODE
+  delete env.ORCA_REMOTE_PAIRING
   // A desktop-launched Orca may not inherit the login shell's PATH.
   const bin = join(homedir(), '.local/bin')
   const cli = process.env.ORCA_CLI_COMMAND || (process.platform === 'darwin' && process.resourcesPath
     ? join(process.resourcesPath, 'bin', 'orca') : '')
   env.PATH = [bin, isAbsolute(cli) && dirname(cli), env.PATH || '/usr/bin:/bin'].filter(Boolean).join(':')
+  return { env, bin, cli }
+}
+
+function runInstalledMergecraft(args, cwd) {
+  const { env, bin } = localCommandContext()
   return run(join(bin, 'mergecraft'), args, { cwd, env, timeout: 90000 })
+}
+
+async function liveTabTitles(path, worktreeId, terminals) {
+  const { env, cli } = localCommandContext()
+  if (!isAbsolute(cli)) return null
+  const handles = terminals.map(t => t?.id)
+  if (handles.some(id => typeof id !== 'string' || !id) || new Set(handles).size !== handles.length) return null
+  // The identity selector binds the workspace even though the CLI returns its physical ID.
+  const byIdentity = worktreeId.startsWith('identity:')
+  const selector = byIdentity ? worktreeId : 'path:' + path
+  try {
+    const args = ['terminal', 'list', '--worktree', selector,
+      '--limit', String(terminalLimit), '--json', '--environment', 'local']
+    const { stdout } = await run(cli, args, { cwd: path, env, timeout: 3000, maxBuffer: 512 * 1024 })
+    const { ok, result } = JSON.parse(stdout)
+    if (ok !== true || result?.truncated !== false || !Array.isArray(result.terminals) ||
+        result.terminals.length > terminalLimit) return null
+    const titles = []
+    for (const id of handles) {
+      const matches = result.terminals.filter(row => row?.handle === id)
+      const [row] = matches
+      if (matches.length !== 1 || row.worktreePath !== path ||
+          row.executionHostId !== 'local' || typeof row.title !== 'string' || !row.title.trim()) return null
+      if (typeof row.worktreeId !== 'string' || !row.worktreeId.trim() || /[\x00-\x1f\x7f]/.test(row.worktreeId) ||
+          (!byIdentity && row.worktreeId !== worktreeId)) return null
+      titles.push(row.title)
+    }
+    return titles
+  } catch {
+    return null
+  }
 }
 
 export async function safePlan(root) {
@@ -129,6 +169,7 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
       }
 
       let args, cwd, identity, terminals
+      const inspect = 'Could not verify the open panes. Inspect the worktree in Orca and try again.'
       if (kind === 'new') {
         const creation = await creationArgs(target, input)
         if (!creation.args) return creation
@@ -140,9 +181,10 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
         const current = await host.call('terminal.list', { workspaceId: input.workspaceId })
         if (current.truncated) return refused('Orca returned a partial terminal list. Check the worktree before opening a layout.')
         terminals = current.terminals
-        if (terminals.some(t => /^(Mergecraft · |lead · |builder · )/.test(t.title || '')) ||
+        if (!Array.isArray(terminals) || terminals.length > terminalLimit) return refused(inspect, 'neutral')
+        if (terminals.some(t => /^(lead · |builder · )/.test(t?.title || '')) ||
             (lastLayout?.path === target.path && Date.now() - lastLayout.at < 5000)) {
-          return refused('A Mergecraft layout is already open or starting.', 'neutral')
+          return refused('An ASS3M layout is already open or starting.', 'neutral')
         }
         args = ['open', target.path]
         cwd = target.path
@@ -153,10 +195,18 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
       const key = reservationKey(kind, ...identity)
       const { value } = await host.call('storage.get', { key })
       if (kind === 'layout' && Array.isArray(value)) {
-        if (terminals.some(t => value.includes(t.id))) return refused('A Mergecraft layout is already open.', 'neutral')
+        if (terminals.some(t => value.includes(t.id))) return refused('An ASS3M layout is already open.', 'neutral')
       } else if (value !== null && value !== true &&
                  (typeof value !== 'number' || Date.now() - value < 5 * 60_000)) {
         return refused('A previous attempt may have started. Check Orca before continuing from a terminal.')
+      }
+      if (kind === 'layout' && terminals.length) {
+        const titles = await liveTabTitles(target.path, input.workspaceId, terminals)
+        if (!titles) return refused(inspect, 'neutral')
+        const suffix = ' · ' + basename(target.path)
+        if (titles.some(title => title === 'ASS3M' + suffix || title === 'Mergecraft' + suffix)) {
+          return refused('An ASS3M layout is already open or starting.', 'neutral')
+        }
       }
       if (!await stillSelected()) return refused(stale)
       const reservation = await host.call('storage.set', { key, value: Date.now() })
@@ -171,7 +221,7 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
       } catch (error) {
         if (error.syscall?.startsWith('spawn ') && ['ENOENT', 'EACCES'].includes(error.code)) {
           await host.call('storage.delete', { key })
-          return refused('The installed Mergecraft command could not start.')
+          return refused('The installed ass3m command could not start.')
         }
         const created = kind === 'new' && createdWorktree(error.stdout)
         if (created) {
@@ -179,7 +229,7 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
           if (path) await host.call('storage.set', { key: reservationKey('layout', path), value: Date.now() })
           return refused('The worktree was created, but the layout may be incomplete. Check it in Orca before continuing.', 'warning')
         }
-        return refused('Mergecraft could not confirm completion. Check the worktree and any open terminals before continuing.')
+        return refused('ASS3M could not confirm completion. Check the worktree and any open terminals before continuing.')
       }
       const layoutPath = kind === 'layout' ? target.path : await localRoot(createdWorktree(receipt?.stdout))
       if (layoutPath) {

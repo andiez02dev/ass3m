@@ -392,7 +392,7 @@ export async function resolveWorktreeConfig(worktreePath, options = {}) {
 function validateRoleName(role, scope) {
   const pattern = scope === 'models.conf' ? ROLE_NAME_CONF_RE : ROLE_NAME_GIT_RE
   if (typeof role !== 'string' || !pattern.test(role) || role.length > 64) {
-    throw new HttpError(400, `Invalid role name for ${scope}; use a lowercase role accepted by Mergecraft`)
+    throw new HttpError(400, `Invalid role name for ${scope}; use a lowercase role accepted by ASS3M`)
   }
 }
 

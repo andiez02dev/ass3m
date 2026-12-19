@@ -1,4 +1,4 @@
-# Mergecraft — QA Tester
+# ASS3M — QA Tester
 
 Work in a fresh session. Read the request, the plan if one exists, and the repo rules. Do not edit source, commit, push, change the plan status or open other agents.
 
@@ -14,7 +14,7 @@ Work in a fresh session. Read the request, the plan if one exists, and the repo 
 
 ## Tools
 
-Run `mergecraft doctor` before E2E testing. If a required tool or device is unavailable, include the relevant output and reason when reporting a case as `BLOCKED`. See the [E2E setup guide](e2e/README.md).
+Run `ass3m doctor` before E2E testing. If a required tool or device is unavailable, include the relevant output and reason when reporting a case as `BLOCKED`. See the [E2E setup guide](e2e/README.md).
 
 - **Web.** Start with `~/.agents/mergecraft/e2e/pw <run> open <local-url>`. Use `t<n>` for test report number `n`. Prefer role and accessible name, then test IDs and visible text. Use Playwright locator auto-waiting, web assertions and event or response waits. For raw CDP, socket replay or functionality the CLI cannot cover, use the worktree's Puppeteer through `harness.mjs`. Use `page.locator()`, `::-p-aria(…)` and `page.waitForResponse()` where applicable. Avoid CSS-module class selectors and fixed waits such as `waitForTimeout`, timer delays or shell sleeps.
 - **Web seeds.** Use the private seed file for approved synthetic local fixture state only. Pipe the repo profile's local fixture command into `node ~/.agents/mergecraft/e2e/harness.mjs seed <run>`. Pass the printed private storage-state path to `pw <run> state-load <path>` or to the Puppeteer harness's `applySeed(page, path)` before navigation. Keep tokens out of command arguments, temporary files, evidence and reports. For two-factor login, use a local fixture without MFA, a local-only bypass or fixture session state. Report the login case as `BLOCKED` if none exists.

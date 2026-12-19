@@ -1,4 +1,4 @@
-# <repo folder name> — Mergecraft repo profile
+# <repo folder name> — ASS3M repo profile
 
 Updated: <YYYY-MM-DD>
 

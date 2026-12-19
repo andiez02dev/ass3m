@@ -23,8 +23,8 @@ def roles_and_skills(repo):
         assert sorted(k for r, k in keys if r.lower() == role) == ['AGENT', 'EFFORT', 'MODEL'], ('incomplete models.conf role', role)
     # A role heading names its file stem, with up to one qualifier before it.
     files = {p.stem for p in (repo / 'agents/mergecraft').glob('*.md')
-             if re.match(rf'# Mergecraft — (?:\w+ )?{re.escape(p.stem)}\b', p.read_text(), re.I)}
-    assert roles == files, ('models.conf roles != role files (agents/mergecraft/<role>.md opening "# Mergecraft — <Role>")',
+             if re.match(rf'# ASS3M — (?:\w+ )?{re.escape(p.stem)}\b', p.read_text(), re.I)}
+    assert roles == files, ('models.conf roles != role files (agents/mergecraft/<role>.md opening "# ASS3M — <Role>")',
                             sorted(roles), sorted(files))
     # Every role but the Lead starts from a request: its template opens by pointing to the role file
     # (the line `mergecraft start` checks; backticks optional).
@@ -116,8 +116,8 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
 
     worktree = sandbox / "project ' $UNSET `touch INJECTED`"
     worktree.mkdir()
-    for args, cwd, title in [([str(worktree)], None, 'Mergecraft · ' + worktree.name),
-                              ([], worktree, 'Mergecraft · ' + worktree.name),
+    for args, cwd, title in [([str(worktree)], None, 'ASS3M · ' + worktree.name),
+                              ([], worktree, 'ASS3M · ' + worktree.name),
                               ([str(worktree), 'My custom title'], None, 'My custom title')]:
         result, calls = run('layout.sh', args, cwd)
         assert result.returncode == 0, result.stderr
@@ -159,7 +159,7 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f: f.write(json.dumps(sy
     for args, cwd in [([str(fresh)], None), ([str(fresh / 'sub')], None), ([], fresh), ([], fresh / 'sub')]:
         result, calls = run('layout.sh', args, cwd)
         assert result.returncode != 0 and not calls and not result.stdout.strip(), (args, cwd, result, calls)
-        assert 'mergecraft new <name>' in result.stderr and 'mergecraft open <worktree>' in result.stderr, result.stderr
+        assert 'ass3m new <name>' in result.stderr and 'ass3m open <worktree>' in result.stderr, result.stderr
     assert exclude.read_text() == '# mine\n*.log'
     linked = sandbox / 'ignore-linked'   # from a linked worktree: the common dir's exclude, not the worktree's own
     git('worktree', 'add', '-q', str(linked), cwd=fresh)
@@ -390,7 +390,7 @@ else: sys.exit(9)
                       ([str(repo / 'sub')], sandbox), (['main'], sandbox)]:
         r, calls, _ = mergecraft_cmd(['open', *args], cwd)
         assert r.returncode != 0 and not [c for c in calls if c[0] != 'worktree'] and not r.stdout, (args, r.stderr, calls)
-        assert 'mergecraft new <name>' in r.stderr, r.stderr
+        assert 'ass3m new <name>' in r.stderr, r.stderr
     for args, cwd, wt in [([], linked, linked), ([str(linked)], sandbox, linked), ([str(wt_path)], sandbox, wt_path),
                           ([], linked / 'sub', linked), ([str(linked / 'sub')], sandbox, linked)]:
         r, calls, _ = mergecraft_cmd(['open', *args], cwd)
@@ -873,6 +873,20 @@ if sys.argv[1:] == ['--version']:
         return subprocess.run(['zsh', str(checkout / 'install.sh'), *args], cwd=sandbox,
                               env=dict(env, HOME=str(install_home), **(extra_env or {})), capture_output=True, text=True)
 
+    for mode in [(), ('--copy',)]:
+        migration_home = fresh_install_home()
+        result = run_install(migration_home, *mode)
+        assert result.returncode == 0, result.stderr
+        alias = migration_home / '.local/bin/ass3m'
+        legacy = alias.with_name('mergecraft')
+        assert alias.is_symlink() and alias.resolve() == legacy.resolve()
+        assert legacy.is_file() and legacy.is_symlink() == (not mode)
+        outputs = [subprocess.run([command, '--help'], cwd=sandbox,
+                                  env=dict(env, HOME=str(migration_home)), capture_output=True, text=True)
+                   for command in (alias, legacy, REPO / 'bin/ass3m')]
+        assert all(r.returncode == 0 and 'Usage: ass3m ' in r.stdout for r in outputs), outputs
+        assert len({r.stdout for r in outputs}) == 1, outputs
+
     installed_home = fresh_install_home()
     (sandbox / 'foreign.md').touch()
     foreign_links = {'.claude/CLAUDE.md': '../../foreign.md', '.codex/AGENTS.md': 'missing.md'}
@@ -935,6 +949,30 @@ if sys.argv[1:] == ['--version']:
         result = run_install(h, *args)
         assert result.returncode != 0 and str(mentions) in result.stderr, (args, result)
 
+    for occupant in ('file', 'directory', 'dangling', 'exact', 'edited'):
+        occupied_home = fresh_install_home()
+        ok_install(occupied_home)
+        dest = occupied_home / '.local/bin/ass3m'
+        legacy = dest.with_name('mergecraft')
+        dest.rename(dest.with_name('managed-link'))
+        if occupant in ('file', 'edited'):
+            dest.write_text(original)
+        elif occupant == 'directory':
+            dest.mkdir()
+        else:
+            dest.symlink_to(legacy if occupant == 'exact' else 'missing')
+        receipt = occupied_home / '.mergecraft-install/state.json'
+        if occupant != 'edited':
+            state = json.loads(receipt.read_bytes())
+            del state['owned']['.local/bin/ass3m']  # v3 installation before this alias existed
+            receipt.write_text(json.dumps(state))
+        before = (dest.lstat().st_ino, legacy.lstat().st_ino, receipt.read_bytes())
+        refused(occupied_home, '--copy', mentions=dest)
+        assert (dest.lstat().st_ino, legacy.lstat().st_ino, receipt.read_bytes()) == before
+        dest.rename(dest.with_name('personal-entry'))
+        ok_install(occupied_home)
+        assert dest.resolve() == legacy.resolve()
+
     # The older run cannot replace a newer successor. Uninstall keeps the originals available.
     refused(home3, '--restore', first.name, mentions=common)
     assert common.is_symlink() and (first / '.agents/AGENTS.md').read_text() == original
@@ -976,6 +1014,9 @@ if sys.argv[1:] == ['--version']:
     alias = protected_home / '.claude/CLAUDE.md'
     alias.parent.mkdir()
     alias.symlink_to('../.agents/AGENTS.md')
+    refused(protected_home, mentions=protected_home / '.agents/mergecraft')
+    assert not (protected_home / '.mergecraft-install').exists()
+    (protected_home / '.agents').mkdir()
     output = ok_install(protected_home)
     assert str(alias) in output and alias.is_symlink() and not alias.exists()
     assert not os.path.lexists(protected_home / '.codex/AGENTS.md')
@@ -989,11 +1030,74 @@ if sys.argv[1:] == ['--version']:
         alias.parent.mkdir()
         alias.symlink_to('../.local/bin/../../personal.md')
         assert not alias.exists()
-        output = ok_install(route_home, *flags)
+        result = run_install(route_home, *flags)
+        assert result.returncode != 0, result
         assert not alias.exists(), 'creating launcher parents activated personal instructions'
-        assert str(alias) in output and str(route_home / '.local/bin/mergecraft') in output
-        assert not (route_home / '.local').exists() and (route_home / '.orca/mergecraft').exists()
-        ok_install(route_home, '--status')
+        assert str(alias) in result.stderr and str(route_home / '.local/bin/ass3m') in result.stderr
+        assert not (route_home / '.local').exists() and not (route_home / '.orca').exists()
+
+    retained_home = fresh_install_home()
+    ok_install(retained_home, '--copy')
+    instruction = retained_home / '.claude/CLAUDE.md'
+    instruction.unlink()
+    instruction.symlink_to('../.local/bin/ass3m')
+    refused(retained_home, '--uninstall', mentions=instruction)
+    assert instruction.is_file() and (retained_home / '.orca/mergecraft/models.conf').is_file()
+    assert (retained_home / '.agents/mergecraft/lead.md').is_file()
+
+    previous_checkout = sandbox / 'previous-install-source'
+    shutil.copytree(REPO, previous_checkout, symlinks=True, ignore=shutil.ignore_patterns('.git', '.flow'))
+    old_cli = previous_checkout / 'bin/mergecraft'
+    old_cli.write_text(old_cli.read_text().replace('Usage: ass3m ', 'Usage: mergecraft '))
+    for mode in [(), ('--copy',)]:
+        upgrade_home = fresh_install_home()
+        before = run_install(upgrade_home, *mode, checkout=previous_checkout)
+        assert before.returncode == 0, before.stderr
+        canonical = upgrade_home / '.local/bin/ass3m'
+        receipt = upgrade_home / '.mergecraft-install/state.json'
+        canonical.unlink()
+        state = json.loads(receipt.read_bytes())
+        del state['owned']['.local/bin/ass3m']
+        receipt.write_text(json.dumps(state))
+        ok_install(upgrade_home, *mode)
+        backup, = (upgrade_home / '.mergecraft-backups').iterdir()
+        first_receipt = receipt.read_bytes()
+        ok_install(upgrade_home, *mode)
+        assert receipt.read_bytes() == first_receipt and list(backup.parent.iterdir()) == [backup]
+        ok_install(upgrade_home, '--restore', backup.name)
+        for command in (canonical, canonical.with_name('mergecraft')):
+            response = subprocess.run([command, '--help'], cwd=sandbox, env=dict(env, HOME=str(upgrade_home)),
+                                      check=True, capture_output=True, text=True)
+            assert 'Usage: mergecraft ' in response.stdout
+
+    customized_home = fresh_install_home()
+    ok_install(customized_home, '--copy')
+    live_runtime = customized_home / '.orca/mergecraft'
+    config = live_runtime / 'models.conf'
+    customized = config.read_bytes() + b'\n# Local configuration\n'
+    config.write_bytes(customized)
+    saved_runtime = live_runtime.with_name('original-runtime')
+    refused(customized_home, '--copy', mentions=live_runtime)
+    assert config.read_bytes() == customized
+    live_runtime.rename(saved_runtime)
+    (previous_checkout / 'mergecraft/models.conf').write_bytes(customized)
+    repaired = run_install(customized_home, '--copy', checkout=previous_checkout)
+    assert repaired.returncode == 0, repaired.stderr
+    assert config.read_bytes() == (saved_runtime / 'models.conf').read_bytes() == customized
+
+    relink_home = fresh_install_home()
+    installed = run_install(relink_home, checkout=previous_checkout)
+    assert installed.returncode == 0, installed.stderr
+    live_runtime = relink_home / '.orca/mergecraft'
+    receipt = relink_home / '.mergecraft-install/state.json'
+    receipt_before = receipt.read_bytes()
+    for current_config in (customized, None):
+        source_config = previous_checkout / 'mergecraft/models.conf'
+        if current_config is None:
+            source_config.unlink()
+        result = run_install(relink_home)
+        assert result.returncode != 0 and str(live_runtime / 'models.conf') in result.stderr, result
+        assert str(REPO / 'mergecraft/models.conf') in result.stderr and receipt.read_bytes() == receipt_before
 
     if hasattr(os, 'chflags') and hasattr(stat, 'UF_HIDDEN'):
         flags_home = fresh_install_home()
@@ -1127,7 +1231,33 @@ if sys.argv[1:] == ['--version']:
 from pathlib import Path
 def interrupt(event, args):
     home = Path(os.environ['HOME'])
-    if '--restore' in sys.argv:
+    canonical = home / '.local/bin/ass3m'
+    runtime = home / '.orca/mergecraft'
+    runtime_stop = os.environ.get('STOP_RUNTIME')
+    if runtime_stop and event in ('ctypes.dlopen', 'os.rename', 'open'):
+        if runtime_stop == 'read' and event == 'open' and str(args[0]) == os.environ['FAIL_CONFIG']:
+            raise PermissionError('fixture config read failure')
+        if event == 'ctypes.dlopen':
+            import json
+            pending = json.loads((home / '.mergecraft-install/state.json').read_bytes())['pending']
+            if pending and pending['name'] == '.orca/mergecraft':
+                staged = home / '.mergecraft-install' / pending['work'] / 'new'
+                stage = ('old-live' if runtime.is_symlink() else 'old-saved') if staged.is_symlink() else 'published'
+                if runtime_stop == stage:
+                    os._exit(71)
+        if (event == 'os.rename' and runtime_stop == 'published' and runtime.is_symlink()
+                and list(home.glob('.mergecraft-backups/*/.orca/mergecraft'))
+                and not list(home.glob('.mergecraft-install/*/new'))):
+            os._exit(71)
+    stop = os.environ.get('STOP_CANONICAL')
+    if stop:
+        if event == 'ctypes.dlopen' and stop == 'staged':
+            for staged in home.glob('.mergecraft-install/*/new'):
+                if staged.is_symlink() and os.readlink(staged) == str(canonical.with_name('mergecraft')):
+                    os._exit(71)
+        if event == 'os.rename' and stop == 'published' and canonical.is_symlink():
+            os._exit(71)
+    elif '--restore' in sys.argv:
         if os.environ.get('STOP_AFTER_PUBLISH'):
             if event == 'os.rename' and list(home.glob('.mergecraft-install/*/previous')):
                 os._exit(71)
@@ -1141,6 +1271,100 @@ sys.argv = sys.argv[sys.argv.index('-'):]
 exec(sys.stdin.read())
 """)
     wrapper.chmod(0o755)
+    prior_source = sandbox / 'prior-runtime-source'
+    candidate_source = sandbox / 'candidate-runtime-source'
+    for source in (prior_source, candidate_source):
+        shutil.copytree(REPO, source, symlinks=True, ignore=shutil.ignore_patterns('.git', '.flow'))
+    prior_config = prior_source / 'mergecraft/models.conf'
+    candidate_config = candidate_source / 'mergecraft/models.conf'
+    runtime_defaults = prior_config.read_bytes()
+    audit = {'PATH': str(injection) + os.pathsep + env['PATH']}
+    for phase, variant in [('old-live', 'prior'), ('old-saved', 'prior'), ('old-saved', 'candidate'),
+                           ('old-saved', 'missing'), ('old-saved', 'unreadable'), ('published', 'prior'),
+                           ('published', 'candidate'), ('published', 'candidate-missing'),
+                           ('published', 'missing'), ('published', 'unreadable'),
+                           ('published', 'recovery-interrupted'), ('published', 'protected'), ('published', 'occupied')]:
+        h = fresh_install_home()
+        installed = run_install(h, checkout=prior_source)
+        assert installed.returncode == 0, installed
+        alias = h / '.local/bin/ass3m'
+        alias.unlink()
+        receipt = h / '.mergecraft-install/state.json'
+        state = json.loads(receipt.read_bytes())
+        del state['owned']['.local/bin/ass3m']
+        receipt.write_text(json.dumps(state))
+        live = h / '.orca/mergecraft'
+        # Model a pre-receipt relative link without inventing an ownership fingerprint.
+        if phase == 'old-saved' and variant == 'prior':
+            live.unlink()
+            live.symlink_to(os.path.relpath(prior_config.parent, live.parent))
+            del state['owned']['.orca/mergecraft']
+            receipt.write_text(json.dumps(state))
+        old_inode = live.lstat().st_ino
+        stopped = run_install(h, checkout=candidate_source, extra_env={**audit, 'STOP_RUNTIME': phase})
+        assert stopped.returncode == 71, (phase, stopped)
+        pending_bytes = receipt.read_bytes()
+        pending = json.loads(pending_bytes)['pending']
+        stage = receipt.parent / pending['work'] / 'new'
+        backup = h / '.mergecraft-backups' / pending['run'] / '.orca/mergecraft'
+        replacement_inode = (live if phase == 'published' else stage).lstat().st_ino
+        retry_env = {}
+        instruction = h / '.claude/CLAUDE.md'
+        if variant == 'protected':
+            instruction.unlink()
+            instruction.symlink_to(live / 'models.conf')
+        if variant == 'occupied':
+            stage.write_text(original)
+        if variant == 'missing':
+            prior_config.unlink()
+        elif variant == 'candidate-missing':
+            candidate_config.unlink()
+        elif variant == 'unreadable':
+            retry_env = {**audit, 'STOP_RUNTIME': 'read', 'FAIL_CONFIG': str(backup / 'models.conf')}
+        else:
+            edited_config = candidate_config if variant == 'candidate' else prior_config
+            edited_config.write_bytes(runtime_defaults + b'\n# fixture settings\n')
+        if variant == 'recovery-interrupted':
+            retry_env = {**audit, 'STOP_RUNTIME': 'old-saved'}
+        retry = run_install(h, checkout=candidate_source, extra_env=retry_env)
+        assert retry.returncode == (71 if variant == 'recovery-interrupted' else 1), (phase, variant, retry)
+        assert receipt.read_bytes() == pending_bytes and not os.path.lexists(alias)
+        if variant in ('protected', 'occupied') or (phase == 'published' and variant in ('missing', 'unreadable')):
+            assert live.lstat().st_ino == replacement_inode and backup.lstat().st_ino == old_inode
+            assert 'replacement runtime is active' in retry.stderr, retry.stderr
+        elif phase == 'old-saved' or variant == 'recovery-interrupted':
+            assert not os.path.lexists(live) and backup.lstat().st_ino == old_inode
+            assert stage.lstat().st_ino == replacement_inode
+        else:
+            assert live.lstat().st_ino == old_inode and stage.lstat().st_ino == replacement_inode
+            assert not os.path.lexists(backup)
+            assert (live / 'models.conf').read_bytes() == prior_config.read_bytes()
+        if variant not in ('protected', 'occupied', 'recovery-interrupted'):
+            assert 'models.conf' in retry.stderr and 'retry' in retry.stderr, retry.stderr
+        if variant == 'protected':
+            assert os.readlink(instruction) == str(live / 'models.conf')
+            instruction.unlink()
+        if variant == 'occupied':
+            assert stage.read_text() == original
+            stage.unlink()
+        prior_config.write_bytes(runtime_defaults)
+        candidate_config.write_bytes(runtime_defaults)
+        finished = run_install(h, checkout=candidate_source)
+        assert finished.returncode == 0 and alias.exists(), finished
+        assert live.lstat().st_ino == replacement_inode and backup.lstat().st_ino == old_inode
+        final_receipt = receipt.read_bytes()
+        assert json.loads(final_receipt)['pending'] is None
+        models = []
+        for command in (alias, alias.with_name('mergecraft')):
+            model = subprocess.run([command, 'model', 'builder'], cwd=sandbox, capture_output=True,
+                                   env=dict(env, HOME=str(h)))
+            assert model.returncode == 0 and model.stdout, model
+            models.append(model.stdout)
+        assert models[0] == models[1] and (live / 'models.conf').read_bytes() == runtime_defaults
+        repeated = run_install(h, checkout=candidate_source)
+        assert repeated.returncode == 0 and receipt.read_bytes() == final_receipt, repeated
+    print('PASS: runtime relink recovery preserves settings, fingerprints and the version-3 transaction')
+
     for concurrent in (False, True):
         interrupted = fresh_install_home()
         dest = interrupted / '.agents/AGENTS.md'
@@ -1159,6 +1383,28 @@ exec(sys.stdin.read())
             assert dest.is_symlink() and saved.read_text() == original
             assert len(list(interrupted.glob('.mergecraft-backups/*/.agents/AGENTS.md'))) == 1
     print('PASS: uninstall after checkout deletion; interrupted install retries safely or preserves concurrent edits')
+
+    for phase in ('staged', 'published'):
+        interrupted = fresh_install_home()
+        result = run_install(interrupted, extra_env={'PATH': str(injection) + os.pathsep + env['PATH'],
+                                                      'STOP_CANONICAL': phase})
+        assert result.returncode == 71, result
+        canonical = interrupted / '.local/bin/ass3m'
+        assert canonical.is_symlink() == (phase == 'published')
+        legacy = canonical.with_name('mergecraft')
+        receipt = interrupted / '.mergecraft-install/state.json'
+        pending = receipt.read_bytes()
+        previous = legacy.rename(legacy.with_name('saved-launcher'))
+        refused(interrupted, mentions=legacy)
+        assert receipt.read_bytes() == pending
+        previous.rename(legacy)
+        if phase == 'staged':
+            canonical.symlink_to(legacy)
+            refused(interrupted, mentions=canonical)
+            assert canonical.is_symlink() and receipt.read_bytes() == pending
+            canonical.unlink()
+        ok_install(interrupted)
+        assert canonical.resolve() == legacy.resolve() and json.loads(receipt.read_bytes())['pending'] is None
 
     for scenario in ('unchanged', 'changed stage', 'published'):
         interrupted = fresh_install_home()
@@ -1249,7 +1495,7 @@ exec(sys.stdin.read())
     (home2 / '.agents').mkdir()
     (home2 / '.orca/mergecraft').symlink_to(copy / 'mergecraft')
     (home2 / '.agents/mergecraft').symlink_to(copy / 'agents/mergecraft')
-    (copy / 'agents/mergecraft/scribe.md').write_text('# Mergecraft — Story Scribe\n\nTest the change.\n')
+    (copy / 'agents/mergecraft/scribe.md').write_text('# ASS3M — Story Scribe\n\nTest the change.\n')
     (copy / 'agents/mergecraft/scribe-request.template.md').write_text(head('scribe'))
     with (copy / 'mergecraft/models.conf').open('a') as f:
         f.write('SCRIBE_AGENT=antigravity\nSCRIBE_MODEL=t-test\nSCRIBE_EFFORT=e-test\n')
@@ -1272,13 +1518,13 @@ exec(sys.stdin.read())
         raise SystemExit('FAIL: a models.conf role without a role file passed the extension check')
     except AssertionError:
         pass
-    (copy / 'agents/mergecraft/scribe.md').write_text('# Mergecraft — Story Editor\n')
+    (copy / 'agents/mergecraft/scribe.md').write_text('# ASS3M — Story Editor\n')
     try:
         roles_and_skills(copy)
         raise SystemExit('FAIL: a role heading with the wrong key passed the extension check')
     except AssertionError:
         pass
-    (copy / 'agents/mergecraft/scribe.md').write_text('# Mergecraft — Scribe\n')
+    (copy / 'agents/mergecraft/scribe.md').write_text('# ASS3M — Scribe\n')
     for bad in [None, '# Scribe request\n\n' + head('scribe'), head('builder')]:
         t = copy / 'agents/mergecraft/scribe-request.template.md'
         t.unlink() if bad is None else t.write_text(bad)
@@ -1311,7 +1557,7 @@ exec(sys.stdin.read())
 
 # Rule files: AGENTS.md points to role files and the shared naming policy; each rule has one source.
 agents = (REPO / 'agents/AGENTS.md').read_text()
-for section in ['# Verification', '# Skills', '# Mergecraft']:
+for section in ['# Verification', '# Skills', '# ASS3M']:
     assert section in agents, section
 assert not re.search(r'^## (Lead|Builder|Reviewer|Commit policy)', agents, re.M), 'role rules back in AGENTS.md'
 assert '`~/.agents/mergecraft/<role>.md`' in agents, 'role-file convention missing from AGENTS.md'
@@ -1339,7 +1585,7 @@ tester = texts['agents/mergecraft/tester.md']
 assert all(field in tester for field in ['Tested SHA:', 'Result:', 'including untouched cases', 'original tested SHA',
                                           '`FAIL` if any failed', '`BLOCKED` if any are blocked or lack evidence'])
 tool_rules = tester.split('## Tools\n', 1)[1].split('## Report\n', 1)[0]
-for phrase in ['~/.agents/mergecraft/e2e/pw', 'mergecraft doctor', '.flow/test/evidence/']:
+for phrase in ['~/.agents/mergecraft/e2e/pw', 'ass3m doctor', '.flow/test/evidence/']:
     assert phrase in tool_rules, phrase
 assert '~/.agents/mergecraft/tester.md' in texts['agents/mergecraft/lead.md'].split('## Plan')[0]
 assert '## Impact' in texts['agents/mergecraft/plan.template.md']
@@ -1357,9 +1603,9 @@ for role in ['agents/mergecraft/reviewer.md', 'agents/mergecraft/lead.md']:
 assert 'Report: .flow/review-r<n>.md' in texts['agents/mergecraft/reviewer-request.template.md']
 assert 'exact `Report:` path in the request' in texts['agents/mergecraft/reviewer.md']
 for role in ['agents/mergecraft/builder.md', 'agents/mergecraft/reviewer.md', 'agents/mergecraft/lead.md']:
-    assert 'mergecraft set-status' in texts[role], role
+    assert 'ass3m set-status' in texts[role], role
 hand_set = [n for n, t in texts.items() if re.search(r'Status: (building|built|review-pass|changes)', t)]
-assert not hand_set, ('status set by hand instead of mergecraft set-status', hand_set)
+assert not hand_set, ('status set by hand instead of ass3m set-status', hand_set)
 print('PASS: AGENTS.md points to role files, hand-offs start with them, each moved rule lives in one file')
 
 # The shared policy supplies naming examples and both READMEs show the names accepted by the CLI.
@@ -1369,7 +1615,7 @@ for example in ['fix(invites): reject a second pending invite (FNX-60)',
     assert f'`{example}`' in policy, example
 for doc in ['README.md', 'README.vi.md']:
     for name in ['FNX-60-prevent-duplicate-invitations', 'explain-model-selection']:
-        assert f'mergecraft new {name}' in texts[doc], (doc, name)
+        assert f'ass3m new {name}' in texts[doc], (doc, name)
 assert '`commit-policy.md` § Naming' in texts['agents/mergecraft/lead.md'].split('## Finish after PASS', 1)[1]
 assert 'Ticket: <uppercase key or none>' in texts['agents/mergecraft/plan.template.md']
 print('PASS: ticketed and ticketless naming examples and the Lead handoff use the shared policy')
@@ -1379,7 +1625,7 @@ display_names = {'lead': 'Tech Lead', 'builder': 'Builder',
                  'tester': 'QA Tester', 'reviewer': 'Code Reviewer'}
 for key, label in display_names.items():
     suffix = ' (fresh session)' if key == 'reviewer' else ''
-    assert texts[f'agents/mergecraft/{key}.md'].splitlines()[0] == f'# Mergecraft — {label}{suffix}'
+    assert texts[f'agents/mergecraft/{key}.md'].splitlines()[0] == f'# ASS3M — {label}{suffix}'
 for doc in ['README.md', 'README.vi.md']:
     assert all(f'**{label}** (`{key}`' in texts[doc] for key, label in display_names.items()), doc
     assert not any(f'**{label}**' in texts[doc] for label in ['Lead', 'Tester', 'Reviewer']), doc
@@ -1411,9 +1657,9 @@ for role in real_roles:   # models.conf picks each role's agent, so a role title
     assert not any(a in title.lower() for a in {v for k, v in real.items() if k.endswith('_AGENT')}), ('agent in role title', title)
 lead = texts['agents/mergecraft/lead.md']
 assert '~/.orca/mergecraft/models.conf' in lead
-for flags in ['mergecraft start reviewer <request-path>', 'mergecraft start tester <request-path>',
-              'mergecraft start --keep-open builder <request-path>',
-              '--command "$(mergecraft model builder)"']:
+for flags in ['ass3m start reviewer <request-path>', 'ass3m start tester <request-path>',
+              'ass3m start --keep-open builder <request-path>',
+              '--command "$(ass3m model builder)"']:
     assert flags in lead, flags
 assert not re.search(r'--agent \w|--command "?(claude|codex|agy|antigravity)\b', lead), 'agent started without models.conf'
 for name, text in code.items():

@@ -1,14 +1,15 @@
 #!/bin/zsh
-# mergecraft: short commands for Mergecraft in any Orca repo.
+# ass3m: short commands for ASS3M in any Orca repo.
 set -euo pipefail
 FLOW="$HOME/.orca/mergecraft"
 SRC=${0:A}   # symlinks resolved -> <repo>/bin/mergecraft
 
 usage() { cat <<'EOF'
-Usage: mergecraft <command> [args]
+Usage: ass3m <command> [args]
+The mergecraft command remains available as a compatibility alias.
 
-  new <name> [-r repo] [-b base]   create an Orca worktree and open Mergecraft in it
-  open [worktree]                  open Mergecraft (Lead left, Builder right, tracker in plugin or pane) in a task
+  new <name> [-r repo] [-b base]   create an Orca worktree and open ASS3M in it
+  open [worktree]                  open ASS3M (Lead left, Builder right, tracker in plugin or pane) in a task
                                    worktree; refuses a repo's main checkout (use new)
   track [worktree]                 run the tracker in this terminal
   ui [--port <port>] [--no-open]   open the local Web UI dashboard for the current repo (default port 4173)
@@ -24,17 +25,17 @@ Usage: mergecraft <command> [args]
                                    highest numbered .flow/review-r<n>.md (legacy .flow/review.md if none)
   model <role> [--for cli|worker-start]   print a role's agent command (cli, default) or
                                    worker-start flags for this worktree: MERGECRAFT_<ROLE>, git config mergecraft.<role>, else models.conf
-  status                           check the Mergecraft install links
+  status                           check the ASS3M install links
   doctor                           report E2E tools and devices
 
-<worktree> is a path or a name from `mergecraft ls`; omitted = current worktree (current directory outside Git).
+<worktree> is a path or a name from `ass3m ls`; omitted = current worktree (current directory outside Git).
 <repo> is an Orca repo name (`orca repo list`) or a path; omitted = repo of the current directory.
 EOF
 }
 
-die() { print -ru2 -- "mergecraft: $*"; exit 1; }
+die() { print -ru2 -- "ass3m: $*"; exit 1; }
 
-# Allowed plan Status transitions. The only copy: role files point to `mergecraft set-status`.
+# Allowed plan Status transitions. The only copy: role files point to `ass3m set-status`.
 # A PASS goes back to building when code changes after it, so the new code is reviewed again;
 # built goes back to building when the Lead returns missing or red evidence to the same Builder.
 typeset -A NEXT=(
@@ -127,15 +128,15 @@ resolve_wt() {
 import json, os, sys
 name, here = sys.argv[1], sys.argv[2]
 d = json.load(sys.stdin)
-if d.get("ok") is False: sys.exit("mergecraft: Orca refused the worktree list")
+if d.get("ok") is False: sys.exit("ass3m: Orca refused the worktree list")
 ws = d["result"]["worktrees"]
 hits = [w for w in ws if name in (w.get("displayName"), os.path.basename(w.get("path", "")))]
 if len(hits) > 1 and here:
     mine = {w.get("repoId") for w in ws if w.get("path") == here}
     hits = [w for w in hits if w.get("repoId") in mine] or hits
 hits = [w["path"] for w in hits]
-if not hits: sys.exit("mergecraft: no Orca worktree named " + repr(name) + " (see: mergecraft ls)")
-if len(hits) > 1: sys.exit("mergecraft: several worktrees named " + repr(name) + ", pass a path:\n  " + "\n  ".join(hits))
+if not hits: sys.exit("ass3m: no Orca worktree named " + repr(name) + " (see: ass3m ls)")
+if len(hits) > 1: sys.exit("ass3m: several worktrees named " + repr(name) + ", pass a path:\n  " + "\n  ".join(hits))
 print(hits[0])' "$arg" "$here"
 }
 
@@ -223,7 +224,7 @@ doctor() {
 cmd=${1:-help}; (( $# )) && shift
 case $cmd in
   new)
-    (( $# )) || die "usage: mergecraft new <name> [-r repo] [-b base]"
+    (( $# )) || die "usage: ass3m new <name> [-r repo] [-b base]"
     name=$1; shift; repo=""; base=""
     while (( $# )); do
       case $1 in
@@ -239,7 +240,7 @@ case $cmd in
 import json, sys
 d = json.load(sys.stdin)
 w = (d.get("result") or {}).get("worktree") or {}
-if d.get("ok") is False or not w.get("path"): sys.exit("mergecraft: Orca did not create the worktree")
+if d.get("ok") is False or not w.get("path"): sys.exit("ass3m: Orca did not create the worktree")
 print(w["path"])')
     print -r -- "worktree: $wt"
     exec "$FLOW/layout.sh" "$wt" ;;
@@ -252,17 +253,17 @@ print(w["path"])')
       case $1 in
         --no-open) no_open=1; shift ;;
         --port)
-          (( $# >= 2 )) || die "usage: mergecraft ui [--port <0..65535>] [--no-open]"
+          (( $# >= 2 )) || die "usage: ass3m ui [--port <0..65535>] [--no-open]"
           port=$2; shift 2 ;;
         --port=*)
           port=${1#--port=}; shift ;;
-        *) die "unknown option for ui: $1 (usage: mergecraft ui [--port <0..65535>] [--no-open])" ;;
+        *) die "unknown option for ui: $1 (usage: ass3m ui [--port <0..65535>] [--no-open])" ;;
       esac
     done
     [[ $port =~ ^[0-9]{1,5}$ ]] && (( 10#$port <= 65535 )) \
       || die "invalid port '$port' (expected integer 0..65535)"
     port=$(( 10#$port ))
-    command -v node >/dev/null 2>&1 || die "node is required for 'mergecraft ui' (Node.js 18+)"
+    command -v node >/dev/null 2>&1 || die "node is required for 'ass3m ui' (Node.js 18+)"
     ui_server="${SRC:h:h}/mergecraft/ui/server.mjs"
     [[ -f $ui_server ]] || ui_server="$FLOW/ui/server.mjs"
     [[ -f $ui_server ]] || die "ui/server.mjs not found next to $SRC or in $FLOW; run install.sh"
@@ -274,7 +275,7 @@ print(w["path"])')
     # ~/.agents/mergecraft/<role>.md, which the request must point to on its first line.
     # Asks nothing: the Lead gets consent first. Without --keep-open the worker closes after it reports (the Reviewer).
     keep=(); [[ ${1:-} == --keep-open ]] && { keep=(--keep-open); shift; }
-    (( $# == 2 || $# == 3 )) || die "usage: mergecraft start [--keep-open] <role> <request-file> [worktree]"
+    (( $# == 2 || $# == 3 )) || die "usage: ass3m start [--keep-open] <role> <request-file> [worktree]"
     [[ $1 =~ ^[A-Za-z][A-Za-z0-9_]*$ ]] || die "unknown role '$1'"
     role=${(L)1}; req=${2:A}; sel=${3:-current}
     [[ -f $req && -r $req ]] || die "no readable request: $2"
@@ -289,7 +290,7 @@ import json, sys
 d = json.load(sys.stdin)
 p = ((d.get("result") or {}).get("worktree") or {}).get("path")
 if d.get("ok") is False or not p:
-    sys.exit("mergecraft: cannot resolve the target worktree")
+    sys.exit("ass3m: cannot resolve the target worktree")
 print(p)') || die "cannot select agent for worktree: $sel"
         fi ;;
     esac
@@ -326,7 +327,7 @@ try:
         finally:
             os.unlink(draft)
 except OSError as error:
-    sys.exit(f"mergecraft: could not publish review: {error}")' "${1:t}" ;;
+    sys.exit(f"ass3m: could not publish review: {error}")' "${1:t}" ;;
   set-status)
     if (( ! $# )); then
       for k in planned changes building built review-pass; do print -r -- "$k -> ${NEXT[$k]// / | }"; done
@@ -361,10 +362,10 @@ $dirty"
       && mv "$tmp" "$plan" || { rm -f "$tmp"; die "could not write $plan"; }
     print -r -- "Status: $cur -> $new" ;;
   model)
-    (( $# == 1 )) || [[ $# == 3 && $2 == --for ]] || die "usage: mergecraft model <role> [--for cli|worker-start]"
+    (( $# == 1 )) || [[ $# == 3 && $2 == --for ]] || die "usage: ass3m model <role> [--for cli|worker-start]"
     role_cmd "$1" "${3:-cli}" ;;
   doctor)
-    (( $# == 0 )) || die "usage: mergecraft doctor"
+    (( $# == 0 )) || die "usage: ass3m doctor"
     doctor ;;
   status)
     [[ -x ${SRC:h:h}/install.sh ]] || die "install.sh not found next to $SRC (copy install?); run it from the repo"

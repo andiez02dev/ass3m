@@ -112,7 +112,7 @@ export function setup(ctx) {
     } catch {
       if (request === latest) {
         set(draft, null)
-        set(state, { rows: [], note: 'Mergecraft tracker unavailable.' })
+        set(state, { rows: [], note: 'ASS3M tracker unavailable.' })
       }
     }
   }
@@ -282,8 +282,8 @@ export default function Panel() {
   const { rows, projectId, project, note, selection, agents } = read(state)
   const all = read(allWorktrees)
   const visible = all ? rows : rows.filter(row => projectId && row.projectId === projectId)
-  let empty = 'No Mergecraft worktrees in this repository.'
-  if (all) empty = 'No local Mergecraft worktrees.'
+  let empty = 'No ASS3M worktrees in this repository.'
+  if (all) empty = 'No local ASS3M worktrees.'
   else if (!projectId) empty = 'Open a repository to see its worktrees.'
   return <Stack gap="sm">
     <TrackerActions selection={selection} all={all} project={project} count={visible.length} />

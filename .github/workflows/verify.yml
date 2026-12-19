@@ -46,11 +46,11 @@ jobs:
 
       - name: Check zsh syntax
         run: |
-          for f in install.sh bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw; do
+          for f in install.sh bin/ass3m bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw; do
             zsh -n "$f" || exit 1
           done
 
-      - name: Test Mergecraft scripts and contracts
+      - name: Test ASS3M scripts and contracts
         run: python3 tests/verify_mergecraft.py
 
       - name: Test Tracker worker
