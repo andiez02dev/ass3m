@@ -1,16 +1,20 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
+import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:http'
 import http from 'node:http'
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { after, test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { CONTENT_SECURITY_POLICY, createUiServer, openBrowser } from '../mergecraft/ui/server.mjs'
 
 const fixtureHome = await mkdtemp(join(tmpdir(), 'mergecraft-fixture-home-'))
 after(() => rm(fixtureHome, { recursive: true, force: true }))
+const fixtureBin = join(fixtureHome, 'bin')
+await mkdir(fixtureBin)
+await writeFile(join(fixtureBin, 'orca'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
 const hookConfig = {
   GIT_CONFIG_COUNT: '1',
   GIT_CONFIG_KEY_0: 'core.hooksPath',
@@ -18,6 +22,7 @@ const hookConfig = {
 }
 Object.assign(process.env, hookConfig, {
   HOME: fixtureHome,
+  PATH: `${fixtureBin}:${process.env.PATH}`,
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_CONFIG_GLOBAL: '/dev/null'
 })
@@ -109,6 +114,11 @@ function httpRequest(port, path, { method = 'GET', headers = {}, body } = {}) {
   })
 }
 
+function launchRequest(ui, path, options) {
+  const scoped = /^\/api\/(?:worktrees|config|doctor|events|hygiene)(?:[/?]|$)/.test(path)
+  return httpRequest(ui.port, scoped ? `/api/repos/${ui.repo.id}${path.slice(4)}` : path, options)
+}
+
 function runCliSync(binPath, args, options = {}) {
   return new Promise(resolveProc => {
     const child = spawn('zsh', [binPath, ...args], {
@@ -148,7 +158,7 @@ test('localhost binding, Host/Origin/method guards, static allowlist, and CSP he
 
   // Valid GET & HEAD requests on static allowlist and API
   for (const route of ['/', '/static/styles.css', '/static/app.js', '/static/markdown.js', '/api/worktrees']) {
-    const getRes = await httpRequest(ui.port, route)
+    const getRes = await launchRequest(ui, route)
     assert.equal(getRes.status, 200, `GET ${route}`)
     assert.equal(getRes.headers['content-security-policy'], CONTENT_SECURITY_POLICY)
     assert.ok(!getRes.headers['content-security-policy'].includes('unsafe-inline'))
@@ -157,30 +167,30 @@ test('localhost binding, Host/Origin/method guards, static allowlist, and CSP he
     assert.equal(getRes.headers['access-control-allow-origin'], undefined)
     assert.ok(getRes.buffer.length > 0)
 
-    const headRes = await httpRequest(ui.port, route, { method: 'HEAD' })
+    const headRes = await launchRequest(ui, route, { method: 'HEAD' })
     assert.equal(headRes.status, 200, `HEAD ${route}`)
     assert.equal(headRes.buffer.length, 0)
   }
 
-  const logo = await httpRequest(ui.port, '/static/mergecraft-logo.svg')
+  const logo = await launchRequest(ui, '/static/mergecraft-logo.svg')
   assert.equal(logo.headers['content-type'], 'image/svg+xml')
   assert.deepEqual(logo.buffer, await readFile(join(REPO_ROOT, 'assets', 'mergecraft-logo.svg')))
   assert.match(logo.buffer.toString(), />ASS3M<\/title>/)
-  assert.match((await httpRequest(ui.port, '/')).buffer.toString(), /<title>ASS3M Control Center<\/title>/)
+  assert.match((await launchRequest(ui, '/')).buffer.toString(), /<title>ASS3M Control Center<\/title>/)
 
-  const fav = await httpRequest(ui.port, '/favicon.ico')
+  const fav = await launchRequest(ui, '/favicon.ico')
   assert.equal(fav.status, 204)
   assert.equal(fav.headers['content-security-policy'], CONTENT_SECURITY_POLICY)
 
   // localhost:<port> Host header is also permitted
-  const localHostRes = await httpRequest(ui.port, '/api/worktrees', {
+  const localHostRes = await launchRequest(ui, '/api/worktrees', {
     headers: { Host: `localhost:${ui.port}` }
   })
   assert.equal(localHostRes.status, 200)
 
   // DNS-rebinding Host header mismatches must return 403
   for (const badHost of ['evil.example', `evil.example:${ui.port}`, '127.0.0.1:1', `127.0.0.1.evil:${ui.port}`]) {
-    const res = await httpRequest(ui.port, '/api/worktrees', {
+    const res = await launchRequest(ui, '/api/worktrees', {
       headers: { Host: badHost }
     })
     assert.equal(res.status, 403, `Host: ${badHost}`)
@@ -189,13 +199,13 @@ test('localhost binding, Host/Origin/method guards, static allowlist, and CSP he
 
   // Cross-origin Origin headers must return 403; matching localhost Origins return 200
   for (const badOrigin of ['http://evil.example', 'https://127.0.0.1:' + ui.port, 'null', 'http://127.0.0.1:9999']) {
-    const res = await httpRequest(ui.port, '/api/worktrees', {
+    const res = await launchRequest(ui, '/api/worktrees', {
       headers: { Origin: badOrigin }
     })
     assert.equal(res.status, 403, `Origin: ${badOrigin}`)
   }
   for (const goodOrigin of [`http://127.0.0.1:${ui.port}`, `http://localhost:${ui.port}`]) {
-    const res = await httpRequest(ui.port, '/api/worktrees', {
+    const res = await launchRequest(ui, '/api/worktrees', {
       headers: { Origin: goodOrigin }
     })
     assert.equal(res.status, 200, `Origin: ${goodOrigin}`)
@@ -204,14 +214,14 @@ test('localhost binding, Host/Origin/method guards, static allowlist, and CSP he
 
   // Non-GET/HEAD methods must return 405
   for (const method of ['POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS']) {
-    const res = await httpRequest(ui.port, '/api/worktrees', { method })
+    const res = await launchRequest(ui, '/api/worktrees', { method })
     assert.equal(res.status, 405, `Method: ${method}`)
     assert.equal(res.headers.allow, 'GET, HEAD')
   }
 
   // Non-allowlisted static paths and traversal rejected
   for (const missing of ['/static/index.html', '/static/other.js', '/static/../server.mjs', '/static/%2e%2e%2fmodels.conf']) {
-    const res = await httpRequest(ui.port, missing)
+    const res = await launchRequest(ui, missing)
     assert.ok(res.status === 403 || res.status === 404, `${missing} -> ${res.status}`)
   }
 })
@@ -270,7 +280,7 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
   const ui = await createUiServer({ cwd: wt2, port: 0, pollIntervalMs: 0 })
   t.after(() => ui.close())
 
-  const listRes = await httpRequest(ui.port, '/api/worktrees')
+  const listRes = await launchRequest(ui, '/api/worktrees')
   assert.equal(listRes.status, 200)
   assert.equal(listRes.json.repo.name, 'alpha-main')
 
@@ -312,14 +322,14 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
   assert.equal(byName('wt-symlink').phaseLabel, 'Unavailable')
   assert.equal(byName('wt-symlink').needsAttention, true)
 
-  const symPlan = await httpRequest(ui.port, `/api/worktrees/${byName('wt-symlink').id}/plan`)
+  const symPlan = await launchRequest(ui, `/api/worktrees/${byName('wt-symlink').id}/plan`)
   assert.equal(symPlan.status, 200)
   assert.equal(symPlan.json.exists, false)
   assert.equal(symPlan.json.invalid, true)
   assert.equal(symPlan.json.markdown, '')
 
   // Plan detail endpoint on wt-2
-  const planRes = await httpRequest(ui.port, `/api/worktrees/${byName('wt-2').id}/plan`)
+  const planRes = await launchRequest(ui, `/api/worktrees/${byName('wt-2').id}/plan`)
   assert.equal(planRes.status, 200)
   assert.equal(planRes.json.exists, true)
   assert.equal(planRes.json.metadata.status, 'building')
@@ -332,7 +342,7 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
   const wt10Id = byName('wt-10').id
   const misnamed = join(wt10, '.flow/review-2.md')
   await writeFile(misnamed, makeReview(wt10Head, 'PASS', 'Reviewer'))
-  const revList = await httpRequest(ui.port, `/api/worktrees/${wt10Id}/reviews`)
+  const revList = await launchRequest(ui, `/api/worktrees/${wt10Id}/reviews`)
   assert.equal(revList.status, 200)
   assert.equal(revList.json.latest, 'review-r10.md')
   assert.deepEqual(
@@ -345,20 +355,20 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
 
   await rm(misnamed)
 
-  const r10Detail = await httpRequest(ui.port, `/api/worktrees/${wt10Id}/reviews/review-r10.md`)
+  const r10Detail = await launchRequest(ui, `/api/worktrees/${wt10Id}/reviews/review-r10.md`)
   assert.equal(r10Detail.status, 200)
   assert.equal(r10Detail.json.verdict, 'PASS')
   assert.equal(r10Detail.json.reviewType, 'Reviewer')
   assert.equal(r10Detail.json.freshness, 'current')
 
-  const badRevName = await httpRequest(ui.port, `/api/worktrees/${wt10Id}/reviews/review-r011.md`)
+  const badRevName = await launchRequest(ui, `/api/worktrees/${wt10Id}/reviews/review-r011.md`)
   assert.equal(badRevName.status, 400)
 
   // Advancing HEAD on wt-10 makes review-r10 outdated -> review-outdated
   const newWt10Head = commitEmpty(wt10, 'post-review fix')
   assert.notEqual(newWt10Head, wt10Head)
 
-  let refreshed = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees.find(w => w.id === wt10Id)
+  let refreshed = (await launchRequest(ui, '/api/worktrees')).json.worktrees.find(w => w.id === wt10Id)
   assert.equal(refreshed.phase, 'review-outdated')
   assert.equal(refreshed.phaseLabel, 'Review outdated')
   assert.equal(refreshed.reviewVerdict, 'PASS (outdated)')
@@ -373,7 +383,7 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
     `Blocking findings:\nReviewed SHA: ${newWt10Head}\nVerdict: PASS\n`
   ]) {
     await writeFile(join(wt10, '.flow/review-r10.md'), invalidBody)
-    refreshed = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees.find(w => w.id === wt10Id)
+    refreshed = (await launchRequest(ui, '/api/worktrees')).json.worktrees.find(w => w.id === wt10Id)
     assert.equal(refreshed.phase, 'review-unverified')
     assert.equal(refreshed.phaseLabel, 'Review unverified')
   }
@@ -381,11 +391,11 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
   // Tester outdated & unverified transitions on wt-a
   const wtAId = byName('wt-a').id
   const newWtAHead = commitEmpty(wtA, 'advance wt-a')
-  let wtAState = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees.find(w => w.id === wtAId)
+  let wtAState = (await launchRequest(ui, '/api/worktrees')).json.worktrees.find(w => w.id === wtAId)
   assert.equal(wtAState.testerResult, 'PASS (outdated)')
 
   await writeFile(join(wtA, '.flow/test-report-10.md'), `Tested SHA: ${newWtAHead}\nResult: FAIL\n## Cases\nBroken\n`)
-  wtAState = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees.find(w => w.id === wtAId)
+  wtAState = (await launchRequest(ui, '/api/worktrees')).json.worktrees.find(w => w.id === wtAId)
   assert.equal(wtAState.testerResult, 'FAIL')
   assert.equal(wtAState.needsAttention, true)
 
@@ -394,10 +404,10 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
     join(wtA, '.flow/test-report-10.md'),
     `Tested SHA: ${newWtAHead}\nResult: PASS\n` + 'x'.repeat(17000) + '\n## Cases\n'
   )
-  wtAState = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees.find(w => w.id === wtAId)
+  wtAState = (await launchRequest(ui, '/api/worktrees')).json.worktrees.find(w => w.id === wtAId)
   assert.equal(wtAState.testerResult, 'unverified')
 
-  const testDetail = await httpRequest(ui.port, `/api/worktrees/${wtAId}/tests/test-report-9.md`)
+  const testDetail = await launchRequest(ui, `/api/worktrees/${wtAId}/tests/test-report-9.md`)
   assert.equal(testDetail.status, 200)
   assert.equal(testDetail.json.number, 9)
 
@@ -405,7 +415,7 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
   const wtGone = join(root, 'wt-gone')
   git('-C', mainRepo, 'worktree', 'add', '-qb', 'feat/gone', wtGone)
   await rm(wtGone, { recursive: true, force: true })
-  const withGone = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees.find(w => w.name === 'wt-gone')
+  const withGone = (await launchRequest(ui, '/api/worktrees')).json.worktrees.find(w => w.name === 'wt-gone')
   assert.equal(withGone.phase, 'unavailable')
   assert.equal(withGone.needsAttention, true)
 
@@ -414,7 +424,7 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
   git('init', '-q', '-b', 'main', unbornRepo)
   const unbornUi = await createUiServer({ cwd: unbornRepo, port: 0, pollIntervalMs: 0 })
   t.after(() => unbornUi.close())
-  const unbornList = await httpRequest(unbornUi.port, '/api/worktrees')
+  const unbornList = await launchRequest(unbornUi, '/api/worktrees')
   assert.equal(unbornList.status, 200)
   assert.equal(unbornList.json.worktrees.length, 1)
   assert.equal(unbornList.json.worktrees[0].branch, 'main')
@@ -451,10 +461,10 @@ test('path-traversal, symlink-escape, and media-type protection on .flow/test/ a
   const ui = await createUiServer({ cwd: repo, port: 0, pollIntervalMs: 0 })
   t.after(() => ui.close())
 
-  const wtId = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees[0].id
+  const wtId = (await launchRequest(ui, '/api/worktrees')).json.worktrees[0].id
 
   // Tests listing includes only safe raster files (shot.png and nested/mobile.webp), never .svg or symlinks
-  const testsList = await httpRequest(ui.port, `/api/worktrees/${wtId}/tests`)
+  const testsList = await launchRequest(ui, `/api/worktrees/${wtId}/tests`)
   assert.equal(testsList.status, 200)
   assert.deepEqual(
     testsList.json.images.map(img => img.relPath),
@@ -462,13 +472,13 @@ test('path-traversal, symlink-escape, and media-type protection on .flow/test/ a
   )
 
   // Valid raster assets stream cleanly
-  const okPng = await httpRequest(ui.port, `/api/worktrees/${wtId}/assets/shot.png`)
+  const okPng = await launchRequest(ui, `/api/worktrees/${wtId}/assets/shot.png`)
   assert.equal(okPng.status, 200)
   assert.equal(okPng.headers['content-type'], 'image/png')
   assert.equal(okPng.headers['x-content-type-options'], 'nosniff')
   assert.deepEqual(okPng.buffer, TINY_PNG)
 
-  const okWebp = await httpRequest(ui.port, `/api/worktrees/${wtId}/assets/nested/mobile.webp`)
+  const okWebp = await launchRequest(ui, `/api/worktrees/${wtId}/assets/nested/mobile.webp`)
   assert.equal(okWebp.status, 200)
   assert.equal(okWebp.headers['content-type'], 'image/webp')
 
@@ -491,7 +501,7 @@ test('path-traversal, symlink-escape, and media-type protection on .flow/test/ a
   ]
 
   for (const [reqPath, allowedCodes] of blockedCases) {
-    const res = await httpRequest(ui.port, reqPath)
+    const res = await launchRequest(ui, reqPath)
     assert.ok(
       allowedCodes.includes(res.status),
       `Expected ${reqPath} to return one of ${allowedCodes.join('/')}, got ${res.status}`
@@ -504,7 +514,7 @@ test('path-traversal, symlink-escape, and media-type protection on .flow/test/ a
   // Replacing .flow/test itself with a symlink must be rejected with 403
   await rm(testDir, { recursive: true, force: true })
   await symlink(outsideDir, testDir)
-  const symDirRes = await httpRequest(ui.port, `/api/worktrees/${wtId}/assets/secret.png`)
+  const symDirRes = await launchRequest(ui, `/api/worktrees/${wtId}/assets/secret.png`)
   assert.equal(symDirRes.status, 403)
 })
 
@@ -569,11 +579,11 @@ test('role config resolution precedence, agy normalization, custom roles, and ma
   })
   t.after(() => ui.close())
 
-  const wts = (await httpRequest(ui.port, '/api/worktrees')).json.worktrees
+  const wts = (await launchRequest(ui, '/api/worktrees')).json.worktrees
   const mainId = wts.find(w => w.isMain).id
   const linkedId = wts.find(w => !w.isMain).id
 
-  const linkedCfg = (await httpRequest(ui.port, `/api/worktrees/${linkedId}/config`)).json
+  const linkedCfg = (await launchRequest(ui, `/api/worktrees/${linkedId}/config`)).json
   assert.equal(linkedCfg.modelsConfPath, modelsConf)
   assert.deepEqual(
     linkedCfg.roles.map(r => r.role),
@@ -602,7 +612,7 @@ test('role config resolution precedence, agy normalization, custom roles, and ma
   })
 
   // Builder in mainRepo comes from git:local
-  const mainCfg = (await httpRequest(ui.port, `/api/worktrees/${mainId}/config`)).json
+  const mainCfg = (await launchRequest(ui, `/api/worktrees/${mainId}/config`)).json
   assert.equal(roleIn(mainCfg, 'builder').source, 'git:local')
   assert.equal(roleIn(mainCfg, 'builder').model, 'm-local')
 
@@ -630,7 +640,7 @@ test('role config resolution precedence, agy normalization, custom roles, and ma
   // Malformed git override returns structured role error with HTTP 200
   git('-C', linkedWt, 'config', '--worktree', 'mergecraft.scribe', 'unknowncli/m-bad/e-bad')
   git('-C', linkedWt, 'config', '--worktree', 'mergecraft.lead', 'missing-parts')
-  const errCfgRes = await httpRequest(ui.port, `/api/worktrees/${linkedId}/config`)
+  const errCfgRes = await launchRequest(ui, `/api/worktrees/${linkedId}/config`)
   assert.equal(errCfgRes.status, 200)
   assert.match(roleIn(errCfgRes.json, 'scribe').error, /Unknown agent 'unknowncli'/)
   assert.match(roleIn(errCfgRes.json, 'lead').error, /must be <agent>\/<model>\/<effort>/)
@@ -736,7 +746,7 @@ test('SSE /api/events streams ready and live .flow/ change notifications and clo
       {
         host: '127.0.0.1',
         port: ui.port,
-        path: '/api/events',
+        path: `/api/repos/${ui.repo.id}/events`,
         headers: { Host: `127.0.0.1:${ui.port}` }
       },
       res => {
@@ -769,7 +779,7 @@ test('SSE /api/events streams ready and live .flow/ change notifications and clo
   await writeFile(planPath, 'Status: building\n')
   await changeArrived
 
-  const after = await httpRequest(ui.port, '/api/worktrees')
+  const after = await launchRequest(ui, '/api/worktrees')
   assert.equal(after.json.worktrees[0].phase, 'building')
 
   // Closing the server must terminate active SSE connections promptly
@@ -858,12 +868,14 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
     assert.equal(logo.status, 200)
     const guides = await httpRequest(port, '/api/guides')
     assert.ok(guides.json.guides.some(guide => guide.name === 'lead.md'))
-    const apiRes = await httpRequest(port, '/api/worktrees')
+    const bootstrap = await httpRequest(port, '/api/repos')
+    const prefix = `/api/repos/${bootstrap.json.launchId}`
+    const apiRes = await httpRequest(port, prefix + '/worktrees')
     assert.equal(apiRes.status, 200)
     assert.equal(apiRes.json.repo.name, 'cli-repo')
 
     const wtId = apiRes.json.worktrees[0].id
-    const cfgRes = await httpRequest(port, `/api/worktrees/${wtId}/config`)
+    const cfgRes = await httpRequest(port, `${prefix}/worktrees/${wtId}/config`)
     assert.equal(cfgRes.status, 200)
     assert.ok(cfgRes.json.roles.length >= 4)
 
@@ -909,14 +921,20 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
   assert.equal(linkStatus.code, 0, linkStatus.stderr)
 })
 
-async function controlFixture(t, { bare = false } = {}) {
+async function controlFixture(t, { bare = false, liveDefaults = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-control-')))
   const home = join(root, 'home')
   const repo = join(root, 'repo')
-  const modelsConfPath = join(home, 'models.conf')
+  const runtime = join(root, 'app')
+  const modelsConfPath = join(liveDefaults ? runtime : home, 'models.conf')
   const guidesDir = join(root, 'guides')
   await mkdir(home)
   await mkdir(guidesDir)
+  let ui
+  t.after(async () => {
+    await ui?.close()
+    await rm(root, { recursive: true, force: true })
+  })
   const env = isolatedGitEnv(home)
   const tools = join(root, 'bin')
   await mkdir(tools)
@@ -937,22 +955,314 @@ fi
     fixtureGit('clone', '-q', '--bare', repo, commonRepo)
     fixtureGit('-C', commonRepo, 'worktree', 'add', '-q', cwd, 'main')
   }
+  let start = createUiServer
+  if (liveDefaults) {
+    const uiDir = join(runtime, 'ui')
+    await cp(join(REPO_ROOT, 'mergecraft', 'ui'), uiDir, { recursive: true })
+    start = (await import(pathToFileURL(join(uiDir, 'server.mjs')).href)).createUiServer
+  }
   await writeFile(modelsConfPath, '# Keep this comment\nBUILDER_AGENT=codex\nBUILDER_MODEL=default\nBUILDER_EFFORT=medium\nEXTRA=value\n')
-  const ui = await createUiServer({ cwd, port: 0, modelsConfPath, guidesDir, env, pollIntervalMs: 0 })
-  t.after(async () => {
-    await ui.close()
-    await rm(root, { recursive: true, force: true })
-  })
-  const html = await httpRequest(ui.port, '/')
+  ui = await start({ cwd, port: 0, modelsConfPath: liveDefaults ? undefined : modelsConfPath, guidesDir, env, pollIntervalMs: 0 })
+  const html = await launchRequest(ui, '/')
   const token = /name="mc-csrf" content="([a-f0-9]{64})"/.exec(html.text)?.[1]
   assert.ok(token)
-  const request = (path, method = 'GET', payload, headers) => httpRequest(ui.port, path, {
+  const request = (path, method = 'GET', payload, headers) => launchRequest(ui, path, {
     method,
     headers: { Origin: ui.url, 'X-Mergecraft-Token': token, 'Content-Type': 'application/json', ...headers },
     body: payload === undefined ? undefined : JSON.stringify(payload)
   })
   return { root, home, repo: commonRepo, cwd, modelsConfPath, guidesDir, fixtureGit, request, ui }
 }
+
+async function repositoryFixtures(t) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-repositories-')))
+  const home = join(root, 'home')
+  const tools = join(root, 'bin')
+  const inventory = join(root, 'inventory.json')
+  const orca = join(tools, 'orca')
+  await mkdir(home)
+  await mkdir(tools)
+  const env = { ...isolatedGitEnv(home), PATH: `${tools}:${process.env.PATH}`, FIXTURE_INVENTORY: inventory }
+  await writeFile(orca, `#!/bin/sh
+if [ "$*" = 'repo list --environment local --json' ]; then
+  exec cat "$FIXTURE_INVENTORY"
+fi
+exit 1
+`, { mode: 0o755 })
+  const a = join(root, 'A')
+  const b = join(root, 'B')
+  git('init', '-q', '-b', 'main', a)
+  const tip = commitEmpty(a)
+  git('clone', '-q', '--no-local', a, b)
+  git('-C', b, 'remote', 'remove', 'origin')
+  const row = (path, id = path, extra = {}) => ({ path, id, displayName: 'Same name', kind: 'git', ...extra })
+  const register = (repos = [row(a), row(b)]) => writeFile(inventory, JSON.stringify({ ok: true, result: { repos } }))
+  await register()
+  t.after(() => rm(root, { recursive: true, force: true }))
+  return { root, home, a, b, tip, env, orca, inventory, row, register }
+}
+
+test('T1 inventory keeps the linked launch repository first and lists each eligible repository once', async t => {
+  const { root, a, b, env, orca, inventory, row, register } = await repositoryFixtures(t)
+  const linked = join(root, 'linked')
+  const alias = join(root, 'alias')
+  const nested = join(b, 'nested')
+  git('-C', a, 'worktree', 'add', '-qb', 'linked', linked)
+  await symlink(b, alias)
+  await mkdir(nested)
+  await register([
+    row(nested), row(join(root, 'missing')), null, row(linked, 'folder', { kind: 'folder' }),
+    row(linked, 'remote', { environment: 'ssh' }), row(b), row(alias)
+  ])
+  const ui = await createUiServer({ cwd: linked, env, port: 0 })
+  t.after(() => ui.close())
+  const listing = await httpRequest(ui.port, '/api/repos')
+  assert.equal(listing.status, 200)
+  const { launchId, repos } = listing.json
+  assert.deepEqual(repos.map(repo => repo.root), [a, b])
+  assert.equal(launchId, repos[0].id)
+  assert.deepEqual(Object.keys(repos[1]).sort(), ['id', 'label', 'root'])
+  assert.equal(repos[1].label, 'Same name')
+  assert.equal((await httpRequest(ui.port, '/api/repos', { method: 'HEAD' })).text, '')
+
+  for (const body of ['{bad json', '{"ok":false}', '{"ok":true,"result":{"repos":[]}}']) {
+    await writeFile(inventory, body)
+    assert.deepEqual((await httpRequest(ui.port, '/api/repos')).json.repos, [repos[0]])
+  }
+  await register([row(b)])
+  assert.deepEqual((await httpRequest(ui.port, '/api/repos')).json.repos, repos)
+  await writeFile(orca, '#!/bin/sh\nexec sleep 20\n')
+  const started = Date.now()
+  assert.deepEqual((await httpRequest(ui.port, '/api/repos')).json.repos, [repos[0]])
+  assert.ok(Date.now() - started < 5000, 'hung Orca inventory must be bounded')
+})
+
+test('T1 launch works without Orca for separate Git storage and a bare-backed checkout', async t => {
+  const { root, a, env } = await repositoryFixtures(t)
+  const tools = join(root, 'git-only')
+  await mkdir(tools)
+  const gitPath = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+  await symlink(gitPath, join(tools, 'git'))
+  const separate = join(root, 'separate')
+  const bare = join(root, 'storage.git')
+  const attached = join(root, 'attached')
+  git('init', '-q', '-b', 'main', '--separate-git-dir', join(root, 'separate.git'), separate)
+  git('clone', '-q', '--bare', a, bare)
+  git('-C', bare, 'worktree', 'add', '-q', attached, 'main')
+  for (const cwd of [separate, attached]) {
+    const ui = await createUiServer({ cwd, env: { ...env, PATH: tools }, port: 0 })
+    try {
+      const result = await httpRequest(ui.port, '/api/repos')
+      assert.equal(result.status, 200)
+      assert.deepEqual(result.json.repos.map(repo => repo.root), [cwd])
+      const listed = await launchRequest(ui, '/api/worktrees')
+      assert.equal(listed.status, 200)
+      assert.equal(listed.json.worktrees[0].path, cwd)
+    } finally {
+      await ui.close()
+    }
+  }
+})
+
+test('T2 scoped reads and evidence stay in the selected repository for GET and HEAD', async t => {
+  const { a, b, env } = await repositoryFixtures(t)
+  const markers = ['alpha', 'beta']
+  for (const [index, path] of [a, b].entries()) {
+    const marker = markers[index]
+    git('-C', path, 'branch', marker)
+    git('-C', path, 'config', '--local', 'mergecraft.builder', `codex/${marker}/high`)
+    await mkdir(join(path, '.flow', 'test'), { recursive: true })
+    await writeFile(join(path, '.flow', 'plan.md'), `# ${marker}\n\nStatus: planned\n`)
+    await writeFile(join(path, '.flow', 'review-r1.md'), `# ${marker} review\n`)
+    await writeFile(join(path, '.flow', 'test-report-1.md'), `# ${marker} test\n`)
+    await writeFile(join(path, '.flow', 'test', 'shot.png'), Buffer.concat([TINY_PNG, Buffer.from(marker)]))
+  }
+  const ui = await createUiServer({ cwd: a, env, port: 0 })
+  t.after(() => ui.close())
+  const { repos } = (await httpRequest(ui.port, '/api/repos')).json
+  const worktreeIds = await Promise.all(repos.map(async ({ id }, index) => {
+    const prefix = `/api/repos/${id}`
+    const marker = markers[index]
+    const request = (suffix, method = 'GET') => httpRequest(ui.port, prefix + suffix, { method })
+    const list = await request('/worktrees')
+    assert.equal(list.status, 200)
+    const worktreeId = list.json.worktrees[0].id
+    const wt = `/worktrees/${worktreeId}`
+    const paths = ['/worktrees', '/doctor', `/config?worktreeId=${worktreeId}`, ...[
+      'plan', 'reviews', 'reviews/review-r1.md', 'tests', 'tests/test-report-1.md', 'config',
+      'assets/shot.png'
+    ].map(resource => `${wt}/${resource}`)]
+    const results = await Promise.all(paths.map(path => request(path)))
+    const heads = await Promise.all(paths.map(path => request(path, 'HEAD')))
+    for (const result of results) assert.equal(result.status, 200, result.text)
+    for (const head of heads) assert.deepEqual([head.status, head.buffer.length], [200, 0])
+    assert.deepEqual(results[1].json.mergedBranches.branches.map(branch => branch.name), [marker])
+    for (const cfg of [results[2], results[8]]) assert.equal(cfg.json.roles.find(role => role.role === 'builder').model, marker)
+    for (const document of [results[3], results[5], results[7]]) assert.match(document.json.markdown, new RegExp(marker))
+    assert.equal(results[6].json.images[0].url, prefix + wt + '/assets/shot.png')
+    assert.equal(results[9].buffer.subarray(TINY_PNG.length).toString(), marker)
+    assert.equal((await request(`/config?worktreeId=${worktreeId}&worktreeId=${worktreeId}`)).status, 400)
+    assert.equal((await request(`${wt}/assets/%2e%2e/shot.png`)).status, 403)
+    return worktreeId
+  }))
+  const foreign = `/api/repos/${repos[1].id}/worktrees/${worktreeIds[0]}/plan`
+  assert.equal((await httpRequest(ui.port, foreign)).status, 404)
+  assert.equal((await httpRequest(ui.port, '/api/worktrees')).status, 404)
+  assert.equal((await httpRequest(ui.port, '/api/guides')).status, 200)
+})
+
+async function openEvents(ui, id) {
+  const events = new EventEmitter()
+  const frames = []
+  const response = await new Promise((resolve, reject) => {
+    const req = http.get({ host: ui.host, port: ui.port, path: `/api/repos/${id}/events`, agent: false }, resolve)
+    req.on('error', reject)
+    req.setTimeout(4000, () => req.destroy(new Error('SSE connection timed out')))
+  })
+  response.socket.setTimeout(0)
+  assert.equal(response.statusCode, 200)
+  let buffer = ''
+  response.setEncoding('utf8')
+  response.on('data', chunk => {
+    buffer += chunk
+    let separator
+    while ((separator = buffer.indexOf('\n\n')) !== -1) {
+      const frame = buffer.slice(0, separator)
+      buffer = buffer.slice(separator + 2)
+      frames.push(frame)
+      events.emit('frame')
+    }
+  })
+  async function waitFor(event, reason = '', after = 0) {
+    const signal = AbortSignal.timeout(4000)
+    while (!frames.slice(after).some(frame => frame.startsWith(`event: ${event}\n`) && frame.includes(reason))) {
+      await once(events, 'frame', { signal })
+    }
+  }
+  return { frames, waitFor, close: () => response.destroy(), response }
+}
+
+test('T3 ready, changes, capacity and reconnect are isolated across repository streams', async t => {
+  const { a, b, env } = await repositoryFixtures(t)
+  for (const root of [a, b]) {
+    await mkdir(join(root, '.flow'))
+    await writeFile(join(root, '.flow', 'plan.md'), 'Status: planned\n')
+  }
+  const ui = await createUiServer({ cwd: a, env, port: 0, debounceMs: 15, pollIntervalMs: 80 })
+  t.after(() => ui.close())
+  const { repos: [repoA, repoB] } = (await httpRequest(ui.port, '/api/repos')).json
+  const aEvents = await openEvents(ui, repoA.id)
+  const bEvents = await openEvents(ui, repoB.id)
+  const bPeer = await openEvents(ui, repoB.id)
+  await Promise.all([aEvents, bEvents, bPeer].map(stream => stream.waitFor('ready')))
+  await writeFile(join(b, '.flow', 'plan.md'), 'Status: building\n')
+  await Promise.all([bEvents, bPeer].map(stream => stream.waitFor('change')))
+  await new Promise(resolve => setTimeout(resolve, 200))
+  assert.equal(aEvents.frames.some(frame => frame.startsWith('event: change')), false)
+
+  const beforeB = bEvents.frames.length
+  const beforePeer = bPeer.frames.length
+  await writeFile(join(a, '.flow', 'plan.md'), 'Status: built\n')
+  await aEvents.waitFor('change')
+  await new Promise(resolve => setTimeout(resolve, 200))
+  assert.equal(bEvents.frames.length, beforeB)
+  assert.equal(bPeer.frames.length, beforePeer)
+
+  const write = await httpRequest(ui.port, `/api/repos/${repoB.id}/config`, {
+    method: 'PUT',
+    headers: { Origin: ui.url, 'X-Mergecraft-Token': ui.csrfToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope: 'local', role: 'builder', agent: 'codex', model: 'beta', effort: 'high' })
+  })
+  assert.equal(write.status, 200)
+  await Promise.all([bEvents, bPeer].map(stream => stream.waitFor('change', 'config:put')))
+  assert.equal(aEvents.frames.some(frame => frame.includes('config:put')), false)
+
+  const extra = await Promise.all(Array.from({ length: 29 }, (_, index) => openEvents(ui, index % 2 ? repoA.id : repoB.id)))
+  assert.equal((await httpRequest(ui.port, `/api/repos/${repoB.id}/events`)).status, 503)
+  assert.equal((await httpRequest(ui.port, `/api/repos/${repoB.id}/events`, { method: 'HEAD' })).status, 200)
+  const end = once(aEvents.response, 'end', { signal: AbortSignal.timeout(4000) })
+  for (const stream of [bEvents, bPeer, ...extra]) stream.close()
+
+  // Disconnect a newly opened stream without waiting for its initial ready frame.
+  const abandoned = await openEvents(ui, repoB.id)
+  abandoned.close()
+  const reconnected = await openEvents(ui, repoB.id)
+  await reconnected.waitFor('ready')
+  await writeFile(join(b, '.flow', 'plan.md'), 'Status: built\n')
+  await reconnected.waitFor('change')
+  await ui.close()
+  await end
+})
+
+test('T4 repository-scoped writes change only their verified fixture destination', async t => {
+  const { root, home, a, b, tip, env, inventory, row, register } = await repositoryFixtures(t)
+  const modelsConfPath = join(home, 'models.conf')
+  await writeFile(modelsConfPath, 'BUILDER_AGENT=codex\nBUILDER_MODEL=shared\nBUILDER_EFFORT=high\n')
+  for (const path of [a, b]) git('-C', path, 'branch', 'fixture-only', tip)
+  const ui = await createUiServer({
+    cwd: a, modelsConfPath, port: 0,
+    env: { ...env, GIT_DIR: join(a, '.git'), GIT_WORK_TREE: a, GIT_COMMON_DIR: join(a, '.git') }
+  })
+  t.after(() => ui.close())
+  const { repos: [repoA, repoB] } = (await httpRequest(ui.port, '/api/repos')).json
+  const prefix = `/api/repos/${repoB.id}`
+  const originHeaders = { Origin: ui.url, 'X-Mergecraft-Token': ui.csrfToken, 'Content-Type': 'application/json' }
+  const send = (method, route, data) => httpRequest(ui.port, route, {
+    method, headers: originHeaders, body: JSON.stringify(data)
+  })
+  const snapshot = async path => ({
+    config: await readFile(join(path, '.git', 'config'), 'utf8'),
+    refs: git('-C', path, 'show-ref', '--heads')
+  })
+  const all = async () => Promise.all([snapshot(a), snapshot(b), readFile(modelsConfPath, 'utf8')])
+  const original = await all()
+  const save = { scope: 'local', role: 'builder', agent: 'codex', model: 'fixture-b', effort: 'high' }
+  const clear = { scope: 'local', role: 'builder' }
+  const remove = { branch: 'fixture-only', headSha: tip, confirmed: true }
+  const wtA = (await httpRequest(ui.port, `/api/repos/${repoA.id}/worktrees`)).json.worktrees[0].id
+
+  for (const [method, route, body, status] of [
+    ['PUT', '/api/config', save, 404],
+    ['DELETE', `/api/repos/${'0'.repeat(32)}/config`, clear, 404],
+    ['PUT', prefix + '/config', { ...save, repoId: repoA.id }, 400],
+    ['DELETE', prefix + '/config', { ...clear, worktreeId: wtA }, 404],
+    ['PUT', prefix + '/config', { ...save, scope: 'worktree' }, 400],
+    ['POST', prefix + '/hygiene/delete-branch', { ...remove, path: a }, 400],
+    ['POST', prefix + '/hygiene/delete-branch?repo=' + repoA.id, remove, 400]
+  ]) {
+    assert.equal((await send(method, route, body)).status, status, `${method} ${route}`)
+    assert.deepEqual(await all(), original)
+  }
+  await register([row(a)])
+  assert.equal((await send('PUT', prefix + '/config', { ...save, scope: 'models.conf' })).status, 409)
+  assert.deepEqual(await all(), original)
+  await writeFile(inventory, '{unavailable')
+  assert.equal((await send('POST', prefix + '/hygiene/delete-branch', remove)).status, 409)
+  assert.deepEqual(await all(), original)
+  await register()
+  const cfg = await send('PUT', prefix + '/config', save)
+  assert.equal(cfg.status, 200, cfg.text)
+  assert.equal(cfg.json.config.modelsConfPath, modelsConfPath)
+  assert.equal(git('-C', b, 'config', '--local', '--get', 'mergecraft.builder'), 'codex/fixture-b/high')
+  assert.deepEqual(await snapshot(a), original[0])
+  assert.equal((await send('DELETE', prefix + '/config', clear)).status, 200)
+  assert.deepEqual(await all(), original)
+  assert.equal((await send('POST', prefix + '/hygiene/delete-branch', remove)).status, 200)
+  assert.deepEqual(await snapshot(a), original[0])
+  assert.equal(git('-C', b, 'branch', '--list', 'fixture-only'), '')
+
+  await rename(b, join(root, 'original-B'))
+  git('clone', '-q', '--no-local', a, b)
+  const replacement = await all()
+  assert.equal((await send('PUT', prefix + '/config', save)).status, 409)
+  assert.deepEqual(await all(), replacement)
+  const freshList = await httpRequest(ui.port, '/api/repos')
+  assert.equal(freshList.json.launchId, repoA.id)
+  assert.equal(freshList.json.repos[1].root, b)
+  assert.notEqual(freshList.json.repos[1].id, repoB.id)
+  assert.equal((await send('DELETE', prefix + '/config', clear)).status, 404)
+  assert.deepEqual(await all(), replacement)
+})
 
 test('role writes reject invalid requests and persist with CLI-compatible scope precedence', async t => {
   const { root, repo, fixtureGit, request, ui } = await controlFixture(t)
@@ -1046,12 +1356,93 @@ test('models.conf updates the effective assignment while preserving unrelated by
   const { modelsConfPath, request } = await controlFixture(t)
   const original = '# defaults\r\nBUILDER_AGENT=codex\r\nBUILDER_MODEL=original\r\nBUILDER_MODEL="last" # keep\r\nBUILDER_EFFORT=medium\r\nEXTRA=value\r\n'
   await writeFile(modelsConfPath, original)
-  const update = { scope: 'models.conf', role: 'builder', agent: 'codex', model: 'org/build-v3', effort: 'medium' }
+  const config = await request('/api/config')
+  const update = {
+    scope: 'models.conf', expectedModelsConfPath: config.json.modelsConfPath,
+    role: 'builder', agent: 'codex', model: 'org/build-v3', effort: 'medium'
+  }
   assert.equal((await request('/api/config', 'PUT', { ...update, role: 'lead' })).status, 403)
   const saved = await request('/api/config', 'PUT', update)
   assert.equal(saved.status, 200)
   assert.equal(saved.json.config.roles.find(role => role.role === 'builder').model, 'org/build-v3')
   assert.equal(await readFile(modelsConfPath, 'utf8'), original.replace('"last"', 'org/build-v3'))
+})
+
+test('T4 Worktree clear is empty when only the Repository scope is configured', async t => {
+  const { repo, fixtureGit, request } = await controlFixture(t)
+  fixtureGit('-C', repo, 'config', '--local', 'mergecraft.builder', 'codex/repository/high')
+  const before = await readFile(join(repo, '.git', 'config'))
+  const dashboard = await request('/api/worktrees')
+  const worktreeId = dashboard.json.worktrees[0].id
+
+  const response = await request('/api/config', 'DELETE', { scope: 'worktree', role: 'builder', worktreeId })
+  assert.equal(response.status, 200, response.text)
+  assert.deepEqual(await readFile(join(repo, '.git', 'config')), before)
+  const builder = response.json.config.roles.find(role => role.role === 'builder')
+  assert.equal(builder.scopes.worktree.present, false)
+  assert.equal(builder.scopes.local.raw, 'codex/repository/high')
+})
+
+test('T4 shared models.conf follows live loads and requires the displayed destination on save', async t => {
+  const { root, home, modelsConfPath, request } = await controlFixture(t, { liveDefaults: true })
+  const fallback = await readFile(modelsConfPath, 'utf8')
+  const installedDir = join(home, '.orca')
+  await mkdir(installedDir)
+  const activeInstall = join(installedDir, 'mergecraft')
+  const first = join(root, 'install-one')
+  const second = join(root, 'install-two')
+  const firstConf = join(first, 'models.conf')
+  const secondConf = join(second, 'models.conf')
+  const firstContents = fallback.replace('MODEL=default', 'MODEL=first')
+  const secondContents = fallback.replace('MODEL=default', 'MODEL=second')
+  await mkdir(first)
+  await mkdir(second)
+  await writeFile(firstConf, firstContents)
+  await writeFile(secondConf, secondContents)
+
+  const load = async (path = '/api/config') => {
+    const response = await request(path)
+    assert.equal(response.status, 200, response.text)
+    return response.json
+  }
+  const save = (expectedModelsConfPath) => request('/api/config', 'PUT', {
+    scope: 'models.conf', expectedModelsConfPath,
+    role: 'builder', agent: 'codex', model: 'saved', effort: 'medium'
+  })
+  const original = await load()
+  assert.equal(original.modelsConfPath, modelsConfPath)
+  await symlink(first, activeInstall)
+  const installed = await load()
+  assert.equal(installed.modelsConfPath, firstConf)
+  assert.equal(installed.roles.find(role => role.role === 'builder').model, 'first')
+  assert.equal((await save(original.modelsConfPath)).status, 409)
+  assert.equal(await readFile(modelsConfPath, 'utf8'), fallback)
+
+  const replacement = join(installedDir, 'replacement')
+  await symlink(second, replacement)
+  await rename(replacement, activeInstall)
+  const stale = await save(installed.modelsConfPath)
+  assert.equal(stale.status, 409)
+  assert.match(stale.json.error, /reload/i)
+  assert.equal(await readFile(firstConf, 'utf8'), firstContents)
+  assert.equal(await readFile(secondConf, 'utf8'), secondContents)
+
+  const current = await load()
+  assert.equal(current.modelsConfPath, secondConf)
+  const dashboard = await request('/api/worktrees')
+  const detail = await load(`/api/worktrees/${dashboard.json.worktrees[0].id}/config`)
+  assert.equal(detail.modelsConfPath, secondConf)
+  assert.equal((await save(undefined)).status, 409)
+  assert.equal(await readFile(secondConf, 'utf8'), secondContents)
+  const saved = await save(current.modelsConfPath)
+  assert.equal(saved.status, 200, saved.text)
+  assert.equal(saved.json.config.modelsConfPath, secondConf)
+  assert.equal(await readFile(secondConf, 'utf8'), secondContents.replace('MODEL=second', 'MODEL=saved'))
+  assert.equal(await readFile(firstConf, 'utf8'), firstContents)
+  await rm(activeInstall)
+  assert.equal((await load()).modelsConfPath, modelsConfPath)
+  assert.equal((await save(current.modelsConfPath)).status, 409)
+  assert.equal(await readFile(modelsConfPath, 'utf8'), fallback)
 })
 
 test('Guides serves only bundled guide names and refuses symlinked documents', async t => {

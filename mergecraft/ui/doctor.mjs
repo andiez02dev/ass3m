@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { HttpError, WORKTREE_COLLATOR, discoverRepo } from './flow.mjs'
+import { HttpError, WORKTREE_COLLATOR } from './flow.mjs'
 
 const run = promisify(execFile)
 const UI_DIR = dirname(fileURLToPath(import.meta.url))
@@ -291,17 +291,16 @@ async function listMergedLocalBranches(cwd, env) {
   }
 }
 
-export async function inspectDoctor(cwd, options = {}) {
+export async function inspectDoctor(repo, options = {}) {
   const env = options.env || process.env
   const homeDir = env.HOME || homedir()
-  const repo = await discoverRepo(cwd)
 
   const [installLinks, clis, plugin, hostStatus, merged] = await Promise.all([
     inspectInstallLinks(homeDir),
     inspectCliBinaries(env),
     inspectTrackerPlugin(repo.root),
     trackerHostStatus(env),
-    listMergedLocalBranches(cwd, env)
+    listMergedLocalBranches(repo.root, env)
   ])
 
   return {
@@ -338,20 +337,21 @@ function validateBranchNameSyntax(branch) {
   }
 }
 
-export async function deleteMergedLocalBranch(cwd, body, env) {
+export async function deleteMergedLocalBranch(repo, body, beforeWrite) {
   const { branch, headSha, confirmed } = body
+  const env = repo.env
   validateBranchNameSyntax(branch)
   if (confirmed !== true || typeof headSha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headSha)) {
     throw new HttpError(400, 'Confirm the selected branch and its tip before deleting')
   }
 
-  const repo = await discoverRepo(cwd)
-  const merged = await listMergedLocalBranches(cwd, env)
+  const merged = await listMergedLocalBranches(repo.root, env)
   const candidate = merged.branches.find(item => item.name === branch)
   if (!candidate) throw new HttpError(409, 'Branch is missing or no longer merged into main')
   if (candidate.checkedOut) throw new HttpError(409, 'Branch is checked out in a worktree')
   if (candidate.headSha !== headSha) throw new HttpError(409, 'Branch tip changed. Run checks and confirm again.')
 
+  await beforeWrite()
   try {
     await run('git', ['-C', repo.root, 'branch', '-d', '--', branch], {
       env, timeout: 3000

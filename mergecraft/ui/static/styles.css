@@ -218,6 +218,32 @@ button:disabled {
   white-space: nowrap;
 }
 
+.repo-picker {
+  min-height: 32px;
+  max-width: min(32vw, 25rem);
+  padding: 3px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-card);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+
+.repo-unavailable {
+  margin: 24px auto;
+  padding: 0 16px;
+}
+
+.write-destination {
+  display: block;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .toolbar-btn {
   display: inline-flex;
   align-items: center;
@@ -1685,6 +1711,7 @@ html[data-theme="light"] .theme-icon-sun {
   margin: 0;
   font-size: 13.5px;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .confirm-actions {
@@ -1777,6 +1804,7 @@ html[data-theme="light"] .theme-icon-sun {
 .scope-precedence summary { cursor: pointer; width: fit-content; }
 .scope-precedence p { margin-bottom: 0; }
 .models-diff { border-top: 1px solid var(--border-subtle); display: grid; gap: 8px; padding-top: 12px; }
+#models-unavailable-drafts { overflow-wrap: anywhere; }
 .models-diff code { background: var(--bg-elevated); border-radius: 4px; padding: 2px 6px; overflow-wrap: anywhere; }
 .models-diff code:last-child { color: var(--accent); background: var(--accent-soft); }
 .guides-layout { grid-template-columns: minmax(210px, .31fr) minmax(0, 1fr); align-items: start; gap: 24px; }
@@ -1850,11 +1878,12 @@ html[data-theme="light"] .theme-icon-sun {
   .mobile-only, .mobile-brand, .mobile-brand-title, .bottom-label { display: inline-flex; }
   .rail-brand, .rail-label, .rail-endpoint, .repo-icon, .topbar-sep, #current-view, .btn-label, #refresh-btn { display: none; }
 
-  .topbar { height: 65px; margin: 0; padding: 0 16px; }
+  .topbar { min-height: 72px; height: auto; margin: 0; padding: 6px 16px; }
   .topbar-context { align-items: flex-start; flex-direction: column; gap: 0; }
   .mobile-brand { width: 29px; height: 29px; }
   .mobile-brand-title { font-weight: 700; font-size: 18px; }
   .repo-badge { font-size: 12px; font-weight: 400; color: var(--text-muted); max-width: 48vw; }
+  .repo-picker { max-width: 48vw; min-height: 34px; }
   .topbar-right { gap: 4px; }
   .topbar .toolbar-btn { min-width: 44px; }
   .sse-pill { padding-inline: 6px; }
