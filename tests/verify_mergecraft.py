@@ -1626,11 +1626,12 @@ missing_evidence_fields = [
 ]
 assert not missing_evidence_fields, ('acceptance and handoff evidence fields', missing_evidence_fields)
 
+# Check stable fields and IDs here. The walkthrough checks reconciliation ownership and timing.
 evidence_roles = {
-    'lead': ['Acceptance', 'UNVERIFIED', 'settled handoff'],
+    'lead': ['Acceptance', 'UNVERIFIED'],
     'builder': ['A-IDs', 'Build log', 'UNVERIFIED'],
-    'tester': ['A-ID', 'T-ID', 'original report'],
-    'reviewer': ['A-ID', 'original evidence', 'blocking finding'],
+    'tester': ['A-ID', 'T-ID'],
+    'reviewer': ['A-ID'],
 }
 for name, fields in evidence_roles.items():
     for field in fields:
