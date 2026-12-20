@@ -1608,6 +1608,50 @@ hand_set = [n for n, t in texts.items() if re.search(r'Status: (building|built|r
 assert not hand_set, ('status set by hand instead of ass3m set-status', hand_set)
 print('PASS: AGENTS.md points to role files, hand-offs start with them, each moved rule lives in one file')
 
+# Acceptance and the request templates are the handoff interface for linked evidence.
+plan_template = texts['agents/mergecraft/plan.template.md']
+acceptance = plan_template.split('## Acceptance\n', 1)[1].split('\n## ', 1)[0]
+builder_request = texts['agents/mergecraft/builder-request.template.md']
+plan_check, build_request = builder_request.split('Files allowed to change:', 1)
+assert 'A-ID' not in plan_check, 'plan-check requests end before the build evidence mapping'
+evidence_fields = [
+    ('Acceptance index', acceptance, ['A1', 'T1', 'Result', 'Tested SHA', 'Evidence', 'Scope or gap', 'UNVERIFIED']),
+    ('Builder request', build_request, ['A-ID', 'T-ID']),
+    ('Tester request', texts['agents/mergecraft/tester-request.template.md'], ['A-ID', 'T-ID', 'Previous report:']),
+    ('Reviewer request', texts['agents/mergecraft/reviewer-request.template.md'],
+     ['Acceptance', 'A-ID', 'Head SHA:', 'Builder evidence:', 'Tester report:']),
+]
+missing_evidence_fields = [
+    (label, field) for label, text, fields in evidence_fields for field in fields if field not in text
+]
+assert not missing_evidence_fields, ('acceptance and handoff evidence fields', missing_evidence_fields)
+
+evidence_roles = {
+    'lead': ['Acceptance', 'UNVERIFIED', 'settled handoff'],
+    'builder': ['A-IDs', 'Build log', 'UNVERIFIED'],
+    'tester': ['A-ID', 'T-ID', 'original report'],
+    'reviewer': ['A-ID', 'original evidence', 'blocking finding'],
+}
+for name, fields in evidence_roles.items():
+    for field in fields:
+        assert field in texts[f'agents/mergecraft/{name}.md'], ('role evidence guidance', name, field)
+review_checks, review_limits = texts['agents/mergecraft/review.template.md'].split('Limitations:\n', 1)
+assert re.search(r'^- Run by reviewer:.*A-ID', review_checks, re.M)
+assert 'A-ID/T-ID' in review_limits
+
+handoffs = (REPO / 'docs/handoffs.md').read_text()
+retrospective = handoffs.split('## AND-14 retrospective\n', 1)[1]
+assert '(https://github.com/andiez02dev/ass3m/pull/17)' in retrospective
+source_notes = retrospective.split('### AND-14 source notes\n', 1)[1]
+note_targets = set(re.findall(r'\]\(#([a-z0-9-]+)\)', retrospective))
+note_headings = set(re.findall(r'^#### (.+)$', source_notes, re.M))
+assert note_targets and note_targets == {heading.lower().replace(' ', '-') for heading in note_headings}
+for report in ['test-report-14.md', 'test-report-15.md', 'review-r2.md']:
+    assert report in source_notes, ('AND-14 source notes', report)
+tracker_row = next(row for row in retrospective.splitlines() if row.startswith('| A1 · T5'))
+assert all(field in tracker_row for field in ['1.4.313', 'PASS', '1.4.312', 'BLOCKED'])
+print('PASS: Acceptance links stable IDs to role evidence and the AND-14 source notes')
+
 # The shared policy supplies naming examples and both READMEs show the names accepted by the CLI.
 policy = texts['agents/mergecraft/commit-policy.md']
 for example in ['fix(invites): reject a second pending invite (FNX-60)',

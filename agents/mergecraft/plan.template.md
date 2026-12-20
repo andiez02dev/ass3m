@@ -30,10 +30,22 @@ Rewrite safety: <remote/sharing evidence, target commits, preserved previous-rev
 - [ ] `path/to/file` — <what changes>
 
 ## Acceptance
-- [ ] <observable result>
+For multiple cases or rounds, put an evidence index here. Use `- [ ] <observable result>` for a single straightforward check. Add the index if a later round needs it.
+
+| ID and observable outcome | Result | Tested SHA | Evidence | Scope or gap |
+| --- | --- | --- | --- | --- |
+| A1 · <observable result> | UNVERIFIED | none | none | T1 pending |
+
+Give each outcome a stable A-ID and list its T-IDs or named Verify commands in the row. Keep those IDs when reordering or correcting evidence. Keep a retired row with its original links and the reason it no longer applies. Give each new outcome a new ID.
+
+Use PASS, FAIL, BLOCKED with a reason, or UNVERIFIED for missing evidence. Use `none` where no run or source exists. Link any recorded blocker. When a row spans cases or hosts, label each result, SHA and source by subset so a PASS for one subset leaves other gaps visible.
+
+Record the full tested SHA and use paths relative to this plan. For example, `[test-report-3.md, T1](test-report-3.md#cases)` points to case T1 under a Cases heading, and `[plan.md, Build log, A1 run 2](#build-log)` points to the Build log entry labeled A1 run 2. Keep the path and locator visible in the link text. Leave detailed output in the source.
+
+For older evidence, retain the original result, full SHA and source. State the subset it covers, the candidate SHA and why it still applies. Mark affected or uncertain coverage UNVERIFIED until rechecked. A prior verdict stays with its original SHA, and full Verify still runs on the final HEAD.
 
 ## Test cases
-1. <case and expected result>
+1. <T1 (A1): case and expected result, for plans with an index>
 
 Use `none — <reason>` when there are no cases.
 

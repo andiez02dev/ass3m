@@ -16,8 +16,9 @@ Optional suggestions:
 - <non-blocking, or none>
 
 Checks:
-- Reused Builder evidence: <tested SHA, command, exit code, pass/fail, log>
-- Run by reviewer: <command> → <exit code, pass/fail, log>
+- Reused Builder evidence: <A-ID or single check, tested SHA, command, exit code, pass/fail, exact log entry>
+- Reused QA evidence: <A-ID/T-ID, original tested SHA and report/case, covered subset and why it applies to this HEAD, or none>
+- Run by reviewer: <A-ID or single check, command> → <exit code, pass/fail, log>
 
 Limitations:
-- <what was not verified>
+- <A-ID/T-ID, unresolved gap, affected scope and source, or none>

@@ -13,4 +13,6 @@ Previous report: <report-path or none>
 
 ## Cases
 
-1. <case or reported bug, steps, and expected result>
+1. <T-ID and applicable A-ID, steps, expected result and environment for this case>
+
+For a partial rerun, list the T-IDs to run and identify the untouched cases in Previous report. For standalone reproduction, describe the reported bug, steps and expected result without a plan or A-ID.
