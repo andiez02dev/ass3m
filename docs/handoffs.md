@@ -11,6 +11,14 @@
 
 Follow the [Tech Lead guide](../agents/mergecraft/lead.md) for dispatch and consent, the [Builder guide](../agents/mergecraft/builder.md) for Verify, the [QA Tester guide](../agents/mergecraft/tester.md) for case evidence and the [Code Reviewer guide](../agents/mergecraft/reviewer.md) for review publication.
 
+## Acceptance evidence
+
+The Tech Lead seeds Acceptance with stable A-IDs and UNVERIFIED rows for multiple cases or rounds. The Builder maps the Build log to those IDs and updates its rows while building. QA records the requested cases and their original evidence in the numbered test report. The Code Reviewer or Tech Lead checks the candidate against those sources and records the verdict and limitations in the review report. The Tech Lead reconciles Acceptance once writers have settled, on resume, before review and before preparing a PR.
+
+In `.flow/plan.md`, write `[plan.md, Build log, A1 run 2](#build-log)` when the entry is labeled A1 run 2. Write `[test-report-3.md, T2](test-report-3.md#cases)` when that sibling report has a Cases heading and a T2 label. A file-aware Markdown viewer can follow the links. In the built-in inspector, use the visible filename and locator to open the corresponding document and find the entry.
+
+When QA and review overlap, the Tech Lead waits for required evidence or calls out the pending coverage in the request. Missing required coverage blocks PASS unless independently verified on that HEAD. When both roles settle, reconcile their reports with the clean checkout. After a partial rerun, link each untouched case to the report that ran it and retain the original SHA and applicable subset.
+
 ## Find the current state
 
 Run `git rev-parse HEAD` and `git status --porcelain=v1 --untracked-files=all`. Only live Git identifies the current commit and checkout state. A report or Build log records the SHA it observed and cannot reveal an unrecorded amend.
@@ -67,4 +75,34 @@ Numbered paths use positive ASCII decimal rounds without leading zeros. Count ev
 
 Use the keys with `ass3m model` and `ass3m start`, `MERGECRAFT_<ROLE>`, `git config mergecraft.<role>` and `models.conf`. Keep role filenames, pane titles, request first lines and `Role:` fields in their existing formats. Review reports still use `Review type: Lead` or `Review type: Reviewer`; QA and review report paths keep their exact spelling.
 
-Per-criterion evidence is tracked in AND-15.
+## AND-14 retrospective
+
+[PR 17](https://github.com/andiez02dev/ass3m/pull/17) recorded a review of `75c02d60f082a8484c53e00da5f2147d7a20039a`. The merge commit was `d229a93a7bde3cf72cb90da896dc0ed250873b34`.
+
+| ID and outcome | Result | Tested SHA | Evidence and scope |
+| --- | --- | --- | --- |
+| A1 · T5 tracker panel and status | Orca 1.4.313 PASS. Live Orca 1.4.312 BLOCKED. | 1.4.313 used `75c02d60f082a8484c53e00da5f2147d7a20039a`. 1.4.312 has no tested SHA. | [Tracker coverage and blocked host](#tracker-coverage-and-blocked-host) |
+| A2 · T1/T2 install and restore | PASS | `75c02d60f082a8484c53e00da5f2147d7a20039a` | [Install and restore coverage](#install-and-restore-coverage) includes fresh link and copy installs, upgrade, repeat install and selected restore. |
+| A3 · T2/T3 relink recovery | PASS for relink stages, permissions and occupants in the earlier run. PASS for interruption and pending relink at PR HEAD. | Earlier run `5955574d2c13d29847667c28be63ad91bf444357`. PR HEAD `75c02d60f082a8484c53e00da5f2147d7a20039a`. | [Relink recovery coverage](#relink-recovery-coverage) explains which evidence was reused and which checks ran at PR HEAD. |
+
+Report 15 and review round 2 recorded overall PASS. The live 1.4.312 host gap remains visible with that [historical verdict](#historical-verdict). This retrospective presents the recorded results. Current QA aggregation applies to the cases required for each current run.
+
+### AND-14 source notes
+
+The pilot's `plan.md` lines 60–62 and 80–84 map the acceptance and case IDs. These notes record archive member names and line numbers. Access to the original reports requires the retained private archive.
+
+#### Tracker coverage and blocked host
+
+`test-report-15.md` lines 39 and 46 record the Orca 1.4.313 result and the live 1.4.312 gap. `review-r2.md` line 27 records the limitation.
+
+#### Install and restore coverage
+
+`test-report-15.md` lines 12–14 record the install and restore checks at PR HEAD, including upgrade from `c2b568ef29be71a371a7ab73b4d0d5297b95c9bb`.
+
+#### Relink recovery coverage
+
+`test-report-14.md` lines 13–14 and 24–27 cover relink stages, permissions and occupants at the earlier SHA. The modes and blobs of `install.sh`, `bin/ass3m`, `bin/mergecraft` and `mergecraft/models.conf` were identical at that SHA and PR HEAD. `test-report-15.md` lines 14–16 and 52 record the interruption and pending relink checks at PR HEAD.
+
+#### Historical verdict
+
+`review-r2.md` lines 4–6 and 22–23 record the overall PASS and report context. Whether 1.4.312 was required or waived is unverified.

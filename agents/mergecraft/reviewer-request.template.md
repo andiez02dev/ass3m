@@ -15,11 +15,12 @@ Report: .flow/review-r<n>.md
 
 ## Scope and acceptance
 - <files/features, acceptance to check>
+- <path and section for Acceptance, applicable A-IDs or single check, known coverage gaps and older evidence claims to challenge>
 - <later rounds: findings to confirm, new diff, related impact>
 
 ## Verify
-Builder evidence: <tested HEAD, Build log and raw log paths, commands, exit codes, environment and any deviations>
-Tester report: <path or none>
+Builder evidence: <tested HEAD, exact Build log entries and original raw log paths, commands, exit codes, environment and any deviations>
+Tester report: <current and original report paths with case locators, or none>
 
 Additional Reviewer checks (risk-focused checks and any missing/invalid checks; explain each choice):
 ```sh

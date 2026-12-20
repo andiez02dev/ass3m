@@ -31,10 +31,12 @@ Tested SHA: <full tested commit SHA>
 Result: <PASS, FAIL or BLOCKED>
 ```
 
-Start the body with a `##` heading. Include the tested SHA, mode, and environment, including what was real and what was faked. Use this table for the cases and link to evidence where available. For a partial rerun, cite the Previous report from the request and list the untouched cases whose results still stand, with their individual results and original tested SHA. Supersede a case only with applicable new evidence or a stated reason it no longer applies.
+Start the body with a `##` heading. Include the tested SHA, mode, and actual environment, including what was real and what was faked. Use this table for the cases. Include the requested T-ID and any A-ID in each case label and link to evidence where available. For a blocked case without a run, record the reason and the absence of a tested SHA for that subset.
 
 | Case | Expected | Actual | Result | Evidence |
 | --- | --- | --- | --- | --- |
+
+For a partial rerun, cite the Previous report from the request and list the untouched cases whose results still stand, with their individual results, original tested SHA, original report and case locator, and the scope and environment for which the result still applies. Follow citations back to the report that ran the case. Supersede a case only with applicable new evidence or a stated reason it no longer applies. Write only your own numbered report and its evidence. The Lead reconciles Acceptance.
 
 Compute the header result across all applicable cases, including untouched cases. Use `FAIL` if any failed, otherwise `BLOCKED` if any are blocked or lack evidence, otherwise `PASS` only if all passed. Finish with the same overall result and what was not tested. If the run was invalidated, explain why and omit the result header.
 For `reproduce`, use `FAIL` if the bug occurs on the requested SHA, `PASS` if it does not, and `BLOCKED` if you could not determine the result.

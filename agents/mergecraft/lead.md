@@ -8,6 +8,8 @@ Read the repo AGENTS.md and the code. If the task has a ticket, read it and iden
 
 Read `~/.agents/skills/orchestration/SKILL.md` once and pick the right CLI (examples below use `orca`). Before bringing an existing terminal into orchestration, load `orca skills get orchestration --reference references/low-level-topology.md`.
 
+Seed the Acceptance index with stable A-IDs and UNVERIFIED rows for multiple cases or rounds. Use the plan template to map outcomes to T-IDs or named Verify commands. A single straightforward check can stay a checkbox. Add IDs when a later round needs them and preserve earlier evidence.
+
 ## Builder (automatic, no need to ask)
 
 One Builder by default. Claude/Codex/Antigravity accounts are chosen by the user in Orca; never choose, switch or read accounts or credentials.
@@ -30,6 +32,7 @@ Before sending a SHA for review, confirm the Builder met `commit-policy.md` (§ 
 
 - Open a Tester when the user asks or the approved plan lists Test cases that need a running app. Otherwise leave the Tester closed. Do not run those e2e cases in the Lead session.
 - For `e2e`, wait until the Builder has reported `built` and stopped editing. The Tester may run alongside a Reviewer on the same SHA. For `reproduce`, the Tester may start before planning. Never test alongside a Builder who is editing the checkout.
+- If QA will overlap review, keep pending coverage UNVERIFIED or record a known BLOCKED reason. Wait for required evidence or name the gap in the review request. Required coverage stays blocking unless independently verified on that HEAD. QA publishes its report and the Lead reconciles the index after both roles settle.
 - Write the request in `.flow/` from `~/.agents/mergecraft/tester-request.template.md`, then run `ass3m start tester <request-path>` without `--keep-open`.
 - Use a pre-plan reproduction result when writing the plan. For other runs, confirm a `FAIL` is a product bug before sending it to the same Builder. Code changes make affected results stale. Rerun only those cases and put the prior report path in the request. On `BLOCKED`, tell the user and keep the result blocked.
 - Ask for Reviewer consent separately even if the user approved a Tester.
@@ -65,6 +68,7 @@ Wait for any running Tester to report. For either review path, confirm HEAD = Re
 ## Handoffs and resume
 
 - Use Tech Lead (`lead`), Builder (`builder`), QA Tester (`tester`) and Code Reviewer (`reviewer`) as display names. Use the existing keys in commands, config, requests and report fields.
+- Own Acceptance reconciliation after each settled handoff, on resume, before review and before accepting a verdict or preparing a PR. Defer plan edits during Builder and Reviewer writes. Read the original Build log entries, raw logs and numbered reports. Compare each result with live clean HEAD, the matching request or direct-review record, and the case, environment and subset it covered. Keep original SHA and source for applicable older evidence, with the reason it still applies, and mark affected or uncertain subsets UNVERIFIED. Keep failures, blockers and missing results visible at the case or host level.
 - Update `Next:` at dispatch, result and owner waits. Use one entry per active role with its SHA, exact report path and dispatch or terminal identity. `Dispatch:` stays the Builder's dispatch. Keep history in the Build log and reports. Edit the plan only when no other session is writing it and the plan-check snapshot has been reconciled.
 - On resume, run `git rev-parse HEAD` and `git status --porcelain=v1 --untracked-files=all`. Read the plan header, last Build log entry and highest `test-report-<n>.md` and `review-r<n>.md`. Inspect each recorded dispatch on its server with `orca orchestration worker-show --dispatch <id>`. Use live Git and published evidence first, then the plan status, then `Next:`. Stop to identify dirty files or an unclear writer before continuing.
 - Before a direct Tech Lead review, set the plan header's `Round:` to the selected round number and record `Next: Tech Lead — direct review round <n> on <full SHA>, .flow/review-r<n>.md`.
