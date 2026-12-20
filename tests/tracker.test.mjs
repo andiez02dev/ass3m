@@ -345,6 +345,12 @@ test('live agent status and focus span tracked worktrees in different repositori
     { terminalId: 'wait', extra: true }, { workspaceId: 'unknown' }, { workspaceId: 'one', extra: true }]) {
     assert.equal((await focus(input)).ok, false)
   }
+  assert.deepEqual(await focus({ workspaceId: 'unknown' }), {
+    ok: false, tone: 'neutral', message: 'That worktree is no longer available.'
+  })
+  assert.deepEqual(await focus({ terminalId: 'unknown' }), {
+    ok: false, tone: 'neutral', message: 'That agent is no longer available.'
+  })
   assert.deepEqual(focusCalls, [])
   assert.deepEqual(opened, [])
   assert.deepEqual(await focus({ workspaceId: 'two' }), { ok: true })
@@ -470,7 +476,9 @@ test('panel actions validate the selected local repository and stop unsafe or du
   assert.equal((await request('plan', { projectId: 'other' })).ok, false)
   selected = 'repo'
   assert.equal((await request('layout')).ok, false)
-  assert.equal((await request('layout', { workspaceId: 'repo' })).ok, false)
+  assert.deepEqual(await request('layout', { workspaceId: 'repo' }), {
+    ok: false, message: 'Layout requires a linked worktree.', tone: 'danger'
+  })
   selected = null
   assert.equal((await request('new', { name: 'FNX-27-fix-panel' })).ok, false)
   selected = 'task'

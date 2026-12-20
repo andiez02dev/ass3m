@@ -177,7 +177,7 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
         cwd = target.repo
         identity = [target.repo, creation.lowerName]
       } else {
-        if (!target.linked) return refused('Open layout requires a linked worktree.')
+        if (!target.linked) return refused('Layout requires a linked worktree.')
         const current = await host.call('terminal.list', { workspaceId: input.workspaceId })
         if (current.truncated) return refused('Orca returned a partial terminal list. Check the worktree before opening a layout.')
         terminals = current.terminals

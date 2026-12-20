@@ -250,8 +250,10 @@ export default async function activate(orca) {
           snapshot.rows.some(row => row.agents?.some(agent => agent.terminalId === input.terminalId))) {
         return focusTerminal(input.terminalId)
       }
-      if (Object.hasOwn(input, 'workspaceId') && typeof input.workspaceId === 'string' &&
-          snapshot.rows.some(row => row.id === input.workspaceId)) {
+      if (Object.hasOwn(input, 'workspaceId') && typeof input.workspaceId === 'string') {
+        if (!snapshot.rows.some(row => row.id === input.workspaceId)) {
+          return { ok: false, tone: 'neutral', message: 'That worktree is no longer available.' }
+        }
         try {
           const { opened } = await orca.host.call('workspace.open', { workspaceId: input.workspaceId })
           if (opened) return { ok: true }
