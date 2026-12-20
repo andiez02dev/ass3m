@@ -1,6 +1,8 @@
 import { escapeHtml, renderMarkdown } from './markdown.js'
 
 const THEME_STORAGE_KEY = 'mergecraft-ui-theme'
+const SECTION_NAMES = new Set(['worktrees', 'models', 'guides', 'doctor'])
+const pageReads = new AbortController()
 const TAB_ORDER = ['plan', 'reviews', 'tests', 'config']
 const AGENT_OPTIONS = ['claude', 'codex', 'antigravity']
 const EFFORT_OPTIONS = ['low', 'medium', 'high', 'xhigh', 'minimal', 'max', 'none']
@@ -24,6 +26,11 @@ const CSRF_TOKEN = document.querySelector('meta[name="mc-csrf"]')?.getAttribute(
 
 const state = {
   repo: null,
+  repos: new Map(),
+  leaving: false,
+  repoReady: false,
+  refreshQueued: false,
+  disconnectStream: null,
   worktrees: [],
   selectedWorktreeId: null,
   activeSection: 'worktrees',
@@ -76,6 +83,10 @@ const dom = {
   viewName: document.getElementById('current-view'),
   navButtons: [...document.querySelectorAll('[data-nav-section]')],
   repoName: document.getElementById('repo-name'),
+  repoPicker: document.getElementById('repo-picker'),
+  layout: document.getElementById('console-layout'),
+  unavailable: document.getElementById('repo-unavailable'),
+  unavailableMessage: document.getElementById('repo-unavailable-message'),
   ssePill: document.getElementById('sse-pill'),
   sseLabel: document.getElementById('sse-label'),
   refreshBtn: document.getElementById('refresh-btn'),
@@ -138,6 +149,7 @@ const dom = {
   modelsPreviewCode: document.getElementById('models-preview-code'),
   modelsDiscardBtn: document.getElementById('models-discard-btn'),
   modelsSaveBtn: document.getElementById('models-save-btn'),
+  modelsSaveTarget: document.getElementById('models-save-target'),
 
   guideSearch: document.getElementById('guide-search'),
   guideSelect: document.getElementById('guide-select'),
@@ -260,10 +272,39 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
 }
 
+function scopedApi(path) {
+  return `/api/repos/${state.repo.id}${path}`
+}
+
+function fetchRepoJson(path) {
+  return fetchJson(scopedApi(path))
+}
+
+function repoDestination() {
+  return `${state.repo.label} · ${state.repo.root}`
+}
+
+function updatePickerState() {
+  dom.repoPicker.disabled = state.leaving || state.modelsEditor.busy || state.doctor.busy || state.repos.size === 0
+}
+
+function renderEvidence(markdown, assetBaseUrl) {
+  const rendered = document.createElement('template')
+  rendered.innerHTML = renderMarkdown(markdown, { assetBaseUrl })
+  for (const el of rendered.content.querySelectorAll('a[href], img[src]')) {
+    const attr = el.tagName === 'A' ? 'href' : 'src'
+    const path = el.getAttribute(attr)
+    const asset = /^\/api(?:\/repos\/[a-f0-9]{32})?\/(worktrees\/[^/]+\/assets\/.+)$/.exec(path)
+    if (asset) el.setAttribute(attr, scopedApi('/' + asset[1]))
+  }
+  return rendered.innerHTML
+}
+
 async function fetchJson(url) {
   const res = await fetch(url, {
     headers: { Accept: 'application/json' },
-    cache: 'no-store'
+    cache: 'no-store',
+    signal: pageReads.signal
   })
   if (!res.ok) {
     let msg = `HTTP ${res.status}`
@@ -273,13 +314,14 @@ async function fetchJson(url) {
     } catch {
       // Ignore parse failure
     }
-    throw new Error(msg)
+    throw Object.assign(new Error(msg), { status: res.status })
   }
   return res.json()
 }
 
-async function mutateJson(url, method, payload) {
-  const res = await fetch(url, {
+async function mutateJson(path, method, payload) {
+  if (!state.repoReady || state.leaving) throw new Error('Repository is unavailable.')
+  const res = await fetch(scopedApi(path), {
     method,
     headers: {
       Accept: 'application/json',
@@ -318,8 +360,8 @@ function setFeedbackBanner(el, tone, message) {
 }
 
 /* Top-Level Section Navigation */
-function switchSection(sectionName) {
-  if (!dom.sections[sectionName]) return
+function switchSection(sectionName, load = true) {
+  if (!SECTION_NAMES.has(sectionName) || state.leaving) return
   const changed = state.activeSection !== sectionName
   state.activeSection = sectionName
   if (changed) document.getElementById('main-stage').scrollTop = 0
@@ -339,6 +381,7 @@ function switchSection(sectionName) {
     .querySelector('.rail-label').textContent
   dom.globalError.hidden = true
   if (sectionName === 'worktrees') setMobileDetail(false)
+  if (!load || !state.repoReady) return
 
   if (sectionName === 'worktrees') {
     loadActiveTabDetail()
@@ -492,7 +535,7 @@ function freshnessText(freshness) {
 }
 
 async function loadPlanTab(wt, seq) {
-  const data = await fetchJson(`/api/worktrees/${encodeURIComponent(wt.id)}/plan`)
+  const data = await fetchRepoJson(`/worktrees/${encodeURIComponent(wt.id)}/plan`)
   if (seq !== state.detailSeq) return
 
   if (data.invalid) {
@@ -518,7 +561,7 @@ async function loadPlanTab(wt, seq) {
   const truncBanner = data.truncated
     ? '<div class="alert-banner alert-warn">Plan display truncated at 512 KiB safety limit.</div>'
     : ''
-  const assetBaseUrl = `/api/worktrees/${encodeURIComponent(wt.id)}/assets`
+  const assetBaseUrl = scopedApi(`/worktrees/${encodeURIComponent(wt.id)}/assets`)
 
   const boundary = data.markdown.search(/^## /m)
   const header = (boundary === -1 ? data.markdown : data.markdown.slice(0, boundary))
@@ -528,7 +571,7 @@ async function loadPlanTab(wt, seq) {
     ${truncBanner}
     <article class="doc-card">
       <code class="document-path">.flow/plan.md</code>
-      <div class="markdown-body">${renderMarkdown(content, { assetBaseUrl })}</div>
+      <div class="markdown-body">${renderEvidence(content, assetBaseUrl)}</div>
       <footer class="inspector-foot">
         <code>Base &nbsp;${escapeHtml(meta.baseBranch || '—')}</code>
         <code>Round &nbsp;${escapeHtml(String(meta.round ?? '—'))}</code>
@@ -540,7 +583,7 @@ async function loadPlanTab(wt, seq) {
 }
 
 async function loadReviewsTab(wt, seq) {
-  const listing = await fetchJson(`/api/worktrees/${encodeURIComponent(wt.id)}/reviews`)
+  const listing = await fetchRepoJson(`/worktrees/${encodeURIComponent(wt.id)}/reviews`)
   if (seq !== state.detailSeq) return
 
   if (!listing.rounds || listing.rounds.length === 0) {
@@ -567,19 +610,19 @@ async function loadReviewsTab(wt, seq) {
   let reportHtml = ''
   let reportMeta = listing.rounds.find(r => r.name === chosenName) || listing.rounds[0]
   try {
-    const detail = await fetchJson(
-      `/api/worktrees/${encodeURIComponent(wt.id)}/reviews/${encodeURIComponent(chosenName)}`
+    const detail = await fetchRepoJson(
+      `/worktrees/${encodeURIComponent(wt.id)}/reviews/${encodeURIComponent(chosenName)}`
     )
     if (seq !== state.detailSeq) return
     reportMeta = detail
     const truncBanner = detail.truncated
       ? '<div class="alert-banner alert-warn">Review report display truncated at 512 KiB.</div>'
       : ''
-    const assetBaseUrl = `/api/worktrees/${encodeURIComponent(wt.id)}/assets`
+    const assetBaseUrl = scopedApi(`/worktrees/${encodeURIComponent(wt.id)}/assets`)
     reportHtml = `
       ${truncBanner}
       <article class="doc-card">
-        <div class="markdown-body">${renderMarkdown(detail.markdown, { assetBaseUrl })}</div>
+        <div class="markdown-body">${renderEvidence(detail.markdown, assetBaseUrl)}</div>
       </article>
     `
   } catch (err) {
@@ -620,12 +663,12 @@ async function loadReviewsTab(wt, seq) {
 }
 
 async function loadTestsTab(wt, seq) {
-  const listing = await fetchJson(`/api/worktrees/${encodeURIComponent(wt.id)}/tests`)
+  const listing = await fetchRepoJson(`/worktrees/${encodeURIComponent(wt.id)}/tests`)
   if (seq !== state.detailSeq) return
 
   const reports = listing.reports || []
   const images = listing.images || []
-  const assetBaseUrl = `/api/worktrees/${encodeURIComponent(wt.id)}/assets`
+  const assetBaseUrl = scopedApi(`/worktrees/${encodeURIComponent(wt.id)}/assets`)
 
   let reportSectionHtml = ''
   if (reports.length === 0) {
@@ -648,8 +691,8 @@ async function loadTestsTab(wt, seq) {
 
     let reportBodyHtml = ''
     try {
-      const detail = await fetchJson(
-        `/api/worktrees/${encodeURIComponent(wt.id)}/tests/${encodeURIComponent(chosenName)}`
+      const detail = await fetchRepoJson(
+        `/worktrees/${encodeURIComponent(wt.id)}/tests/${encodeURIComponent(chosenName)}`
       )
       if (seq !== state.detailSeq) return
       const truncBanner = detail.truncated
@@ -664,11 +707,11 @@ async function loadTestsTab(wt, seq) {
         ${truncBanner}
         <article class="doc-card">
           <code class="document-path">.flow/${escapeHtml(chosenName)}</code>
-          <div class="markdown-body">${renderMarkdown(header, { assetBaseUrl })}</div>
+          <div class="markdown-body">${renderEvidence(header, assetBaseUrl)}</div>
           <div class="${failure ? 'alert-banner alert-danger report-failure' : 'report-evidence'}">
             ${failure ? `<strong>${escapeHtml(detail.result.startsWith('FAIL') ? 'Tests failed' : 'Tests blocked')}</strong>`
               : `<span class="badge ${verdictBadgeClass(detail.result)}">${escapeHtml(detail.result)}</span>`}
-            <div class="markdown-body">${renderMarkdown(body, { assetBaseUrl })}</div>
+            <div class="markdown-body">${renderEvidence(body, assetBaseUrl)}</div>
           </div>
           ${images.length ? '<a class="toolbar-btn evidence-link" href="#test-screenshots">Open test evidence</a>' : ''}
           <footer class="inspector-foot">
@@ -757,7 +800,7 @@ async function loadTestsTab(wt, seq) {
 }
 
 async function loadConfigTab(wt, seq) {
-  const cfg = await fetchJson(`/api/worktrees/${encodeURIComponent(wt.id)}/config`)
+  const cfg = await fetchRepoJson(`/worktrees/${encodeURIComponent(wt.id)}/config`)
   if (seq !== state.detailSeq) return
 
   const roles = cfg.roles || []
@@ -922,19 +965,21 @@ function renderModelsScopeBar() {
   const targetWt = state.worktrees.find(w => w.id === targetWorktreeId) || state.worktrees[0] || null
   if (scope === 'worktree') {
     dom.scopeTargetPath.textContent = targetWt
-      ? `${targetWt.name} · ${targetWt.branch || 'HEAD'}`
-      : 'Current worktree'
+      ? `${repoDestination()} · ${targetWt.name} · ${targetWt.path}`
+      : 'Select an available worktree'
     dom.scopeDescription.textContent = 'Writes apply only to the selected worktree via git config --worktree.'
   } else if (scope === 'local') {
-    dom.scopeTargetPath.textContent = `${state.repo?.name || 'repo'} · .git/config`
+    dom.scopeTargetPath.textContent = repoDestination()
     dom.scopeDescription.textContent = 'Writes apply to this repository and all its worktrees via git config --local.'
   } else if (scope === 'global') {
-    dom.scopeTargetPath.textContent = '~/.gitconfig'
-    dom.scopeDescription.textContent = 'Writes apply across all repositories on this machine via git config --global.'
+    dom.scopeTargetPath.textContent = `Machine · ${configData?.machineConfigPath || 'Git settings'}`
+    dom.scopeDescription.textContent = 'Shared across all repositories on this machine.'
   } else {
     dom.scopeTargetPath.textContent = configData?.modelsConfPath || 'models.conf'
-    dom.scopeDescription.textContent = 'Fallback defaults used when environment and Git overrides are absent.'
+    dom.scopeDescription.textContent = 'Shared fallback defaults for all repositories.'
   }
+  const shared = scope === 'global' || scope === 'models.conf'
+  dom.modelsSaveTarget.textContent = (shared ? 'Shared · ' : '') + dom.scopeTargetPath.textContent
 }
 
 function renderModelsPreviewAndControls() {
@@ -999,7 +1044,7 @@ function renderModelsPreviewAndControls() {
 
   dom.modelsPreviewCode.textContent = previewLines.join('\n')
   dom.modelsDiscardBtn.disabled = busy
-  dom.modelsSaveBtn.disabled = busy
+  dom.modelsSaveBtn.disabled = busy || state.modelsEditor.loading || !state.repoReady
 }
 
 function renderModelsTable() {
@@ -1048,7 +1093,8 @@ function renderModelsTable() {
       actionBtns += `<button type="button" class="mini-btn" data-revert-role="${escapeHtml(roleObj.role)}"${locked ? ' disabled' : ''}>Revert</button>`
     }
     if (canClearOverride) {
-      actionBtns += `<button type="button" class="mini-btn" data-clear-role="${escapeHtml(roleObj.role)}"${locked ? ' disabled' : ''}>Clear override</button>`
+      actionBtns += `<button type="button" class="mini-btn" data-clear-role="${escapeHtml(roleObj.role)}"${locked || !state.repoReady ? ' disabled' : ''}>Clear override</button>
+        <span class="write-destination">${escapeHtml(dom.modelsSaveTarget.textContent)}</span>`
     }
 
     return `
@@ -1059,7 +1105,7 @@ function renderModelsTable() {
         </td>
         <td>
           <span class="mobile-only field-label">Agent</span>
-          <select class="form-select${editClass}" data-role-field="agent" data-role="${escapeHtml(roleObj.role)}" aria-label="Agent for ${displayName}"${locked ? ' disabled' : ''}>
+          <select class="form-select${editClass}" autocomplete="off" data-role-field="agent" data-role="${escapeHtml(roleObj.role)}" aria-label="Agent for ${displayName}"${locked ? ' disabled' : ''}>
             ${agentOpts}
           </select>
         </td>
@@ -1068,6 +1114,7 @@ function renderModelsTable() {
           <input
             type="text"
             class="form-input form-mono${editClass}"
+            autocomplete="off"
             data-role-field="model"
             data-role="${escapeHtml(roleObj.role)}"
             value="${escapeHtml(draft.model)}"
@@ -1079,7 +1126,7 @@ function renderModelsTable() {
         </td>
         <td>
           <span class="mobile-only field-label">Effort</span>
-          <select class="form-select${editClass}" data-role-field="effort" data-role="${escapeHtml(roleObj.role)}" aria-label="Effort for ${displayName}"${locked ? ' disabled' : ''}>
+          <select class="form-select${editClass}" autocomplete="off" data-role-field="effort" data-role="${escapeHtml(roleObj.role)}" aria-label="Effort for ${displayName}"${locked ? ' disabled' : ''}>
             ${effortOpts}
           </select>
         </td>
@@ -1132,7 +1179,7 @@ async function loadModelsSection() {
     : ''
 
   try {
-    const cfg = await fetchJson(`/api/config${wtQuery}`)
+    const cfg = await fetchRepoJson(`/config${wtQuery}`)
     if (seq !== state.modelsSeq) return
     state.modelsEditor.configData = cfg
   } catch (err) {
@@ -1148,7 +1195,7 @@ async function loadModelsSection() {
 }
 
 async function saveModelsDraft() {
-  if (state.modelsEditor.busy || state.modelsEditor.loading) return
+  if (!state.repoReady || state.leaving || state.modelsEditor.busy || state.modelsEditor.loading) return
   const { scope, targetWorktreeId, configData, drafts } = state.modelsEditor
   const roles = configData?.roles || []
   const updates = []
@@ -1177,9 +1224,10 @@ async function saveModelsDraft() {
   const saved = { diff: dom.modelsDiff.innerHTML, command: dom.modelsPreviewCode.textContent }
 
   state.modelsEditor.busy = true
+  updatePickerState()
   renderModelsTable()
   try {
-    const res = await mutateJson('/api/config', 'PUT', {
+    const res = await mutateJson('/config', 'PUT', {
       scope,
       worktreeId: targetWorktreeId || undefined,
       updates
@@ -1196,18 +1244,20 @@ async function saveModelsDraft() {
     setFeedbackBanner(dom.modelsFeedback, 'danger', err.message)
   } finally {
     state.modelsEditor.busy = false
+    updatePickerState()
     renderModelsTable()
   }
 }
 
 async function clearScopedRoleOverride(role) {
   const { scope, targetWorktreeId } = state.modelsEditor
-  if (scope === 'models.conf' || state.modelsEditor.busy || state.modelsEditor.loading) return
+  if (!state.repoReady || state.leaving || scope === 'models.conf' || state.modelsEditor.busy || state.modelsEditor.loading) return
 
   state.modelsEditor.busy = true
+  updatePickerState()
   renderModelsTable()
   try {
-    const res = await mutateJson('/api/config', 'DELETE', {
+    const res = await mutateJson('/config', 'DELETE', {
       scope,
       worktreeId: targetWorktreeId || undefined,
       role
@@ -1219,6 +1269,7 @@ async function clearScopedRoleOverride(role) {
     setFeedbackBanner(dom.modelsFeedback, 'danger', err.message)
   } finally {
     state.modelsEditor.busy = false
+    updatePickerState()
     renderModelsTable()
   }
 }
@@ -1448,7 +1499,7 @@ async function loadDoctorSection() {
   const seq = ++state.doctorSeq
   dom.doctorRunBtn.classList.add('is-busy')
   try {
-    const data = await fetchJson('/api/doctor')
+    const data = await fetchRepoJson('/doctor')
     if (seq !== state.doctorSeq) return
     state.doctor.data = data
     renderDoctorView(data)
@@ -1462,10 +1513,12 @@ async function loadDoctorSection() {
 
 /* Safe Branch Deletion Modal */
 function openBranchDeleteModal(branchName, opener) {
+  if (!state.repoReady || state.leaving || state.doctor.busy) return
   const branch = state.doctor.data?.mergedBranches.branches.find(item => item.name === branchName && !item.checkedOut)
   if (!branch) return
   state.doctor.pendingDeleteBranch = branch
   document.getElementById('branch-modal-name').textContent = branch.name
+  document.getElementById('branch-modal-repo').textContent = repoDestination()
   state.doctor.modalOpener = opener || null
   dom.branchModalCmd.textContent = `git branch -d -- ${shellQuote(branch.name)}`
   dom.branchModal.hidden = false
@@ -1489,12 +1542,13 @@ function shellQuote(value) {
 
 async function confirmBranchDelete() {
   const branch = state.doctor.pendingDeleteBranch
-  if (!branch || state.doctor.busy) return
+  if (!state.repoReady || state.leaving || !branch || state.doctor.busy) return
   state.doctor.busy = true
+  updatePickerState()
   dom.branchModalConfirm.disabled = true
   dom.branchModalCancel.disabled = true
   try {
-    await mutateJson('/api/hygiene/delete-branch', 'POST', { branch: branch.name, headSha: branch.headSha, confirmed: true })
+    await mutateJson('/hygiene/delete-branch', 'POST', { branch: branch.name, headSha: branch.headSha, confirmed: true })
     closeBranchDeleteModal()
     setFeedbackBanner(dom.hygieneFeedback, 'success', `Deleted merged local branch '${branch.name}'.`)
     await loadDoctorSection()
@@ -1504,6 +1558,7 @@ async function confirmBranchDelete() {
     setFeedbackBanner(dom.hygieneFeedback, 'danger', err.message)
   } finally {
     state.doctor.busy = false
+    updatePickerState()
     dom.branchModalConfirm.disabled = false
     dom.branchModalCancel.disabled = false
   }
@@ -1511,16 +1566,16 @@ async function confirmBranchDelete() {
 
 /* Dashboard Refresh */
 async function refreshDashboard() {
+  if (state.leaving || !state.repo) return
   if (state.refreshPromise) return state.refreshPromise
   dom.refreshBtn.classList.add('is-busy')
   state.refreshPromise = (async () => {
     try {
-      const payload = await fetchJson('/api/worktrees')
+      const payload = await fetchRepoJson('/worktrees')
       dom.globalError.hidden = true
-      state.repo = payload.repo
+      if (state.leaving) return
+      state.repoReady = true
       state.worktrees = payload.worktrees || []
-      dom.repoName.textContent = payload.repo?.name || 'Repository'
-      dom.repoName.title = payload.repo?.root || ''
 
       const stillExists = state.worktrees.some(wt => wt.id === state.selectedWorktreeId)
       if (!stillExists) {
@@ -1533,10 +1588,13 @@ async function refreshDashboard() {
         setMobileDetail(false)
       }
 
-      if (
-        !state.modelsEditor.targetWorktreeId ||
-        !state.worktrees.some(wt => wt.id === state.modelsEditor.targetWorktreeId)
-      ) {
+      if (!state.modelsEditor.busy && !state.worktrees.some(wt => wt.id === state.modelsEditor.targetWorktreeId)) {
+        if (state.modelsEditor.targetWorktreeId) {
+          state.modelsEditor.drafts.clear()
+          state.modelsEditor.saved = null
+          state.modelsEditor.configData = null
+          state.modelsSeq++
+        }
         state.modelsEditor.targetWorktreeId = state.selectedWorktreeId || state.worktrees[0]?.id || null
       }
 
@@ -1557,11 +1615,20 @@ async function refreshDashboard() {
         }
       }
     } catch (err) {
+      if (state.leaving) return
+      if ([404, 409].includes(err.status)) {
+        showUnavailable('This repository is no longer available.')
+        return
+      }
       dom.globalError.textContent = `Could not refresh worktrees: ${err.message}`
       dom.globalError.hidden = false
     } finally {
       dom.refreshBtn.classList.remove('is-busy')
       state.refreshPromise = null
+      if (state.refreshQueued && !state.leaving) {
+        state.refreshQueued = false
+        refreshDashboard()
+      }
     }
   })()
   return state.refreshPromise
@@ -1569,6 +1636,7 @@ async function refreshDashboard() {
 
 /* Lightbox Modal */
 function openLightbox(images, index, opener) {
+  if (state.leaving) return
   if (!images || images.length === 0) return
   state.lightbox.open = true
   state.lightbox.images = images
@@ -1630,40 +1698,35 @@ function trapFocusInList(event, elements) {
 function connectSse() {
   let es
   try {
-    es = new EventSource('/api/events')
+    es = new EventSource(scopedApi('/events'))
   } catch {
     setSseStatus('offline', 'Offline')
     return
   }
 
-  let sseDebounce = null
+  let sseDebounce
+  state.disconnectStream = () => {
+    clearTimeout(sseDebounce)
+    es.close()
+  }
+
   const scheduleRefresh = () => {
-    if (sseDebounce) clearTimeout(sseDebounce)
+    if (state.leaving || !dom.unavailable.hidden) return
+    setSseStatus('live', 'Live')
+    clearTimeout(sseDebounce)
     sseDebounce = setTimeout(() => {
-      sseDebounce = null
-      refreshDashboard()
+      if (state.leaving) return
+      if (state.refreshPromise) state.refreshQueued = true
+      else refreshDashboard()
     }, 80)
   }
 
-  es.addEventListener('open', () => {
-    setSseStatus('live', 'Live')
-  })
-
-  es.addEventListener('ready', () => {
-    setSseStatus('live', 'Live')
-  })
-
-  es.addEventListener('change', () => {
-    setSseStatus('live', 'Live')
-    scheduleRefresh()
-  })
-
+  es.addEventListener('ready', scheduleRefresh)
+  es.addEventListener('change', scheduleRefresh)
   es.addEventListener('error', () => {
-    if (es.readyState === EventSource.CLOSED) {
-      setSseStatus('offline', 'Offline')
-    } else {
-      setSseStatus('reconnecting', 'Reconnecting')
-    }
+    if (state.leaving) return
+    if (es.readyState === EventSource.CLOSED) setSseStatus('offline', 'Offline')
+    else setSseStatus('reconnecting', 'Reconnecting')
   })
 }
 
@@ -2005,8 +2068,96 @@ document.addEventListener('keydown', event => {
 
 })
 
-/* Boot */
-document.getElementById('local-endpoint').textContent = location.host
-initTheme()
-refreshDashboard()
-connectSse()
+/* Repository selection */
+function hideRepoContent() {
+  dom.layout.hidden = true
+  dom.layout.inert = true
+  dom.branchModal.hidden = true
+  dom.lightbox.hidden = true
+  dom.lightboxImg.removeAttribute('src')
+  state.doctor.pendingDeleteBranch = null
+  state.doctor.modalOpener = null
+  state.lightbox.open = false
+  state.lightbox.opener = null
+  state.detailSeq++
+  state.modelsSeq++
+  state.doctorSeq++
+  state.guidesSeq++
+  state.repoReady = false
+  state.refreshQueued = false
+  state.disconnectStream?.()
+}
+
+function showUnavailable(message) {
+  hideRepoContent()
+  pageReads.abort()
+  dom.repoName.textContent = 'Repository unavailable'
+  dom.repoName.removeAttribute('title')
+  dom.unavailableMessage.textContent = message
+  dom.unavailable.hidden = false
+  setSseStatus('offline', 'Offline')
+  updatePickerState()
+}
+
+dom.repoPicker.addEventListener('change', () => {
+  const next = dom.repoPicker.value
+  const previous = state.repo?.id || ''
+  if (next === previous) return
+  if (!state.repos.has(next) || dom.repoPicker.disabled ||
+      (state.modelsEditor.drafts.size && !window.confirm('Discard unsaved role changes and switch repositories?'))) {
+    dom.repoPicker.value = previous
+    return
+  }
+  state.leaving = true
+  hideRepoContent()
+  pageReads.abort()
+  updatePickerState()
+  location.replace(`/?${new URLSearchParams({ repo: next, section: state.activeSection })}`)
+})
+
+window.addEventListener('pagehide', () => {
+  state.leaving = true
+  hideRepoContent()
+  pageReads.abort()
+})
+window.addEventListener('pageshow', event => {
+  if (event.persisted) location.reload()
+  else if (state.repo) dom.repoPicker.value = state.repo.id
+})
+
+async function boot() {
+  document.getElementById('local-endpoint').textContent = location.host
+  initTheme()
+  const query = new URLSearchParams(location.search)
+  const repoParams = query.getAll('repo')
+  const sectionParams = query.getAll('section')
+  if (sectionParams.length === 1 && SECTION_NAMES.has(sectionParams[0])) switchSection(sectionParams[0], false)
+
+  try {
+    const catalog = await fetchJson('/api/repos')
+    if (state.leaving) return
+    state.repos = new Map(catalog.repos.map(repo => [repo.id, Object.freeze(repo)]))
+    const selected = repoParams.length === 0 ? catalog.launchId : repoParams.length === 1 ? repoParams[0] : ''
+    state.repo = state.repos.get(selected) || null
+    if (!state.repo) dom.repoPicker.add(new Option('Select a repository', '', true, true))
+    for (const repo of state.repos.values()) {
+      dom.repoPicker.add(new Option(`${repo.label} · ${repo.root}`, repo.id))
+    }
+    updatePickerState()
+    if (!state.repo) {
+      showUnavailable('The requested repository is unavailable.')
+      return
+    }
+    dom.repoPicker.value = state.repo.id
+    dom.repoName.textContent = state.repo.label
+    dom.repoName.title = state.repo.root
+    dom.layout.hidden = false
+    dom.layout.inert = false
+    refreshDashboard()
+    connectSse()
+  } catch (err) {
+    if (!state.leaving) showUnavailable(`Could not load repositories: ${err.message}`)
+  }
+}
+
+boot()

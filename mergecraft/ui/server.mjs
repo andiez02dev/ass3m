@@ -1,16 +1,15 @@
 import { spawn } from 'node:child_process'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, realpath } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
-import { deleteRoleConfig, resolveWorktreeConfig, verifyConfigTarget, writeRoleConfig } from './config.mjs'
+import { deleteRoleConfig, resolveModelsConfPath, resolveWorktreeConfig, verifyConfigTarget, writeRoleConfig } from './config.mjs'
 import { deleteMergedLocalBranch, inspectDoctor } from './doctor.mjs'
 import {
   HttpError,
-  discoverRepo,
   listWorktreeReviews,
   listWorktreeTests,
   listWorktrees,
@@ -22,6 +21,7 @@ import {
 } from './flow.mjs'
 import { listGuides, readGuide } from './guides.mjs'
 import { createFlowWatcher } from './watcher.mjs'
+import { createRepoInventory } from './repos.mjs'
 
 const UI_DIR = dirname(fileURLToPath(import.meta.url))
 const STATIC_DIR = join(UI_DIR, 'static')
@@ -40,6 +40,16 @@ const STATIC_ROUTES = new Map([
 const MAX_SSE_CLIENTS = 32
 const SSE_HEARTBEAT_MS = 25000
 const MAX_JSON_BODY_BYTES = 65536
+const UPDATE_FIELDS = ['role', 'agent', 'model', 'effort']
+const CONFIG_PUT_FIELDS = ['scope', 'worktreeId', 'updates', ...UPDATE_FIELDS]
+const CONFIG_DELETE_FIELDS = ['scope', 'worktreeId', 'role', 'roles']
+const BRANCH_DELETE_FIELDS = ['branch', 'headSha', 'confirmed']
+
+function requireBodyFields(body, fields) {
+  if (Object.keys(body).some(key => !fields.includes(key))) {
+    throw new HttpError(400, 'Unexpected request body field')
+  }
+}
 
 function applySecurityHeaders(res, isDynamic = false) {
   res.setHeader('Content-Security-Policy', CONTENT_SECURITY_POLICY)
@@ -191,126 +201,203 @@ export async function createUiServer({
     throw new RangeError(`Invalid port '${port}' (expected integer 0..65535)`)
   }
 
-  const repo = await discoverRepo(cwd)
+  const inventory = await createRepoInventory(cwd, env)
+  const launch = inventory.launch
+  const defaultConfPath = await resolveModelsConfPath({ modelsConfPath, env: launch.env })
+  const confPath = await realpath(defaultConfPath).catch(() => defaultConfPath)
   const csrfToken = randomBytes(32).toString('hex')
   const csrfTokenBuf = Buffer.from(csrfToken, 'utf8')
-  const sseClients = new Set()
+  const streamGroups = new Map()
+  let subscriberCount = 0
   let boundPort = port
   let heartbeatTimer = null
   let closed = false
 
-  function ensureHeartbeat() {
-    if (heartbeatTimer || sseClients.size === 0) return
-    heartbeatTimer = setInterval(() => {
-      for (const client of [...sseClients]) {
-        try {
-          client.write(': keepalive\n\n')
-        } catch {
-          sseClients.delete(client)
-        }
-      }
-      if (sseClients.size === 0 && heartbeatTimer) {
-        clearInterval(heartbeatTimer)
-        heartbeatTimer = null
-      }
-    }, SSE_HEARTBEAT_MS)
-    if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref()
+  function removeSubscriber(group, client) {
+    if (!group.clients.delete(client)) return
+    subscriberCount--
+    if (group.clients.size === 0) {
+      if (streamGroups.get(group.repo.id) === group) streamGroups.delete(group.repo.id)
+      group.watcher.close()
+    }
+    if (!subscriberCount && heartbeatTimer) {
+      clearInterval(heartbeatTimer)
+      heartbeatTimer = null
+    }
   }
 
-  function broadcastChange(payload) {
-    if (closed || sseClients.size === 0) return
-    const frame = `event: change\ndata: ${JSON.stringify(payload)}\n\n`
-    for (const client of [...sseClients]) {
-      try {
-        client.write(frame)
-      } catch {
-        sseClients.delete(client)
-      }
+  function sendFrame(group, client, frame) {
+    try {
+      if (client.write(frame)) return
+    } catch {
+      // A disconnected or stalled client should not hold a slot.
     }
+    removeSubscriber(group, client)
+    client.destroy()
+  }
+
+  function retireGroup(group) {
+    for (const client of group.clients) {
+      removeSubscriber(group, client)
+      client.end()
+    }
+  }
+
+  function ensureHeartbeat() {
+    if (heartbeatTimer) return
+    heartbeatTimer = setInterval(() => {
+      for (const group of streamGroups.values()) {
+        for (const client of group.clients) sendFrame(group, client, ': keepalive\n\n')
+      }
+    }, SSE_HEARTBEAT_MS)
+    heartbeatTimer.unref()
+  }
+
+  function broadcastChange(group, payload) {
+    if (!group || closed || streamGroups.get(group.repo.id) !== group) return
+    const frame = `event: change\ndata: ${JSON.stringify(payload)}\n\n`
+    for (const client of group.clients) sendFrame(group, client, frame)
+  }
+
+  async function subscribe(repo, res) {
+    let group = streamGroups.get(repo.id)
+    if (!group) {
+      group = { repo, clients: new Set(), ready: null }
+      group.watcher = createFlowWatcher({
+        repo, debounceMs, pollIntervalMs,
+        verify: () => inventory.verify(repo),
+        onUnavailable: () => retireGroup(group),
+        onChange: change => broadcastChange(group, change)
+      })
+      streamGroups.set(repo.id, group)
+    }
+    group.clients.add(res)
+    subscriberCount++
+    const cleanup = () => removeSubscriber(group, res)
+    res.once('close', cleanup)
+    res.once('error', cleanup)
+    res.flushHeaders()
+    ensureHeartbeat()
+
+    group.ready ??= group.watcher.start().catch(() => retireGroup(group))
+    await group.ready
+    if (closed || !group.clients.has(res)) return
+    sendFrame(group, res, `event: ready\ndata: ${JSON.stringify({ connectedAt: new Date().toISOString() })}\n\n`)
   }
 
   async function requireWriteGuards(req) {
-    if (req.headersDistinct.host?.length !== 1 || req.headersDistinct.origin?.length !== 1 ||
-        req.headers.origin !== `http://${req.headers.host}`) {
+    if (req.headersDistinct.origin?.length !== 1 || req.headers.origin !== `http://${req.headers.host}`) {
       throw new HttpError(403, 'Forbidden: mutating requests require a matching localhost Origin header')
     }
-    if (!verifyCsrfToken(req.headers['x-mergecraft-token'], csrfTokenBuf)) {
+    if (req.headersDistinct['x-mergecraft-token']?.length !== 1 ||
+        !verifyCsrfToken(req.headers['x-mergecraft-token'], csrfTokenBuf)) {
       throw new HttpError(403, 'Forbidden: missing or invalid X-Mergecraft-Token CSRF header')
     }
-    if (!isJsonContentType(req.headers['content-type'])) {
+    if (req.headersDistinct['content-type']?.length !== 1 || !isJsonContentType(req.headers['content-type'])) {
       throw new HttpError(415, 'Unsupported Media Type: expected Content-Type: application/json')
     }
     return readJsonBody(req)
   }
 
-  async function resolveTargetWorktreePath(worktreeIdParam, requireId = false) {
+  async function resolveTargetWorktreePath(repo, worktreeIdParam, requireId = false) {
     if (worktreeIdParam !== undefined || requireId) {
       if (typeof worktreeIdParam !== 'string' || !worktreeIdParam) {
         throw new HttpError(400, 'Select a worktree using its ID')
       }
-      const wt = await resolveWorktreeById(cwd, worktreeIdParam)
+      const wt = await resolveWorktreeById(repo, worktreeIdParam)
       return wt.path
     }
     return repo.root
   }
 
-  const watcher = createFlowWatcher({
-    cwd,
-    onChange: broadcastChange,
-    debounceMs,
-    pollIntervalMs
-  })
-
   const server = createServer(async (req, res) => {
     try {
-      if (!isAllowedHost(req.headers.host, boundPort)) {
+      if (req.headersDistinct.host?.length !== 1 || !isAllowedHost(req.headers.host, boundPort)) {
         sendTextError(req, res, 403, 'Forbidden: invalid Host header')
         return
       }
 
-      if (!isAllowedOriginWhenPresent(req.headers.origin, boundPort)) {
+      if (req.headersDistinct.origin?.length > 1 || !isAllowedOriginWhenPresent(req.headers.origin, boundPort)) {
         sendTextError(req, res, 403, 'Forbidden: cross-origin request rejected')
         return
       }
 
       const rawUrl = req.url || '/'
       const qIdx = rawUrl.indexOf('?')
-      const rawPathname = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)
+      const originalPath = qIdx === -1 ? rawUrl : rawUrl.slice(0, qIdx)
       const rawQuery = qIdx === -1 ? '' : rawUrl.slice(qIdx + 1)
 
-      if (rawPathname.includes('\0') || rawPathname.includes('\\') || /%(?:00|5c)/i.test(rawPathname)) {
+      if (originalPath.includes('\0') || originalPath.includes('\\') || /%(?:00|5c)/i.test(originalPath)) {
         sendTextError(req, res, 400, 'Bad Request: invalid characters in request path')
         return
       }
 
+      if (originalPath === '/api/repos') {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          sendTextError(req, res, 405, 'Method Not Allowed', { Allow: 'GET, HEAD' })
+          return
+        }
+        if (rawQuery) throw new HttpError(400, 'Unexpected request query')
+        sendJson(req, res, 200, await inventory.list())
+        return
+      }
+
+      let repo
+      let rawPathname = originalPath
+      let apiPrefix
+      if (originalPath.startsWith('/api/repos/')) {
+        const scope = /^\/api\/repos\/([a-f0-9]{32})(\/.*)$/.exec(originalPath)
+        if (!scope) throw new HttpError(404, 'Unknown repository route')
+        const suffix = scope[2]
+        if (!/^\/(?:worktrees(?:\/|$)|(?:config|doctor|events|hygiene\/delete-branch)$)/.test(suffix)) {
+          throw new HttpError(404, 'Unknown repository route')
+        }
+        repo = inventory.get(scope[1])
+        apiPrefix = `/api/repos/${scope[1]}`
+        rawPathname = '/api' + suffix
+      } else if (originalPath.startsWith('/api/') &&
+                 originalPath !== '/api/guides' && !originalPath.startsWith('/api/guides/')) {
+        throw new HttpError(404, 'Unknown API route')
+      }
+
+      const query = new URLSearchParams(rawQuery)
+      const acceptsWorktree = rawPathname === '/api/config' && ['GET', 'HEAD'].includes(req.method)
+      if (repo && ([...query.keys()].some(key => !acceptsWorktree || key !== 'worktreeId') ||
+                   query.getAll('worktreeId').length > 1)) {
+        throw new HttpError(400, 'Unexpected request query')
+      }
+      if (repo && ['GET', 'HEAD'].includes(req.method)) await inventory.verify(repo)
+
       // Dedicated Write + Multi-scope Config Route: /api/config
       if (rawPathname === '/api/config') {
         if (req.method === 'GET' || req.method === 'HEAD') {
-          const search = new URLSearchParams(rawQuery)
-          const targetPath = await resolveTargetWorktreePath(search.get('worktreeId') ?? undefined)
+          const targetPath = await resolveTargetWorktreePath(repo, query.get('worktreeId') ?? undefined)
           const cfg = await resolveWorktreeConfig(targetPath, {
-            modelsConfPath,
-            env,
+            modelsConfPath: confPath,
+            env: repo.env,
             includeScopes: true
           })
           sendJson(req, res, 200, cfg)
           return
         }
-        if (req.method === 'PUT') {
+        if (req.method === 'PUT' || req.method === 'DELETE') {
+          const save = req.method === 'PUT'
           const body = await requireWriteGuards(req)
-          const targetPath = await resolveTargetWorktreePath(body.worktreeId, body.scope === 'worktree')
-          await verifyConfigTarget(targetPath, repo.commonDir, env)
-          const cfg = await writeRoleConfig(targetPath, body, { modelsConfPath, env })
-          broadcastChange({ reason: 'config:put', at: new Date().toISOString() })
-          sendJson(req, res, 200, { ok: true, config: cfg })
-          return
-        }
-        if (req.method === 'DELETE') {
-          const body = await requireWriteGuards(req)
-          const targetPath = await resolveTargetWorktreePath(body.worktreeId, body.scope === 'worktree')
-          await verifyConfigTarget(targetPath, repo.commonDir, env)
-          const cfg = await deleteRoleConfig(targetPath, body, { modelsConfPath, env })
-          broadcastChange({ reason: 'config:delete', at: new Date().toISOString() })
+          requireBodyFields(body, save ? CONFIG_PUT_FIELDS : CONFIG_DELETE_FIELDS)
+          if (save && Array.isArray(body.updates)) {
+            for (const item of body.updates) {
+              if (item && typeof item === 'object') requireBodyFields(item, UPDATE_FIELDS)
+            }
+          }
+          await inventory.verifyWrite(repo)
+          const targetPath = await resolveTargetWorktreePath(repo, body.worktreeId, body.scope === 'worktree')
+          const beforeWrite = async () => {
+            await inventory.verify(repo)
+            await verifyConfigTarget(targetPath, repo.commonDir, repo.env)
+          }
+          const change = save ? writeRoleConfig : deleteRoleConfig
+          const cfg = await change(targetPath, body, { modelsConfPath: confPath, env: repo.env, beforeWrite })
+          broadcastChange(streamGroups.get(repo.id), { reason: save ? 'config:put' : 'config:delete', at: new Date().toISOString() })
           sendJson(req, res, 200, { ok: true, config: cfg })
           return
         }
@@ -325,8 +412,10 @@ export async function createUiServer({
           return
         }
         const body = await requireWriteGuards(req)
-        const result = await deleteMergedLocalBranch(cwd, body, env)
-        broadcastChange({ reason: 'hygiene:delete-branch', at: new Date().toISOString() })
+        requireBodyFields(body, BRANCH_DELETE_FIELDS)
+        await inventory.verifyWrite(repo)
+        const result = await deleteMergedLocalBranch(repo, body, () => inventory.verify(repo))
+        broadcastChange(streamGroups.get(repo.id), { reason: 'hygiene:delete-branch', at: new Date().toISOString() })
         sendJson(req, res, 200, result)
         return
       }
@@ -364,7 +453,7 @@ export async function createUiServer({
       }
 
       if (rawPathname === '/api/events') {
-        if (sseClients.size >= MAX_SSE_CLIENTS) {
+        if (closed || (req.method === 'GET' && subscriberCount >= MAX_SSE_CLIENTS)) {
           sendJson(req, res, 503, { error: 'Too many active SSE connections' })
           return
         }
@@ -377,32 +466,19 @@ export async function createUiServer({
           res.end()
           return
         }
-        res.flushHeaders()
         req.socket?.setNoDelay?.(true)
-        sseClients.add(res)
-        ensureHeartbeat()
-        res.write(`event: ready\ndata: ${JSON.stringify({ connectedAt: new Date().toISOString() })}\n\n`)
-
-        const cleanup = () => {
-          sseClients.delete(res)
-          if (sseClients.size === 0 && heartbeatTimer) {
-            clearInterval(heartbeatTimer)
-            heartbeatTimer = null
-          }
-        }
-        req.on('close', cleanup)
-        res.on('close', cleanup)
+        await subscribe(repo, res)
         return
       }
 
       if (rawPathname === '/api/worktrees') {
-        const data = await listWorktrees(cwd)
+        const data = await listWorktrees(repo)
         sendJson(req, res, 200, data)
         return
       }
 
       if (rawPathname === '/api/doctor') {
-        const data = await inspectDoctor(cwd, { env })
+        const data = await inspectDoctor(repo, { env: repo.env })
         sendJson(req, res, 200, data)
         return
       }
@@ -448,7 +524,7 @@ export async function createUiServer({
           throw new HttpError(400, 'Malformed worktree ID')
         }
         const rawSubpath = assetsPrefixMatch[2]
-        const wt = await resolveWorktreeById(cwd, wtId)
+        const wt = await resolveWorktreeById(repo, wtId)
         const { handle, size, contentType } = await openWorktreeTestAsset(wt.path, rawSubpath)
         applySecurityHeaders(res, true)
         res.statusCode = 200
@@ -487,45 +563,45 @@ export async function createUiServer({
         const resource = segments[3]
 
         if (resource === 'plan' && segments.length === 4) {
-          const wt = await resolveWorktreeById(cwd, wtId)
+          const wt = await resolveWorktreeById(repo, wtId)
           const plan = await readWorktreePlan(wt.path)
           sendJson(req, res, 200, plan)
           return
         }
 
         if (resource === 'reviews' && segments.length === 4) {
-          const wt = await resolveWorktreeById(cwd, wtId)
-          const reviews = await listWorktreeReviews(wt.path)
+          const wt = await resolveWorktreeById(repo, wtId)
+          const reviews = await listWorktreeReviews(wt.path, repo.env)
           sendJson(req, res, 200, reviews)
           return
         }
 
         if (resource === 'reviews' && segments.length === 5) {
-          const wt = await resolveWorktreeById(cwd, wtId)
+          const wt = await resolveWorktreeById(repo, wtId)
           const name = decodeURIComponent(segments[4])
-          const review = await readWorktreeReview(wt.path, name)
+          const review = await readWorktreeReview(wt.path, name, repo.env)
           sendJson(req, res, 200, review)
           return
         }
 
         if (resource === 'tests' && segments.length === 4) {
-          const wt = await resolveWorktreeById(cwd, wtId)
-          const tests = await listWorktreeTests(wt.path, wt.id)
+          const wt = await resolveWorktreeById(repo, wtId)
+          const tests = await listWorktreeTests(wt.path, wt.id, apiPrefix, repo.env)
           sendJson(req, res, 200, tests)
           return
         }
 
         if (resource === 'tests' && segments.length === 5) {
-          const wt = await resolveWorktreeById(cwd, wtId)
+          const wt = await resolveWorktreeById(repo, wtId)
           const name = decodeURIComponent(segments[4])
-          const report = await readWorktreeTestReport(wt.path, name)
+          const report = await readWorktreeTestReport(wt.path, name, repo.env)
           sendJson(req, res, 200, report)
           return
         }
 
         if (resource === 'config' && segments.length === 4) {
-          const wt = await resolveWorktreeById(cwd, wtId)
-          const cfg = await resolveWorktreeConfig(wt.path, { modelsConfPath, env })
+          const wt = await resolveWorktreeById(repo, wtId)
+          const cfg = await resolveWorktreeConfig(wt.path, { modelsConfPath: confPath, env: repo.env })
           sendJson(req, res, 200, cfg)
           return
         }
@@ -561,31 +637,12 @@ export async function createUiServer({
     server.listen(port, '127.0.0.1')
   })
 
-  try {
-    await watcher.start()
-  } catch (err) {
-    server.close()
-    throw err
-  }
-
   const url = `http://127.0.0.1:${boundPort}`
 
   async function close() {
     if (closed) return
     closed = true
-    watcher.close()
-    if (heartbeatTimer) {
-      clearInterval(heartbeatTimer)
-      heartbeatTimer = null
-    }
-    for (const client of [...sseClients]) {
-      try {
-        client.end()
-      } catch {
-        // Ignore
-      }
-    }
-    sseClients.clear()
+    for (const group of streamGroups.values()) retireGroup(group)
     server.closeIdleConnections?.()
     await new Promise(resolveClose => {
       server.close(() => resolveClose())
@@ -595,7 +652,7 @@ export async function createUiServer({
 
   return {
     server,
-    repo,
+    repo: launch,
     host: '127.0.0.1',
     port: boundPort,
     url,

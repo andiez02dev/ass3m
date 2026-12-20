@@ -5,7 +5,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { HttpError } from './flow.mjs'
+import { checkoutIdentity, HttpError } from './flow.mjs'
 
 const run = promisify(execFile)
 const UI_DIR = dirname(fileURLToPath(import.meta.url))
@@ -22,15 +22,21 @@ const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}$/
 
 export async function verifyConfigTarget(worktreePath, commonDir, env) {
   try {
-    const { stdout } = await run('git', [
-      '-C', worktreePath, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'
-    ], { env, timeout: 3000 })
-    const [root, common] = stdout.trimEnd().split('\n')
-    if (await realpath(root) === worktreePath && await realpath(common) === commonDir) return
+    const checkout = await checkoutIdentity(worktreePath, env)
+    if (checkout.root === worktreePath && checkout.commonDir === commonDir) return
   } catch {
     // A missing checkout or Git directory is not a valid write target.
   }
   throw new HttpError(409, 'Worktree no longer belongs to this repository. Refresh and select a checkout.')
+}
+
+async function resolveMachineConfigPath(env) {
+  if (env.GIT_CONFIG_GLOBAL) return resolve(env.GIT_CONFIG_GLOBAL)
+  const home = env.HOME || homedir()
+  const global = join(home, '.gitconfig')
+  const xdg = join(env.XDG_CONFIG_HOME || join(home, '.config'), 'git', 'config')
+  if (await stat(global).then(() => true, () => false)) return global
+  return await stat(xdg).then(() => xdg, () => global)
 }
 
 export function normalizeAgentId(rawAgent) {
@@ -383,6 +389,7 @@ export async function resolveWorktreeConfig(worktreePath, options = {}) {
     modelsConfPath: confPath,
     roles
   }
+  if (includeScopes) result.machineConfigPath = await resolveMachineConfigPath(env)
   if (includeScopes) {
     result.worktreeConfigEnabled = Boolean(wtConfigEnabled)
   }
@@ -519,6 +526,7 @@ export async function writeRoleConfig(worktreePath, body, options = {}) {
     if (validated.some(update => update.role === 'lead')) {
       throw new HttpError(403, 'Lead defaults require owner approval. Edit models.conf directly after approval.')
     }
+    await options.beforeWrite?.()
     await updateModelsConf(confPath, validated)
   } else {
     if (scope === 'worktree') {
@@ -536,6 +544,7 @@ export async function writeRoleConfig(worktreePath, body, options = {}) {
             throw new HttpError(409, `This repository sets ${key}. Enable worktree config manually before saving.`)
           }
         }
+        await options.beforeWrite?.()
         await run('git', ['-C', worktreePath, 'config', '--local', 'extensions.worktreeConfig', 'true'], {
           env,
           timeout: 3000
@@ -547,6 +556,7 @@ export async function writeRoleConfig(worktreePath, body, options = {}) {
 
     for (const upd of validated) {
       const triplet = `${upd.agent}/${upd.model}/${upd.effort}`
+      await options.beforeWrite?.()
       await run('git', ['-C', worktreePath, 'config', `--${scope}`, '--replace-all', `mergecraft.${upd.role}`, triplet], {
         env,
         timeout: 3000
@@ -584,6 +594,7 @@ export async function deleteRoleConfig(worktreePath, body, options = {}) {
   }
 
   for (const role of rawRoles) {
+    await options.beforeWrite?.()
     try {
       await run('git', ['-C', worktreePath, 'config', `--${scope}`, '--unset-all', `mergecraft.${role}`], {
         env,

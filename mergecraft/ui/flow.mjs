@@ -84,30 +84,48 @@ function compareNumberedNamesDesc(a, b) {
   return a < b ? 1 : a > b ? -1 : 0
 }
 
-export async function discoverRepo(cwd) {
-  let stdout
-  try {
-    const res = await run('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'], {
-      timeout: 3000,
-      maxBuffer: 1024 * 1024
-    })
-    stdout = res.stdout.trim()
-  } catch {
+const gitEnvironmentKeys = new Set([
+  'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_OPTIONAL_LOCKS'
+])
+
+export function gitEnvironment(env) {
+  const clean = Object.fromEntries(Object.entries(env).filter(([key]) =>
+    !key.startsWith('GIT_') || gitEnvironmentKeys.has(key)
+  ))
+  if (clean.GIT_CONFIG_GLOBAL) clean.GIT_CONFIG_GLOBAL = resolve(clean.GIT_CONFIG_GLOBAL)
+  return Object.freeze(clean)
+}
+
+export async function checkoutIdentity(cwd, env, timeout = 3000) {
+  const { stdout } = await run('git', [
+    '-C', cwd, 'rev-parse', '--path-format=absolute', '--show-toplevel', '--git-common-dir'
+  ], { env, timeout, maxBuffer: 1024 * 1024 })
+  const [root, commonDir] = stdout.trimEnd().split('\n')
+  return { root: await realpath(root), commonDir: await realpath(commonDir) }
+}
+
+export async function discoverRepo(cwd, env = gitEnvironment(process.env), { registered = false, timeout = 3000 } = {}) {
+  const invocation = await realpath(cwd).catch(() => resolve(cwd))
+  const checkout = await checkoutIdentity(invocation, env, timeout).catch(() => null)
+  if (registered && checkout?.root !== invocation) return null
+
+  let commonDir = checkout?.commonDir
+  if (!commonDir) {
+    commonDir = await run('git', ['-C', invocation, 'rev-parse', '--path-format=absolute', '--git-common-dir'], {
+      env, timeout, maxBuffer: 1024 * 1024
+    }).then(({ stdout }) => realpath(stdout.trimEnd())).catch(() => null)
+  }
+  if (!commonDir) {
     const err = new Error(`Not inside a Git repository: ${cwd}`)
     err.code = 'ENOTGIT'
     throw err
   }
-  if (!stdout) {
-    const err = new Error(`Not inside a Git repository: ${cwd}`)
-    err.code = 'ENOTGIT'
-    throw err
-  }
-  const commonReal = await realpath(stdout).catch(() => resolve(stdout))
-  const root = basename(commonReal) === '.git' ? dirname(commonReal) : commonReal
-  const rootReal = await realpath(root).catch(() => root)
-  const rawName = basename(rootReal)
+  const records = await parsePorcelainWorktrees(invocation, env, timeout)
+  const primary = records[0] && await checkoutIdentity(records[0].wtPath, env, timeout).catch(() => null)
+  const root = (primary?.commonDir === commonDir && primary.root) || checkout?.root || invocation
+  const rawName = basename(root)
   const name = rawName.endsWith('.git') && rawName.length > 4 ? rawName.slice(0, -4) : rawName
-  return { name, root: rootReal, commonDir: commonReal }
+  return { name, root, commonDir, env, bare: !checkout && primary?.commonDir !== commonDir }
 }
 
 export async function inspectFlowDir(worktreeRealPath) {
@@ -201,7 +219,7 @@ async function readSafeFullFile(filePath, boundary, requireComplete = false) {
   }
 }
 
-export async function commitState(worktreeRealPath, sha) {
+export async function commitState(worktreeRealPath, sha, env) {
   if (typeof sha !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) {
     return 'unverified'
   }
@@ -209,7 +227,7 @@ export async function commitState(worktreeRealPath, sha) {
     const { stdout } = await run(
       'git',
       ['rev-parse', '--path-format=absolute', '--show-toplevel', '--revs-only', 'HEAD^{commit}', `${sha}^{commit}`],
-      { cwd: worktreeRealPath, timeout: 2000 }
+      { cwd: worktreeRealPath, env, timeout: 2000 }
     )
     const lines = stdout.trimEnd().split('\n')
     if (lines.length !== 3) return 'unverified'
@@ -255,7 +273,7 @@ function parsePlanMetadata(headerText) {
   }
 }
 
-async function evaluateReviewHeader(worktreeRealPath, headerText, checkChangesSha = false) {
+async function evaluateReviewHeader(worktreeRealPath, headerText, checkChangesSha, env) {
   const verdicts = [...headerText.matchAll(/^Verdict:[ \t]*(.*)$/gm)].map(m => m[1].trim())
   const shas = [...headerText.matchAll(/^Reviewed SHA:[ \t]*(.*)$/gm)].map(m => m[1].trim().toLowerCase())
   const reviewType = singleHeaderValue(headerText, 'Review type')
@@ -264,7 +282,7 @@ async function evaluateReviewHeader(worktreeRealPath, headerText, checkChangesSh
 
   if (verdicts.length === 1 && verdicts[0] === 'CHANGES') {
     const freshness = checkChangesSha && reviewedSha
-      ? await commitState(worktreeRealPath, reviewedSha)
+      ? await commitState(worktreeRealPath, reviewedSha, env)
       : reviewedSha && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(reviewedSha)
         ? 'recorded'
         : 'unverified'
@@ -303,7 +321,7 @@ async function evaluateReviewHeader(worktreeRealPath, headerText, checkChangesSh
     }
   }
 
-  const freshness = await commitState(worktreeRealPath, reviewedSha)
+  const freshness = await commitState(worktreeRealPath, reviewedSha, env)
   if (freshness === 'current') {
     return {
       evidence: 'pass',
@@ -337,7 +355,7 @@ async function evaluateReviewHeader(worktreeRealPath, headerText, checkChangesSh
   }
 }
 
-async function evaluateTestHeader(worktreeRealPath, headerText) {
+async function evaluateTestHeader(worktreeRealPath, headerText, env) {
   const results = [...headerText.matchAll(/^Result:[ \t]*(.*)$/gm)].map(m => m[1].trim())
   const shas = [...headerText.matchAll(/^Tested SHA:[ \t]*(.*)$/gm)].map(m => m[1].trim().toLowerCase())
   const rawResult = results.length === 1 ? results[0] : null
@@ -352,7 +370,7 @@ async function evaluateTestHeader(worktreeRealPath, headerText) {
     }
   }
 
-  const freshness = await commitState(worktreeRealPath, testedSha)
+  const freshness = await commitState(worktreeRealPath, testedSha, env)
   if (freshness === 'current') {
     return { result: rawResult, rawResult, testedSha, freshness: 'current' }
   }
@@ -362,7 +380,7 @@ async function evaluateTestHeader(worktreeRealPath, headerText) {
   return { result: 'unverified', rawResult, testedSha, freshness: 'unverified' }
 }
 
-async function listSafeTestImages(flowPath, wtId) {
+async function listSafeTestImages(flowPath, wtId, apiPrefix) {
   const testDir = join(flowPath, 'test')
   let st
   try {
@@ -421,7 +439,7 @@ async function listSafeTestImages(flowPath, wtId) {
           relPath,
           name: entryName,
           size: entryStat.size,
-          url: `/api/worktrees/${encodeURIComponent(wtId)}/assets/${encodedRel}`
+          url: `${apiPrefix}/worktrees/${encodeURIComponent(wtId)}/assets/${encodedRel}`
         })
       }
     }
@@ -461,9 +479,9 @@ function collectFlowReportNames(entries) {
   }
 }
 
-async function parsePorcelainWorktrees(cwd) {
+async function parsePorcelainWorktrees(cwd, env, timeout = 5000) {
   const { stdout } = await run('git', ['-C', cwd, 'worktree', 'list', '--porcelain', '-z'], {
-    timeout: 5000,
+    env, timeout,
     maxBuffer: 4 * 1024 * 1024
   })
   const records = []
@@ -500,11 +518,11 @@ async function parsePorcelainWorktrees(cwd) {
   return records
 }
 
-async function inspectSingleWorktree(record, isMainCandidate, repoRootReal) {
+async function inspectSingleWorktree(record, isMainCandidate, repo) {
   let realPath
   let pathExists = true
   try {
-    realPath = await realpath(record.wtPath)
+    realPath = await verifyWorktree(record.wtPath, repo)
   } catch {
     realPath = resolve(record.wtPath)
     pathExists = false
@@ -512,13 +530,13 @@ async function inspectSingleWorktree(record, isMainCandidate, repoRootReal) {
 
   const id = worktreeId(realPath)
   const name = basename(realPath) || basename(record.wtPath)
-  const isMain = Boolean(isMainCandidate || realPath === repoRootReal)
+  const isMain = Boolean(isMainCandidate || realPath === repo.root)
 
   let branch = record.branch
   let detached = record.detached
   if (pathExists && !branch && !detached) {
     try {
-      const ref = await run('git', ['-C', realPath, 'symbolic-ref', '--quiet', 'HEAD'], { timeout: 2000 })
+      const ref = await run('git', ['-C', realPath, 'symbolic-ref', '--quiet', 'HEAD'], { env: repo.env, timeout: 2000 })
       branch = ref.stdout.trimEnd().replace(/^refs\/heads\//, '')
     } catch {
       detached = true
@@ -665,7 +683,7 @@ async function inspectSingleWorktree(record, isMainCandidate, repoRootReal) {
     try {
       const revHdr = await readSafeHeader(join(flowPath, latestReviewName), REVIEW_BOUNDARY, false)
       if (revHdr.exists) {
-        latestReview = await evaluateReviewHeader(realPath, revHdr.header, false)
+        latestReview = await evaluateReviewHeader(realPath, revHdr.header, false, repo.env)
       }
     } catch {
       latestReview = {
@@ -691,7 +709,7 @@ async function inspectSingleWorktree(record, isMainCandidate, repoRootReal) {
     try {
       const testHdr = await readSafeHeader(join(flowPath, latestTestName), TEST_BOUNDARY, true)
       if (testHdr.exists && !testHdr.incomplete) {
-        const evaluated = await evaluateTestHeader(realPath, testHdr.header)
+        const evaluated = await evaluateTestHeader(realPath, testHdr.header, repo.env)
         testerStatus = evaluated.result
       } else {
         testerStatus = 'unverified'
@@ -701,7 +719,7 @@ async function inspectSingleWorktree(record, isMainCandidate, repoRootReal) {
     }
   }
 
-  const images = await listSafeTestImages(flowPath, id)
+  const images = await listSafeTestImages(flowPath, id, '')
   const reviewVerdict = latestReview ? latestReview.verdict : null
 
   return {
@@ -729,11 +747,33 @@ async function inspectSingleWorktree(record, isMainCandidate, repoRootReal) {
   }
 }
 
-export async function listWorktrees(cwd) {
-  const repo = await discoverRepo(cwd)
-  const records = await parsePorcelainWorktrees(cwd)
+async function verifyWorktree(path, repo) {
+  try {
+    const real = await realpath(path)
+    if (real === path) {
+      const checkout = await checkoutIdentity(real, repo.env)
+      if (checkout.root === real && checkout.commonDir === repo.commonDir) return real
+    }
+  } catch {
+    // A stale record cannot be used to read or write a different checkout.
+  }
+  throw new HttpError(409, 'Worktree no longer belongs to this repository')
+}
+
+async function repositoryWorktrees(repo) {
+  const records = await parsePorcelainWorktrees(repo.root, repo.env)
+  if (records[0]?.wtPath === repo.commonDir && repo.root !== repo.commonDir) {
+    // With a separate Git directory, porcelain reports the metadata path for the main checkout.
+    if (records.some(record => record.wtPath === repo.root)) records.shift()
+    else records[0].wtPath = repo.root
+  }
+  return records
+}
+
+export async function listWorktrees(repo) {
+  const records = await repositoryWorktrees(repo)
   const worktrees = await Promise.all(
-    records.map((rec, index) => inspectSingleWorktree(rec, index === 0, repo.root))
+    records.map((rec, index) => inspectSingleWorktree(rec, index === 0, repo))
   )
   worktrees.sort((a, b) => WORKTREE_COLLATOR.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   return {
@@ -743,11 +783,11 @@ export async function listWorktrees(cwd) {
   }
 }
 
-export async function resolveWorktreeById(cwd, targetId) {
+export async function resolveWorktreeById(repo, targetId) {
   if (typeof targetId !== 'string' || !/^[a-f0-9]{12}$/.test(targetId)) {
     throw new HttpError(404, 'Unknown worktree ID')
   }
-  const records = await parsePorcelainWorktrees(cwd)
+  const records = await repositoryWorktrees(repo)
   for (let i = 0; i < records.length; i++) {
     const rec = records[i]
     let realPath
@@ -760,7 +800,8 @@ export async function resolveWorktreeById(cwd, targetId) {
     }
     if (worktreeId(realPath) === targetId) {
       if (!exists) throw new HttpError(404, 'Worktree directory is unavailable')
-      return { id: targetId, path: realPath, record: rec }
+      const path = await verifyWorktree(rec.wtPath, repo)
+      return { id: targetId, path, record: rec }
     }
   }
   throw new HttpError(404, 'Unknown worktree ID')
@@ -818,7 +859,7 @@ export async function readWorktreePlan(worktreeRealPath) {
   }
 }
 
-export async function listWorktreeReviews(worktreeRealPath) {
+export async function listWorktreeReviews(worktreeRealPath, env) {
   const flowCheck = await inspectFlowDir(worktreeRealPath)
   if (flowCheck.state !== 'valid') {
     return { rounds: [], latest: null }
@@ -839,7 +880,7 @@ export async function listWorktreeReviews(worktreeRealPath) {
     try {
       const hdr = await readSafeHeader(join(flowCheck.flowPath, name), REVIEW_BOUNDARY, false)
       const evaluated = hdr.exists
-        ? await evaluateReviewHeader(worktreeRealPath, hdr.header, true)
+        ? await evaluateReviewHeader(worktreeRealPath, hdr.header, true, env)
         : { verdict: 'Unverified', reviewType: null, reviewedSha: null, freshness: 'unverified' }
       rounds.push({
         name,
@@ -867,7 +908,7 @@ export async function listWorktreeReviews(worktreeRealPath) {
   return { rounds, latest: latestReviewName }
 }
 
-export async function readWorktreeReview(worktreeRealPath, name) {
+export async function readWorktreeReview(worktreeRealPath, name, env) {
   if (typeof name !== 'string' || !REVIEW_FILE_RE.test(name)) {
     throw new HttpError(400, 'Invalid review report filename')
   }
@@ -881,7 +922,7 @@ export async function readWorktreeReview(worktreeRealPath, name) {
   const file = await readSafeFullFile(join(flowCheck.flowPath, name), REVIEW_BOUNDARY, false)
   if (!file.exists) throw new HttpError(404, 'Review report not found')
 
-  const evaluated = await evaluateReviewHeader(worktreeRealPath, file.header, true)
+  const evaluated = await evaluateReviewHeader(worktreeRealPath, file.header, true, env)
   const match = NUMBERED_REVIEW_RE.exec(name)
   return {
     name,
@@ -898,7 +939,7 @@ export async function readWorktreeReview(worktreeRealPath, name) {
   }
 }
 
-export async function listWorktreeTests(worktreeRealPath, wtId) {
+export async function listWorktreeTests(worktreeRealPath, wtId, apiPrefix, env) {
   const flowCheck = await inspectFlowDir(worktreeRealPath)
   if (flowCheck.state !== 'valid') {
     return { reports: [], latest: null, images: [] }
@@ -919,7 +960,7 @@ export async function listWorktreeTests(worktreeRealPath, wtId) {
     try {
       const hdr = await readSafeHeader(join(flowCheck.flowPath, name), TEST_BOUNDARY, true)
       const evaluated = hdr.exists && !hdr.incomplete
-        ? await evaluateTestHeader(worktreeRealPath, hdr.header)
+        ? await evaluateTestHeader(worktreeRealPath, hdr.header, env)
         : { result: 'unverified', testedSha: null, freshness: 'unverified' }
       reports.push({
         name,
@@ -942,11 +983,11 @@ export async function listWorktreeTests(worktreeRealPath, wtId) {
     }
   }
 
-  const images = await listSafeTestImages(flowCheck.flowPath, wtId)
+  const images = await listSafeTestImages(flowCheck.flowPath, wtId, apiPrefix)
   return { reports, latest: latestTestName, images }
 }
 
-export async function readWorktreeTestReport(worktreeRealPath, name) {
+export async function readWorktreeTestReport(worktreeRealPath, name, env) {
   if (typeof name !== 'string' || !TEST_REPORT_RE.test(name)) {
     throw new HttpError(400, 'Invalid test report filename')
   }
@@ -962,7 +1003,7 @@ export async function readWorktreeTestReport(worktreeRealPath, name) {
 
   const evaluated = file.incomplete
     ? { result: 'unverified', rawResult: null, testedSha: null, freshness: 'unverified' }
-    : await evaluateTestHeader(worktreeRealPath, file.header)
+    : await evaluateTestHeader(worktreeRealPath, file.header, env)
 
   const match = TEST_REPORT_RE.exec(name)
   return {

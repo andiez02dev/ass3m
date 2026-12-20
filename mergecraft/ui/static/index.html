@@ -16,6 +16,8 @@
         <div class="topbar-context">
           <span class="mobile-brand-title">ASS3M</span>
           <span id="repo-name" class="repo-badge">Loading…</span>
+          <label class="sr-only" for="repo-picker">Repository</label>
+          <select id="repo-picker" class="repo-picker" autocomplete="off" disabled></select>
           <span class="topbar-sep" aria-hidden="true">›</span>
           <span id="current-view">Worktrees</span>
         </div>
@@ -47,7 +49,11 @@
       </div>
     </header>
 
-    <div class="control-layout">
+    <div id="repo-unavailable" class="repo-unavailable" role="alert" hidden>
+      <p id="repo-unavailable-message"></p>
+      <a id="return-to-launch" href="/">Return to launch repository</a>
+    </div>
+    <div id="console-layout" class="control-layout" hidden inert>
 
       <!-- Desktop Left Navigation Rail -->
       <nav class="nav-rail" aria-label="Control Center sections">
@@ -117,7 +123,7 @@
               <label for="search-input" class="sr-only">Filter worktrees by name, branch, or ticket</label>
               <input
                 type="search"
-                id="search-input"
+                id="search-input" autocomplete="off"
                 class="search-input"
                 placeholder="Find a worktree"
                 autocomplete="off"
@@ -265,7 +271,7 @@
                 <div class="scope-tabs" role="group" aria-label="Select configuration scope">
                   <strong>Scope</strong>
                   <label class="mobile-only"><span class="sr-only">Configuration scope</span>
-                    <select id="mobile-scope" class="form-select">
+                    <select id="mobile-scope" autocomplete="off" class="form-select">
                       <option value="worktree">Worktree</option><option value="local">Repo</option>
                       <option value="global">Machine</option><option value="models.conf">models.conf</option>
                     </select>
@@ -278,7 +284,7 @@
 
                 <div id="models-wt-picker-wrap" class="scope-wt-picker">
                   <label for="models-wt-select" class="meta-label">Target worktree</label>
-                  <select id="models-wt-select" class="form-select"></select>
+                  <select id="models-wt-select" autocomplete="off" class="form-select"></select>
                 </div>
               </div>
 
@@ -301,7 +307,7 @@
             <div class="models-layout">
               <div class="roles-card">
                 <header><h2>Role overrides</h2><p class="page-subtitle">Effective values reflect all configuration scopes.</p></header>
-                <label class="mobile-only role-picker">Role <select class="form-select" id="mobile-role"></select></label>
+                <label class="mobile-only role-picker">Role <select class="form-select" id="mobile-role" autocomplete="off"></select></label>
                 <div id="models-table-container"></div>
                 <p class="roles-policy">Tech Lead defaults require owner approval.</p>
               </div>
@@ -320,8 +326,9 @@
               <div id="models-diff" class="models-diff" hidden></div>
               <pre id="models-preview-code" class="preview-pre">No unsaved changes in this scope.</pre>
               <div class="editor-actions">
+                <span id="models-save-target" class="write-destination"></span>
                 <div class="editor-btn-group">
-                  <button type="button" id="models-save-btn" class="primary-btn" disabled>Save changes</button>
+                  <button type="button" id="models-save-btn" class="primary-btn" aria-describedby="models-save-target" disabled>Save changes</button>
                   <button type="button" id="models-discard-btn" class="toolbar-btn" disabled>Reset</button>
                 </div>
               </div>
@@ -344,9 +351,9 @@
               <div class="guide-index">
                 <h2>Files</h2>
                 <label class="sr-only" for="guide-search">Find a guide</label>
-                <input class="search-input" id="guide-search" type="search" placeholder="Find a guide">
+                <input class="search-input" id="guide-search" autocomplete="off" type="search" placeholder="Find a guide">
                 <label class="mobile-only guide-current" for="guide-select">Current document
-                  <select class="form-select" id="guide-select"></select>
+                  <select class="form-select" id="guide-select" autocomplete="off"></select>
                 </label>
                 <nav id="guides-nav" class="guides-nav" aria-label="Guide files"></nav>
               </div>
@@ -448,7 +455,7 @@
     <div id="branch-modal-backdrop" class="lightbox-backdrop"></div>
     <div class="confirm-dialog">
       <h2 id="branch-modal-title" class="confirm-title">Delete local branch?</h2>
-      <p class="confirm-desc">Remove <strong id="branch-modal-name"></strong> from this repository? The branch is merged into <code>main</code> and has no checked-out worktree.</p>
+      <p class="confirm-desc">Remove <strong id="branch-modal-name"></strong> from <strong id="branch-modal-repo"></strong>? The branch is merged into <code>main</code> and has no checked-out worktree.</p>
       <pre id="branch-modal-cmd" class="preview-pre"></pre>
       <div class="confirm-actions">
         <button type="button" id="branch-modal-cancel" class="toolbar-btn">Cancel</button>

@@ -25,7 +25,9 @@ async function directoryStamp(dirPath) {
 }
 
 export function createFlowWatcher({
-  cwd,
+  repo,
+  verify,
+  onUnavailable,
   onChange,
   debounceMs = 100,
   pollIntervalMs = 2500
@@ -73,7 +75,7 @@ export function createFlowWatcher({
         emitDebounced(`${kind}:${filename || 'change'}`)
       })
       watcher.on('error', () => {
-        unwatchDir(dirPath)
+        if (watchers.get(dirPath) === watcher) unwatchDir(dirPath)
       })
       if (typeof watcher.unref === 'function') watcher.unref()
       watchers.set(dirPath, watcher)
@@ -83,11 +85,20 @@ export function createFlowWatcher({
   }
 
   async function runSingleScan(forceNotify, reason) {
-    const snapshot = await listWorktrees(cwd)
+    try {
+      await verify()
+    } catch (err) {
+      if (!closed) onUnavailable()
+      throw err
+    }
+    if (closed) return
+    const snapshot = await listWorktrees(repo)
+    if (closed) return
     const desiredDirs = new Map()
     const fpParts = []
 
     for (const wt of snapshot.worktrees) {
+      if (closed) return
       let wtReal = null
       try {
         const st = await lstat(wt.path)
@@ -100,7 +111,7 @@ export function createFlowWatcher({
 
       let flowStamp = 'none'
       let testStamp = 'none'
-      if (wtReal) {
+      if (wtReal && wt.phase !== 'unavailable') {
         desiredDirs.set(wtReal, 'worktree-root')
         const flowCheck = await inspectFlowDir(wtReal)
         if (flowCheck.state === 'valid') {
@@ -130,6 +141,7 @@ export function createFlowWatcher({
       )
     }
 
+    if (closed) return
     for (const existingDir of [...watchers.keys()]) {
       if (!desiredDirs.has(existingDir)) {
         unwatchDir(existingDir)
@@ -183,7 +195,7 @@ export function createFlowWatcher({
   }
 
   async function start() {
-    await syncAndCheck(false, 'init')
+    await runSingleScan(false, 'init')
     if (closed) return
     if (pollIntervalMs > 0) {
       pollTimer = setInterval(() => {
