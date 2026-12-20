@@ -1804,6 +1804,7 @@ html[data-theme="light"] .theme-icon-sun {
 .scope-precedence summary { cursor: pointer; width: fit-content; }
 .scope-precedence p { margin-bottom: 0; }
 .models-diff { border-top: 1px solid var(--border-subtle); display: grid; gap: 8px; padding-top: 12px; }
+#models-unavailable-drafts { overflow-wrap: anywhere; }
 .models-diff code { background: var(--bg-elevated); border-radius: 4px; padding: 2px 6px; overflow-wrap: anywhere; }
 .models-diff code:last-child { color: var(--accent); background: var(--accent-soft); }
 .guides-layout { grid-template-columns: minmax(210px, .31fr) minmax(0, 1fr); align-items: start; gap: 24px; }

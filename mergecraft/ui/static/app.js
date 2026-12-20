@@ -137,6 +137,7 @@ const dom = {
   mobileScope: document.getElementById('mobile-scope'),
   mobileRole: document.getElementById('mobile-role'),
   modelsDiff: document.getElementById('models-diff'),
+  modelsUnavailableDrafts: document.getElementById('models-unavailable-drafts'),
   scopeButtons: [...document.querySelectorAll('[data-config-scope]')],
   modelsWtPickerWrap: document.getElementById('models-wt-picker-wrap'),
   modelsWtSelect: document.getElementById('models-wt-select'),
@@ -982,29 +983,62 @@ function renderModelsScopeBar() {
   dom.modelsSaveTarget.textContent = (shared ? 'Shared · ' : '') + dom.scopeTargetPath.textContent
 }
 
+function pendingRoleUpdates() {
+  const { scope, configData, drafts } = state.modelsEditor
+  const roles = configData?.roles || []
+  return roles.flatMap(role => {
+    const draft = drafts.get(role.role)
+    return isRoleDraftModified(role, scope, draft) ? [{ ...draft, role: role.role }] : []
+  })
+}
+
+function unavailableSharedDrafts() {
+  const { scope, configData, drafts } = state.modelsEditor
+  if (scope !== 'models.conf') return []
+  const currentRoles = new Set(configData?.roles.map(role => role.role))
+  return [...drafts].filter(([role]) => !currentRoles.has(role))
+}
+
+function confirmDiscardUnavailableDrafts() {
+  return unavailableSharedDrafts().length === 0 ||
+    window.confirm('Discard unsaved drafts for unavailable roles?')
+}
+
 function renderModelsPreviewAndControls() {
   const { scope, configData, drafts, busy, saved } = state.modelsEditor
   const roles = configData?.roles || []
-  const pendingUpdates = []
-
-  for (const roleObj of roles) {
-    const draft = drafts.get(roleObj.role)
-    if (draft && isRoleDraftModified(roleObj, scope, draft)) {
-      pendingUpdates.push({ role: roleObj.role, ...draft })
+  const pendingUpdates = pendingRoleUpdates()
+  const unavailable = unavailableSharedDrafts()
+  dom.modelsUnavailableDrafts.hidden = unavailable.length === 0
+  dom.modelsUnavailableDrafts.textContent = ''
+  if (unavailable.length) {
+    const summary = document.createElement('p')
+    summary.textContent = configData
+      ? 'These roles are missing from the current models.conf. Their drafts are kept. Refresh when the roles are available, or use Reset to discard.'
+      : 'Role settings are unavailable. These drafts are kept until settings load or you use Reset.'
+    const list = document.createElement('ul')
+    for (const [role, draft] of unavailable) {
+      const item = document.createElement('li')
+      item.textContent = `${roleName(role)} · ${draft.agent} / ${draft.model} / ${draft.effort}`
+      list.append(item)
     }
+    dom.modelsUnavailableDrafts.append(summary, list)
   }
 
   dom.leadPolicyBanner.hidden = scope !== 'models.conf'
   document.getElementById('preview-heading').textContent = saved ? 'Changes saved' : 'Review change'
 
   if (pendingUpdates.length === 0) {
-    dom.previewStatusBadge.className = saved ? 'badge status-badge badge-success' : 'badge badge-neutral'
-    dom.previewStatusBadge.textContent = saved ? 'Applied' : 'No pending changes'
-    dom.modelsPreviewCode.textContent = saved?.command || 'No unsaved changes in this scope.'
+    dom.previewStatusBadge.className = unavailable.length ? 'badge status-badge badge-warn' :
+      saved ? 'badge status-badge badge-success' : 'badge badge-neutral'
+    dom.previewStatusBadge.textContent = unavailable.length ? `${unavailable.length} unavailable` :
+      saved ? 'Applied' : 'No pending changes'
+    dom.modelsPreviewCode.textContent = saved?.command ||
+      (unavailable.length ? 'No drafts can be saved in this scope.' : 'No unsaved changes in this scope.')
     dom.modelsDiff.hidden = !saved
     if (saved) dom.modelsDiff.innerHTML = saved.diff
-    dom.modelsDiscardBtn.textContent = saved ? 'Back to settings' : 'Reset'
-    dom.modelsDiscardBtn.disabled = !saved || busy
+    dom.modelsDiscardBtn.textContent = saved && !drafts.size ? 'Back to settings' : 'Reset'
+    dom.modelsDiscardBtn.disabled = busy || (!saved && !drafts.size)
     dom.modelsSaveBtn.hidden = Boolean(saved)
     dom.modelsSaveBtn.disabled = true
     return
@@ -1197,27 +1231,12 @@ async function loadModelsSection() {
 async function saveModelsDraft() {
   if (!state.repoReady || state.leaving || state.modelsEditor.busy || state.modelsEditor.loading) return
   const { scope, targetWorktreeId, configData, drafts } = state.modelsEditor
-  const roles = configData?.roles || []
-  const updates = []
-
-  for (const roleObj of roles) {
-    const draft = drafts.get(roleObj.role)
-    if (draft && isRoleDraftModified(roleObj, scope, draft)) {
-      if (!draft.model || /\s/.test(draft.model)) {
-        setFeedbackBanner(
-          dom.modelsFeedback,
-          'danger',
-          `Model for role '${roleObj.role}' must be non-empty and contain no whitespace.`
-        )
-        return
-      }
-      updates.push({
-        role: roleObj.role,
-        agent: draft.agent,
-        model: draft.model,
-        effort: draft.effort
-      })
-    }
+  const updates = pendingRoleUpdates()
+  const invalid = updates.find(update => !update.model || /\s/.test(update.model))
+  if (invalid) {
+    setFeedbackBanner(dom.modelsFeedback, 'danger',
+      `Model for role '${invalid.role}' must be non-empty and contain no whitespace.`)
+    return
   }
 
   if (updates.length === 0) return
@@ -1234,7 +1253,7 @@ async function saveModelsDraft() {
       expectedModelsConfPath: scope === 'models.conf' ? configData.modelsConfPath : undefined,
       updates
     })
-    state.modelsEditor.drafts.clear()
+    for (const { role } of updates) drafts.delete(role)
     state.modelsEditor.configData = res.config
     state.modelsEditor.saved = saved
     setFeedbackBanner(
@@ -1595,7 +1614,7 @@ async function refreshDashboard() {
 
       if (!state.modelsEditor.busy && !state.worktrees.some(wt => wt.id === state.modelsEditor.targetWorktreeId)) {
         if (state.modelsEditor.targetWorktreeId) {
-          state.modelsEditor.drafts.clear()
+          if (state.modelsEditor.scope !== 'models.conf') state.modelsEditor.drafts.clear()
           state.modelsEditor.saved = null
           state.modelsEditor.configData = null
           state.modelsSeq++
@@ -1609,7 +1628,7 @@ async function refreshDashboard() {
       if (state.activeSection === 'worktrees') {
         await loadActiveTabDetail()
       } else if (state.activeSection === 'models') {
-        if (state.modelsEditor.drafts.size === 0 && !state.modelsEditor.busy) {
+        if ((!state.modelsEditor.configData || state.modelsEditor.drafts.size === 0) && !state.modelsEditor.busy) {
           await loadModelsSection()
         }
       } else if (state.activeSection === 'guides') {
@@ -1870,6 +1889,7 @@ dom.contents.config.addEventListener('click', event => {
   if (!jumpBtn) return
   const wtId = jumpBtn.getAttribute('data-open-models-editor')
   if (wtId && !state.modelsEditor.busy && !state.modelsEditor.loading) {
+    if (!confirmDiscardUnavailableDrafts()) return
     state.modelsEditor.drafts.clear()
     state.modelsEditor.saved = null
     state.modelsEditor.targetWorktreeId = wtId
@@ -1881,6 +1901,10 @@ dom.contents.config.addEventListener('click', event => {
 /* Models & Roles Editor Listeners */
 function changeScope(scope) {
   if (scope === state.modelsEditor.scope || state.modelsEditor.busy || state.modelsEditor.loading) return
+  if (!confirmDiscardUnavailableDrafts()) {
+    dom.mobileScope.value = state.modelsEditor.scope
+    return
+  }
   state.modelsEditor.scope = scope
   state.modelsEditor.drafts.clear()
   state.modelsEditor.saved = null
