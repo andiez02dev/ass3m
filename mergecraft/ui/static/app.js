@@ -457,7 +457,7 @@ function renderSidebar() {
 function renderWorktreeStatus() {
   const { worktrees, repo } = state
   document.getElementById('worktrees-subtitle').textContent =
-    `${worktrees.length} local worktree${worktrees.length === 1 ? '' : 's'} across ${repo.name}`
+    `${worktrees.length} local worktree${worktrees.length === 1 ? '' : 's'} across ${repo.label}`
   const counts = {
     total: worktrees.length,
     planned: worktrees.filter(wt => wt.phase === 'planned').length,
