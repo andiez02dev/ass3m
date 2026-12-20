@@ -3,11 +3,11 @@ import { execFileSync, spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:http'
 import http from 'node:http'
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { after, test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { CONTENT_SECURITY_POLICY, createUiServer, openBrowser } from '../mergecraft/ui/server.mjs'
 
 const fixtureHome = await mkdtemp(join(tmpdir(), 'mergecraft-fixture-home-'))
@@ -921,14 +921,20 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
   assert.equal(linkStatus.code, 0, linkStatus.stderr)
 })
 
-async function controlFixture(t, { bare = false } = {}) {
+async function controlFixture(t, { bare = false, liveDefaults = false } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-control-')))
   const home = join(root, 'home')
   const repo = join(root, 'repo')
-  const modelsConfPath = join(home, 'models.conf')
+  const runtime = join(root, 'app')
+  const modelsConfPath = join(liveDefaults ? runtime : home, 'models.conf')
   const guidesDir = join(root, 'guides')
   await mkdir(home)
   await mkdir(guidesDir)
+  let ui
+  t.after(async () => {
+    await ui?.close()
+    await rm(root, { recursive: true, force: true })
+  })
   const env = isolatedGitEnv(home)
   const tools = join(root, 'bin')
   await mkdir(tools)
@@ -949,12 +955,14 @@ fi
     fixtureGit('clone', '-q', '--bare', repo, commonRepo)
     fixtureGit('-C', commonRepo, 'worktree', 'add', '-q', cwd, 'main')
   }
+  let start = createUiServer
+  if (liveDefaults) {
+    const uiDir = join(runtime, 'ui')
+    await cp(join(REPO_ROOT, 'mergecraft', 'ui'), uiDir, { recursive: true })
+    start = (await import(pathToFileURL(join(uiDir, 'server.mjs')).href)).createUiServer
+  }
   await writeFile(modelsConfPath, '# Keep this comment\nBUILDER_AGENT=codex\nBUILDER_MODEL=default\nBUILDER_EFFORT=medium\nEXTRA=value\n')
-  const ui = await createUiServer({ cwd, port: 0, modelsConfPath, guidesDir, env, pollIntervalMs: 0 })
-  t.after(async () => {
-    await ui.close()
-    await rm(root, { recursive: true, force: true })
-  })
+  ui = await start({ cwd, port: 0, modelsConfPath: liveDefaults ? undefined : modelsConfPath, guidesDir, env, pollIntervalMs: 0 })
   const html = await launchRequest(ui, '/')
   const token = /name="mc-csrf" content="([a-f0-9]{64})"/.exec(html.text)?.[1]
   assert.ok(token)
@@ -1348,12 +1356,93 @@ test('models.conf updates the effective assignment while preserving unrelated by
   const { modelsConfPath, request } = await controlFixture(t)
   const original = '# defaults\r\nBUILDER_AGENT=codex\r\nBUILDER_MODEL=original\r\nBUILDER_MODEL="last" # keep\r\nBUILDER_EFFORT=medium\r\nEXTRA=value\r\n'
   await writeFile(modelsConfPath, original)
-  const update = { scope: 'models.conf', role: 'builder', agent: 'codex', model: 'org/build-v3', effort: 'medium' }
+  const config = await request('/api/config')
+  const update = {
+    scope: 'models.conf', expectedModelsConfPath: config.json.modelsConfPath,
+    role: 'builder', agent: 'codex', model: 'org/build-v3', effort: 'medium'
+  }
   assert.equal((await request('/api/config', 'PUT', { ...update, role: 'lead' })).status, 403)
   const saved = await request('/api/config', 'PUT', update)
   assert.equal(saved.status, 200)
   assert.equal(saved.json.config.roles.find(role => role.role === 'builder').model, 'org/build-v3')
   assert.equal(await readFile(modelsConfPath, 'utf8'), original.replace('"last"', 'org/build-v3'))
+})
+
+test('T4 Worktree clear is empty when only the Repository scope is configured', async t => {
+  const { repo, fixtureGit, request } = await controlFixture(t)
+  fixtureGit('-C', repo, 'config', '--local', 'mergecraft.builder', 'codex/repository/high')
+  const before = await readFile(join(repo, '.git', 'config'))
+  const dashboard = await request('/api/worktrees')
+  const worktreeId = dashboard.json.worktrees[0].id
+
+  const response = await request('/api/config', 'DELETE', { scope: 'worktree', role: 'builder', worktreeId })
+  assert.equal(response.status, 200, response.text)
+  assert.deepEqual(await readFile(join(repo, '.git', 'config')), before)
+  const builder = response.json.config.roles.find(role => role.role === 'builder')
+  assert.equal(builder.scopes.worktree.present, false)
+  assert.equal(builder.scopes.local.raw, 'codex/repository/high')
+})
+
+test('T4 shared models.conf follows live loads and requires the displayed destination on save', async t => {
+  const { root, home, modelsConfPath, request } = await controlFixture(t, { liveDefaults: true })
+  const fallback = await readFile(modelsConfPath, 'utf8')
+  const installedDir = join(home, '.orca')
+  await mkdir(installedDir)
+  const activeInstall = join(installedDir, 'mergecraft')
+  const first = join(root, 'install-one')
+  const second = join(root, 'install-two')
+  const firstConf = join(first, 'models.conf')
+  const secondConf = join(second, 'models.conf')
+  const firstContents = fallback.replace('MODEL=default', 'MODEL=first')
+  const secondContents = fallback.replace('MODEL=default', 'MODEL=second')
+  await mkdir(first)
+  await mkdir(second)
+  await writeFile(firstConf, firstContents)
+  await writeFile(secondConf, secondContents)
+
+  const load = async (path = '/api/config') => {
+    const response = await request(path)
+    assert.equal(response.status, 200, response.text)
+    return response.json
+  }
+  const save = (expectedModelsConfPath) => request('/api/config', 'PUT', {
+    scope: 'models.conf', expectedModelsConfPath,
+    role: 'builder', agent: 'codex', model: 'saved', effort: 'medium'
+  })
+  const original = await load()
+  assert.equal(original.modelsConfPath, modelsConfPath)
+  await symlink(first, activeInstall)
+  const installed = await load()
+  assert.equal(installed.modelsConfPath, firstConf)
+  assert.equal(installed.roles.find(role => role.role === 'builder').model, 'first')
+  assert.equal((await save(original.modelsConfPath)).status, 409)
+  assert.equal(await readFile(modelsConfPath, 'utf8'), fallback)
+
+  const replacement = join(installedDir, 'replacement')
+  await symlink(second, replacement)
+  await rename(replacement, activeInstall)
+  const stale = await save(installed.modelsConfPath)
+  assert.equal(stale.status, 409)
+  assert.match(stale.json.error, /reload/i)
+  assert.equal(await readFile(firstConf, 'utf8'), firstContents)
+  assert.equal(await readFile(secondConf, 'utf8'), secondContents)
+
+  const current = await load()
+  assert.equal(current.modelsConfPath, secondConf)
+  const dashboard = await request('/api/worktrees')
+  const detail = await load(`/api/worktrees/${dashboard.json.worktrees[0].id}/config`)
+  assert.equal(detail.modelsConfPath, secondConf)
+  assert.equal((await save(undefined)).status, 409)
+  assert.equal(await readFile(secondConf, 'utf8'), secondContents)
+  const saved = await save(current.modelsConfPath)
+  assert.equal(saved.status, 200, saved.text)
+  assert.equal(saved.json.config.modelsConfPath, secondConf)
+  assert.equal(await readFile(secondConf, 'utf8'), secondContents.replace('MODEL=second', 'MODEL=saved'))
+  assert.equal(await readFile(firstConf, 'utf8'), firstContents)
+  await rm(activeInstall)
+  assert.equal((await load()).modelsConfPath, modelsConfPath)
+  assert.equal((await save(current.modelsConfPath)).status, 409)
+  assert.equal(await readFile(modelsConfPath, 'utf8'), fallback)
 })
 
 test('Guides serves only bundled guide names and refuses symlinked documents', async t => {

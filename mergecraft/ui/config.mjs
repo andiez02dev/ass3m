@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
-import { open, readFile, realpath, rename, stat, unlink } from 'node:fs/promises'
+import { lstat, open, readFile, realpath, rename, stat, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -142,16 +142,18 @@ function parseOverrideTriplet(rawValue, label) {
 }
 
 export async function resolveModelsConfPath({ modelsConfPath, env = process.env } = {}) {
-  if (modelsConfPath) return resolve(modelsConfPath)
-  const home = env.HOME || homedir()
-  const installedPath = join(home, '.orca', 'mergecraft', 'models.conf')
-  try {
-    const st = await stat(installedPath)
-    if (st.isFile()) return installedPath
-  } catch {
-    // Fall back to sibling models.conf next to mergecraft/ui/
+  if (!modelsConfPath) {
+    const home = env.HOME || homedir()
+    const installedPath = join(home, '.orca', 'mergecraft', 'models.conf')
+    try {
+      const installed = await realpath(installedPath)
+      if ((await stat(installed)).isFile()) return installed
+    } catch {
+      // Fall back to sibling models.conf next to mergecraft/ui/
+    }
   }
-  return resolve(UI_DIR, '..', 'models.conf')
+  const path = modelsConfPath ? resolve(modelsConfPath) : resolve(UI_DIR, '..', 'models.conf')
+  return realpath(path).catch(() => path)
 }
 
 async function readGitRoleOverride(worktreePath, role, env) {
@@ -464,8 +466,7 @@ function updateModelsConfText(text, updates) {
   return lines.join('')
 }
 
-async function updateModelsConf(path, updates) {
-  const target = await realpath(path)
+async function updateModelsConf(target, updates, verifyDestination) {
   const current = await open(target, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   const lockPath = `${target}.lock`
   let lock
@@ -474,13 +475,14 @@ async function updateModelsConf(path, updates) {
     if (!info.isFile()) throw new HttpError(403, 'models.conf must be a regular file')
     lock = await open(lockPath, 'wx', info.mode & 0o777)
     await lock.chmod(info.mode & 0o777)
-    const latest = await stat(target)
-    if (latest.ino !== info.ino || latest.dev !== info.dev) {
-      throw new HttpError(409, 'models.conf changed. Refresh and try again.')
-    }
     await lock.writeFile(updateModelsConfText(await current.readFile('utf8'), updates))
     await lock.sync()
     await lock.close()
+    await verifyDestination()
+    const latest = await lstat(target)
+    if (latest.ino !== info.ino || latest.dev !== info.dev) {
+      throw new HttpError(409, 'models.conf changed. Refresh and try again.')
+    }
     await rename(lockPath, target)
     lock = null
   } catch (err) {
@@ -522,12 +524,19 @@ export async function writeRoleConfig(worktreePath, body, options = {}) {
   const validated = rawUpdates.map(item => validateRoleUpdateItem(item, scope))
 
   if (scope === 'models.conf') {
-    const confPath = await resolveModelsConfPath({ modelsConfPath: options.modelsConfPath, env })
     if (validated.some(update => update.role === 'lead')) {
       throw new HttpError(403, 'Lead defaults require owner approval. Edit models.conf directly after approval.')
     }
     await options.beforeWrite?.()
-    await updateModelsConf(confPath, validated)
+    const verifyDestination = async () => {
+      const target = await resolveModelsConfPath({ modelsConfPath: options.modelsConfPath, env })
+      if (target !== body.expectedModelsConfPath) {
+        throw new HttpError(409, 'Reload settings to verify the current models.conf destination before saving.')
+      }
+      return target
+    }
+    const target = await verifyDestination()
+    await updateModelsConf(target, validated, verifyDestination)
   } else {
     if (scope === 'worktree') {
       const enabled = await isWorktreeConfigEnabled(worktreePath, env)
@@ -595,6 +604,8 @@ export async function deleteRoleConfig(worktreePath, body, options = {}) {
 
   for (const role of rawRoles) {
     await options.beforeWrite?.()
+    // Git uses repository-local settings for --worktree when the extension is disabled.
+    if (scope === 'worktree' && !(await isWorktreeConfigEnabled(worktreePath, env))) break
     try {
       await run('git', ['-C', worktreePath, 'config', `--${scope}`, '--unset-all', `mergecraft.${role}`], {
         env,

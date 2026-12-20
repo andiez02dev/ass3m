@@ -333,7 +333,7 @@ async function mutateJson(path, method, payload) {
   if (!res.ok) {
     const isJson = res.headers.get('content-type')?.includes('application/json')
     const message = isJson ? (await res.json()).error : await res.text()
-    throw new Error(message || `HTTP ${res.status}`)
+    throw Object.assign(new Error(message || `HTTP ${res.status}`), { status: res.status })
   }
   return res.json()
 
@@ -1222,6 +1222,7 @@ async function saveModelsDraft() {
 
   if (updates.length === 0) return
   const saved = { diff: dom.modelsDiff.innerHTML, command: dom.modelsPreviewCode.textContent }
+  let reloadSettings = false
 
   state.modelsEditor.busy = true
   updatePickerState()
@@ -1230,6 +1231,7 @@ async function saveModelsDraft() {
     const res = await mutateJson('/config', 'PUT', {
       scope,
       worktreeId: targetWorktreeId || undefined,
+      expectedModelsConfPath: scope === 'models.conf' ? configData.modelsConfPath : undefined,
       updates
     })
     state.modelsEditor.drafts.clear()
@@ -1241,11 +1243,14 @@ async function saveModelsDraft() {
       `Saved ${updates.length} role update${updates.length > 1 ? 's' : ''} to ${scope}.`
     )
   } catch (err) {
+    reloadSettings = scope === 'models.conf' && err.status === 409
+    if (reloadSettings) state.modelsEditor.configData = null
     setFeedbackBanner(dom.modelsFeedback, 'danger', err.message)
   } finally {
     state.modelsEditor.busy = false
     updatePickerState()
     renderModelsTable()
+    if (reloadSettings) await loadModelsSection()
   }
 }
 

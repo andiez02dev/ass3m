@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { readFile, realpath } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
-import { deleteRoleConfig, resolveModelsConfPath, resolveWorktreeConfig, verifyConfigTarget, writeRoleConfig } from './config.mjs'
+import { deleteRoleConfig, resolveWorktreeConfig, verifyConfigTarget, writeRoleConfig } from './config.mjs'
 import { deleteMergedLocalBranch, inspectDoctor } from './doctor.mjs'
 import {
   HttpError,
@@ -42,6 +42,7 @@ const SSE_HEARTBEAT_MS = 25000
 const MAX_JSON_BODY_BYTES = 65536
 const UPDATE_FIELDS = ['role', 'agent', 'model', 'effort']
 const CONFIG_PUT_FIELDS = ['scope', 'worktreeId', 'updates', ...UPDATE_FIELDS]
+const MODELS_CONF_PUT_FIELDS = [...CONFIG_PUT_FIELDS, 'expectedModelsConfPath']
 const CONFIG_DELETE_FIELDS = ['scope', 'worktreeId', 'role', 'roles']
 const BRANCH_DELETE_FIELDS = ['branch', 'headSha', 'confirmed']
 
@@ -203,8 +204,6 @@ export async function createUiServer({
 
   const inventory = await createRepoInventory(cwd, env)
   const launch = inventory.launch
-  const defaultConfPath = await resolveModelsConfPath({ modelsConfPath, env: launch.env })
-  const confPath = await realpath(defaultConfPath).catch(() => defaultConfPath)
   const csrfToken = randomBytes(32).toString('hex')
   const csrfTokenBuf = Buffer.from(csrfToken, 'utf8')
   const streamGroups = new Map()
@@ -373,7 +372,7 @@ export async function createUiServer({
         if (req.method === 'GET' || req.method === 'HEAD') {
           const targetPath = await resolveTargetWorktreePath(repo, query.get('worktreeId') ?? undefined)
           const cfg = await resolveWorktreeConfig(targetPath, {
-            modelsConfPath: confPath,
+            modelsConfPath,
             env: repo.env,
             includeScopes: true
           })
@@ -383,7 +382,8 @@ export async function createUiServer({
         if (req.method === 'PUT' || req.method === 'DELETE') {
           const save = req.method === 'PUT'
           const body = await requireWriteGuards(req)
-          requireBodyFields(body, save ? CONFIG_PUT_FIELDS : CONFIG_DELETE_FIELDS)
+          const saveFields = body.scope === 'models.conf' ? MODELS_CONF_PUT_FIELDS : CONFIG_PUT_FIELDS
+          requireBodyFields(body, save ? saveFields : CONFIG_DELETE_FIELDS)
           if (save && Array.isArray(body.updates)) {
             for (const item of body.updates) {
               if (item && typeof item === 'object') requireBodyFields(item, UPDATE_FIELDS)
@@ -396,7 +396,7 @@ export async function createUiServer({
             await verifyConfigTarget(targetPath, repo.commonDir, repo.env)
           }
           const change = save ? writeRoleConfig : deleteRoleConfig
-          const cfg = await change(targetPath, body, { modelsConfPath: confPath, env: repo.env, beforeWrite })
+          const cfg = await change(targetPath, body, { modelsConfPath, env: repo.env, beforeWrite })
           broadcastChange(streamGroups.get(repo.id), { reason: save ? 'config:put' : 'config:delete', at: new Date().toISOString() })
           sendJson(req, res, 200, { ok: true, config: cfg })
           return
@@ -601,7 +601,7 @@ export async function createUiServer({
 
         if (resource === 'config' && segments.length === 4) {
           const wt = await resolveWorktreeById(repo, wtId)
-          const cfg = await resolveWorktreeConfig(wt.path, { modelsConfPath: confPath, env: repo.env })
+          const cfg = await resolveWorktreeConfig(wt.path, { modelsConfPath, env: repo.env })
           sendJson(req, res, 200, cfg)
           return
         }

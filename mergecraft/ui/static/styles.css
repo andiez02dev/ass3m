@@ -1711,6 +1711,7 @@ html[data-theme="light"] .theme-icon-sun {
   margin: 0;
   font-size: 13.5px;
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .confirm-actions {
