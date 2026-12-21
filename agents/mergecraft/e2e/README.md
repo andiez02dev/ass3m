@@ -1,6 +1,6 @@
 # E2E toolset
 
-Run `ass3m doctor` before testing. It reports tool versions and available devices. The setup below installs tools on the machine. Product worktrees use their existing dependencies.
+Run `ass3m doctor` before testing. It reports tool versions, available runtimes and booted iOS simulators. The setup below installs tools on the machine. Product worktrees use their existing dependencies.
 
 ## Web setup
 
@@ -46,16 +46,15 @@ export ANDROID_HOME="$HOME/Library/Android/sdk"
 export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 printf "no\n" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n mergecraft-e2e -k "system-images;android-37.1;google_apis_playstore_ps16k;arm64-v8a" -d pixel_9
 emulator -list-avds
-emulator -avd mergecraft-e2e
 ```
 
-For iOS, install Xcode. In Xcode Settings → Components, download the iOS 27.0 runtime. List runtimes and available devices, then boot the iPhone 18 Pro Max on that runtime by its device ID.
+For Android reuse, the request must identify the running serial. Leave that emulator running after the test. Launch with `emulator -avd <assigned-avd> -port <console-port>` only for an AVD assigned as `boot for this run`. Check that the AVD is stopped and choose a free even console port. If the assigned AVD is already running, leave it untouched, do not treat it as reuse or use another serial, and report the affected cases as `BLOCKED`. Record the corresponding serial (for example, `emulator-5554` for port 5554) as `pending boot` before launch. Confirm the serial with `adb devices` and confirm this run owns the instance before marking it `booted by this run`. Use that serial for Maestro and stop only that owned instance with `adb -s <serial> emu kill`. If state or ownership is unclear, leave the device untouched and report the affected cases as `BLOCKED`. [Android Emulator command-line options](https://developer.android.com/studio/run/emulator-commandline)
 
-```sh
-xcrun simctl list runtimes
-xcrun simctl list devices available
-xcrun simctl boot <device-id>
-```
+For iOS, install Xcode and download the iOS 27.0 runtime in Xcode Settings → Components. Run `ass3m doctor`. Reuse a booted simulator only when the request assigns reuse of that exact device ID. Leave it running after the test.
+
+For a simulator assigned as `boot for this run`, check its exact ID in `xcrun simctl list devices` immediately before boot. A doctor listing failure or missing runtime gives no evidence that the device is stopped. If it is already running or its state or ownership is unclear, leave it untouched and report the affected cases as `BLOCKED` with the reason. For an assigned device confirmed stopped, record `pending boot` as described in the [Tester rules](../tester.md), then run `xcrun simctl boot <device-id>`. Record `booted by this run` once it is running and ownership is confirmed. If the boot fails or ownership becomes unclear, leave the device untouched and report it as unresolved.
+
+At cleanup, use `xcrun simctl shutdown <device-id>` only for the exact device recorded as `booted by this run` and still confirmed to belong to this run. Never run `xcrun simctl shutdown all`.
 
 Use `maestro --device <device-id> test .flow/test/maestro/login.yaml --test-output-dir .flow/test/evidence/t1/maestro` for a recorded flow. On a failure rerun, add `--debug-output .flow/test/evidence/t1/maestro/debug`. Flutter's `Semantics(identifier: 'submit')` and React Native's `testID="submit"` map to Maestro's `id: submit`. For apps without identifiers, use visible text or accessibility text.
 
