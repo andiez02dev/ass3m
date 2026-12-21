@@ -1641,6 +1641,15 @@ assert all(field in tester for field in ['Tested SHA:', 'Result:', 'including un
 tool_rules = tester.split('## Tools\n', 1)[1].split('## Report\n', 1)[0]
 for phrase in ['~/.agents/mergecraft/e2e/pw', 'ass3m doctor', '.flow/test/evidence/']:
     assert phrase in tool_rules, phrase
+# Device ownership is part of the Tester handoff contract.
+for phrase in ['devices.txt', 'pending boot', 'booted by this run', 'unresolved']:
+    assert phrase in tool_rules, phrase
+e2e_guide = texts['agents/mergecraft/e2e/README.md']
+for phrase in ['xcrun simctl shutdown <device-id>', 'Never run `xcrun simctl shutdown all`.', 'adb -s <serial> emu kill']:
+    assert phrase in e2e_guide, phrase
+tester_request = texts['agents/mergecraft/tester-request.template.md']
+assert tester_request.splitlines()[0] == 'Read ~/.agents/mergecraft/tester.md before anything else.'
+assert 'boot for this run' in tester_request
 assert '~/.agents/mergecraft/tester.md' in texts['agents/mergecraft/lead.md'].split('## Plan')[0]
 assert '## Impact' in texts['agents/mergecraft/plan.template.md']
 for phrase in ['duplicate full', 'unpublished', 'two-endpoint', 'merge-base', 'that impact missed', 'fill its impact']:
