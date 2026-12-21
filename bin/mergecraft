@@ -216,6 +216,22 @@ doctor() {
   elif runtimes=$(xcrun simctl list runtimes 2>/dev/null) && [[ $runtimes == *$'\niOS '* ]]; then
     runtimes=${runtimes#*$'\n'}
     print -r -- "ok iOS ${runtimes//$'\n'/, }"
+    local devices line runtime=''
+    local -a booted=()
+    if devices=$(xcrun simctl list devices booted 2>/dev/null); then
+      for line in "${(@f)devices}"; do
+        if [[ $line =~ '^-- (iOS .+) --$' ]]; then
+          runtime=$match[1]
+        elif [[ $line == '-- '*' --' ]]; then
+          runtime=''
+        elif [[ -n $runtime && $line =~ '^[[:space:]]+(.+) \(([0-9A-F-]{36})\) \(Booted\)$' ]]; then
+          booted+=("$match[1] ($match[2]) on $runtime")
+        fi
+      done
+      print -r -- "ok iOS-booted ${${(j:, :)booted}:-none}"
+    else
+      print -r -- 'missing iOS-booted could not list booted simulators'
+    fi
   else
     print -r -- 'missing iOS In Xcode Settings → Components, download the iOS 27.0 runtime.'
   fi

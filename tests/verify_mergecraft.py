@@ -829,17 +829,37 @@ if sys.argv[1:] == ['--version']:
     doctor_home.mkdir()
     sdk = sandbox / 'android sdk'
     (sdk / 'emulator').mkdir(parents=True)
-    tool(doctor_bin, 'uname', '#!/bin/sh\necho Linux\n')
+    xcrun_log = sandbox / 'xcrun.log'
+    tool(doctor_bin, 'uname', '#!/bin/sh\nprintf "%s\\n" "${FIXTURE_UNAME:-Linux}"\n')
+    tool(doctor_bin, 'xcrun', '''#!/bin/sh
+printf '%s\\t' "$@" >> "$FIXTURE_XCRUN_LOG"
+printf '\\n' >> "$FIXTURE_XCRUN_LOG"
+case "$*" in
+    'simctl list runtimes') printf '%s\\n' "$FIXTURE_RUNTIMES" ;;
+    'simctl list devices booted')
+        if [ "$FIXTURE_DEVICES_FAIL" = 1 ]; then
+            printf '%s\\n' 'fixture: unable to list booted simulators' >&2
+            exit 7
+        fi
+        printf '%s\\n' "$FIXTURE_DEVICES" ;;
+    *) exit 98 ;;
+esac
+''')
     doctor_env = dict(env, PATH=str(doctor_bin), HOME=str(doctor_home), ANDROID_HOME=str(sdk),
                       NODE_VERSION='v24.22.2', PW_VERSION='0.1.26', FIXTURE_MAESTRO_VERSION='2.13.0',
-                      JAVA_VERSION='17.0.12')
+                      JAVA_VERSION='17.0.12', FIXTURE_XCRUN_LOG=str(xcrun_log),
+                      FIXTURE_RUNTIMES='== Runtimes ==\niOS 27.0 (27.0 - TEST)')
 
     def doctor(*args, **overrides):
-        return subprocess.run([REPO / 'bin/mergecraft', 'doctor', *args], cwd=sandbox,
-                              env=dict(doctor_env, **overrides), capture_output=True, text=True)
+        xcrun_log.unlink(missing_ok=True)
+        result = subprocess.run([REPO / 'bin/mergecraft', 'doctor', *args], cwd=sandbox,
+                                env=dict(doctor_env, **overrides), capture_output=True, text=True)
+        assert not list(doctor_home.iterdir())
+        return result
 
     def doctor_status(result):
         assert result.returncode == 0, (result.stdout, result.stderr)
+        assert not xcrun_log.exists(), xcrun_log.read_text()
         return {tool: status for status, tool, _ in (line.split(' ', 2) for line in result.stdout.splitlines())}
 
     doctor_tools = {'node', 'playwright-cli', 'Chrome', 'maestro', 'Java', 'adb', 'AVDs'}
@@ -863,8 +883,42 @@ if sys.argv[1:] == ['--version']:
     assert changed == installed | dict.fromkeys(['node', 'playwright-cli', 'maestro', 'Java'], 'mismatch'), changed
     bad = doctor('--typo')
     assert bad.returncode == 1 and 'usage' in bad.stderr and not bad.stdout, bad
-    assert not list(doctor_home.iterdir())
-    print('PASS: doctor reports ok, missing, mismatch and skipped without changing HOME')
+
+    runtime_call = ['simctl', 'list', 'runtimes']
+    devices_call = ['simctl', 'list', 'devices', 'booted']
+
+    def assert_ios_doctor(result, expected_lines, expected_calls):
+        assert result.returncode == 0 and not result.stderr, (result.stdout, result.stderr)
+        lines = result.stdout.splitlines()
+        ios_lines = [line for line in lines if line.split(' ', 2)[1] in {'iOS', 'iOS-booted'}]
+        assert ios_lines == expected_lines, ios_lines
+        start = lines.index(expected_lines[0])
+        assert lines[start:start + len(expected_lines)] == expected_lines, lines
+        entries = xcrun_log.read_text().splitlines() if xcrun_log.exists() else []
+        calls = [line.rstrip('\t').split('\t') for line in entries]
+        assert calls == expected_calls, calls
+
+    runtime_ok = 'ok iOS iOS 27.0 (27.0 - TEST)'
+    iphone = 'iPhone 18 Pro Max (11111111-2222-3333-4444-555555555555)'
+    ios_27 = f'-- iOS 27.0 --\n    {iphone} (Booted)'
+    assert_ios_doctor(doctor(FIXTURE_UNAME='Darwin', FIXTURE_DEVICES=ios_27),
+                      [runtime_ok, f'ok iOS-booted {iphone} on iOS 27.0'], [runtime_call, devices_call])
+    older_iphone = 'iPhone 16 (66666666-7777-8888-9999-AAAAAAAAAAAA)'
+    ios_18 = f'-- iOS 18.6 --\n    {older_iphone} (Booted)'
+    watch = '-- watchOS 12.0 --\n    Apple Watch (AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE) (Booted)'
+    for devices, expected in [
+        ('-- iOS 18.6 --\n-- iOS 27.0 --', 'none'),
+        (f'{ios_18}\n{watch}\n{ios_27}', f'{older_iphone} on iOS 18.6, {iphone} on iOS 27.0'),
+        (watch, 'none'),
+    ]:
+        assert_ios_doctor(doctor(FIXTURE_UNAME='Darwin', FIXTURE_DEVICES=devices),
+                          [runtime_ok, f'ok iOS-booted {expected}'], [runtime_call, devices_call])
+    assert_ios_doctor(doctor(FIXTURE_UNAME='Darwin', FIXTURE_DEVICES_FAIL='1'),
+                      [runtime_ok, 'missing iOS-booted could not list booted simulators'], [runtime_call, devices_call])
+    assert_ios_doctor(doctor(FIXTURE_UNAME='Darwin', FIXTURE_RUNTIMES='== Runtimes =='),
+                      ['missing iOS In Xcode Settings → Components, download the iOS 27.0 runtime.'], [runtime_call])
+    assert_ios_doctor(doctor(), ['skipped iOS Simulator requires macOS'], [])
+    print('PASS: doctor reports tools and booted iOS simulators with read-only calls and an empty HOME')
 
     def fresh_install_home():
         return Path(tempfile.mkdtemp(prefix='install-', dir=sandbox))
