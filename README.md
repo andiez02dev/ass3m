@@ -52,30 +52,31 @@ Say a checkout request times out after placing an order. Retrying should return 
 
 You’ll need Git, zsh, Python 3, Orca with `orca` on PATH, the agent CLIs for your roles (Claude and Codex by default) signed in through Orca, and Node.js 18+ for `ass3m ui`. See [Install](#install) for options and upgrades.
 
-1. **Install ASS3M from a checkout you’ll keep.**
-
+1. **Install ASS3M.** Keep this checkout for the default link install. To copy the files, use `./install.sh --copy`.
    ```sh
-   git clone https://github.com/andiez02dev/ass3m.git ~/ass3m   # keep this checkout for the default link install
+   git clone https://github.com/andiez02dev/ass3m.git ~/ass3m
    cd ~/ass3m
-   ./install.sh                 # or: ./install.sh --copy
+   ./install.sh
    ```
 
 2. **Add `ass3m` to PATH and check the install.**
    ```sh
-   export PATH="$HOME/.local/bin:$PATH"   # add this line to ~/.zshrc to keep it
+   export PATH="$HOME/.local/bin:$PATH"
    ass3m --help
    ./install.sh --status
    ```
-   `ass3m status` gives the same report for link installs. After `--copy`, run `./install.sh --status` from the ASS3M checkout.
+   Add the `export` line to `~/.zshrc` to keep it for future sessions. `ass3m status` gives the same report for link installs. After `--copy`, run `./install.sh --status` from the ASS3M checkout.
 
-3. **Register your product repo in Orca.**
+3. **Register your product repo in Orca.** Use a separate Git checkout for your product. Replace `~/code/my-app` with its path.
    ```sh
-   cd ~/code/my-app                    # replace with the path to your product repo
-   git rev-parse --verify HEAD         # must print a commit
-   orca repo add --path "$PWD"         # skip if Orca already lists the repo
+   cd ~/code/my-app && git rev-parse --verify HEAD
+   ```
+   Continue only if the check printed a commit from your product repo. If `cd` fails, correct the path and rerun the check. If the repo has no commits, create its first one with `git commit --allow-empty -m "Initial commit"` and rerun the check. Then run these commands in the same terminal.
+   ```sh
+   orca repo add --path "$PWD"
    orca repo show --repo "path:$PWD"
    ```
-   If the repo is new, create its first commit before branching with `git commit --allow-empty -m "Initial commit"`. You can also add the repo in the Orca app and confirm it with `orca repo show`.
+   Skip `orca repo add` if Orca already lists the repo. If you add it in the Orca app, use `orca repo show` to confirm it.
 
 4. **Start the task from the product repo.**
    ```sh

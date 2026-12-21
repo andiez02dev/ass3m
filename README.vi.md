@@ -52,30 +52,31 @@ Ví dụ yêu cầu thanh toán hết thời gian chờ dù đơn hàng đã đ�
 
 Cần có Git, zsh, Python 3, Orca với lệnh `orca` có trong PATH, các CLI agent đã đăng nhập qua Orca (mặc định là Claude và Codex), và Node.js 18 trở lên để chạy `ass3m ui`. Xem [Cài đặt](#cài-đặt) để biết các tùy chọn và cách nâng cấp.
 
-1. **Cài ASS3M từ bản checkout bạn sẽ giữ lại.**
-
+1. **Cài ASS3M.** Giữ bản checkout này nếu cài bằng liên kết mặc định. Để sao chép các tệp, dùng `./install.sh --copy`.
    ```sh
-   git clone https://github.com/andiez02dev/ass3m.git ~/ass3m   # giữ bản checkout này để cài bằng liên kết mặc định
+   git clone https://github.com/andiez02dev/ass3m.git ~/ass3m
    cd ~/ass3m
-   ./install.sh                 # hoặc chạy ./install.sh --copy
+   ./install.sh
    ```
 
 2. **Thêm `ass3m` vào PATH và kiểm tra bản cài.**
    ```sh
-   export PATH="$HOME/.local/bin:$PATH"   # thêm dòng này vào ~/.zshrc để dùng cho các phiên sau
+   export PATH="$HOME/.local/bin:$PATH"
    ass3m --help
    ./install.sh --status
    ```
-   Với cách cài bằng liên kết, `ass3m status` cho cùng kết quả. Nếu đã cài bằng `--copy`, hãy chạy `./install.sh --status` từ bản checkout ASS3M.
+   Thêm dòng `export` vào `~/.zshrc` để dùng cho các phiên sau. Với cách cài bằng liên kết, `ass3m status` cho cùng kết quả. Nếu đã cài bằng `--copy`, hãy chạy `./install.sh --status` từ bản checkout ASS3M.
 
-3. **Đăng ký repo của sản phẩm trong Orca.**
+3. **Đăng ký repo của sản phẩm trong Orca.** Dùng một bản checkout Git riêng cho sản phẩm. Thay `~/code/my-app` bằng đường dẫn đến bản checkout đó.
    ```sh
-   cd ~/code/my-app                    # thay bằng đường dẫn tới repo của sản phẩm
-   git rev-parse --verify HEAD         # lệnh phải in ra mã commit
-   orca repo add --path "$PWD"         # bỏ qua nếu repo đã có trong danh sách của Orca
+   cd ~/code/my-app && git rev-parse --verify HEAD
+   ```
+   Chỉ tiếp tục nếu lệnh kiểm tra in ra mã commit của repo sản phẩm. Nếu `cd` báo lỗi, sửa đường dẫn rồi chạy lại bước kiểm tra. Nếu repo chưa có commit, tạo commit đầu tiên bằng `git commit --allow-empty -m "Initial commit"` rồi kiểm tra lại. Sau đó chạy các lệnh dưới đây trong cùng terminal.
+   ```sh
+   orca repo add --path "$PWD"
    orca repo show --repo "path:$PWD"
    ```
-   Với repo mới, hãy tạo commit đầu tiên bằng `git commit --allow-empty -m "Initial commit"` để Orca có điểm gốc tạo nhánh. Bạn cũng có thể thêm repo trong ứng dụng Orca rồi xác nhận bằng `orca repo show`.
+   Bỏ qua `orca repo add` nếu repo đã có trong danh sách của Orca. Nếu thêm repo trong ứng dụng Orca, dùng `orca repo show` để xác nhận.
 
 4. **Tạo task từ repo của sản phẩm.**
    ```sh
