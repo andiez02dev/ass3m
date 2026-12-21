@@ -50,13 +50,47 @@ Say a checkout request times out after placing an order. Retrying should return 
 
 ## Try it on one task
 
-[Install ASS3M](#install), then run this from a Git repo registered in Orca.
+You’ll need Git, zsh, Python 3, Orca with `orca` on PATH, the agent CLIs for your roles (Claude and Codex by default) signed in through Orca, and Node.js 18+ for `ass3m ui`. See [Install](#install) for options and upgrades.
 
-```sh
-ass3m new fix-checkout-retry
-```
+1. **Install ASS3M.** Keep this checkout for the default link install. To copy the files, use `./install.sh --copy`.
+   ```sh
+   git clone https://github.com/andiez02dev/ass3m.git ~/ass3m
+   cd ~/ass3m
+   ./install.sh
+   ```
 
-This opens a task worktree with a Tech Lead and a Builder pane. Give the Tech Lead the bug and what should happen after the fix.
+2. **Add `ass3m` to PATH and check the install.**
+   ```sh
+   export PATH="$HOME/.local/bin:$PATH"
+   ass3m --help
+   ./install.sh --status
+   ```
+   Add the `export` line to `~/.zshrc` to keep it for future sessions. `ass3m status` gives the same report for link installs. After `--copy`, run `./install.sh --status` from the ASS3M checkout.
+
+3. **Register your product repo in Orca.** Use a separate Git checkout for your product. Replace `~/code/my-app` with its path.
+   ```sh
+   cd ~/code/my-app && git rev-parse --verify HEAD
+   ```
+   Continue only if the check printed a commit from your product repo. If `cd` fails, correct the path and rerun the check. If the repo has no commits, create its first one with `git commit --allow-empty -m "Initial commit"` and rerun the check. Then run these commands in the same terminal.
+   ```sh
+   orca repo add --path "$PWD"
+   orca repo show --repo "path:$PWD"
+   ```
+   Skip `orca repo add` if Orca already lists the repo. If you add it in the Orca app, use `orca repo show` to confirm it.
+
+4. **Start the task from the product repo.**
+   ```sh
+   ass3m new fix-checkout-retry
+   ```
+   Orca creates a linked worktree and a branch using its configured prefix and the repo’s default base (`-b <base>` selects a different base). ASS3M prints `worktree: <path>` and opens one `ASS3M · <folder>` tab with the Tech Lead on the left and an idle Builder on the right. A terminal tracker opens under the Tech Lead when Orca Tracker is inactive. Git ignores `.flow/` through the repo’s `info/exclude`. Both panes wait for you to give the Tech Lead the task. For ticketed tasks, use `TICKET-slug` as described in the [naming policy](agents/mergecraft/commit-policy.md#naming).
+
+5. **Give the Tech Lead the task.** In the left pane, describe what happens and what you expect. For example, “Retrying checkout after a timeout creates a second order. The retry should return the existing order. There’s no ticket.” The Tech Lead asks about anything it can’t answer from the code, writes `.flow/plan.md` with `Status: planned`, then hands the plan to the Builder on the right. It asks you before starting each Code Reviewer, pushing, or opening a PR.
+
+6. **Inspect the task locally.**
+   ```sh
+   ass3m ui
+   ```
+   The Console opens at `http://127.0.0.1:4173` for the repo where you run the command. Select the task worktree to read `.flow/plan.md`. “No flow plan yet” means the plan is still pending. Use `--port 0 --no-open` to pick a free port without opening a browser and Ctrl-C to stop the Console. See [Commands](#commands) for more.
 
 ## Roles
 
@@ -126,7 +160,7 @@ ass3m start [--keep-open] <role> <request.md> [worktree]   # fresh worker for a 
 ass3m ls [-r repo]                               # worktrees of the current repo (all repos outside one)
 ass3m set-status <status> [worktree]             # change the plan's Status line; refuses moves the flow does not allow (no status: list them)
 ass3m model <role> [--for cli|worker-start]      # a role's agent command or worker-start flags for this worktree: MERGECRAFT_<ROLE>, git config, else models.conf (see Models)
-ass3m status                                     # install links
+ass3m status                                     # check link installs (for copy installs, run ./install.sh --status from the checkout)
 ass3m doctor                                     # report E2E tools and devices
 ```
 `ass3m set-status review-pass` requires a clean checkout and a PASS for the full current HEAD SHA with no blocking findings. Each round preserves a new `.flow/review-r<n>.md`. The gate and both Trackers read the highest numbered round, using `.flow/review.md` only when there are no numbered reports.

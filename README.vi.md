@@ -50,13 +50,47 @@ Ví dụ yêu cầu thanh toán hết thời gian chờ dù đơn hàng đã đ�
 
 ## Thử với một task
 
-[Cài ASS3M](#cài-đặt), rồi chạy lệnh sau từ repo Git đã đăng ký trong Orca.
+Cần có Git, zsh, Python 3, Orca với lệnh `orca` có trong PATH, các CLI agent đã đăng nhập qua Orca (mặc định là Claude và Codex), và Node.js 18 trở lên để chạy `ass3m ui`. Xem [Cài đặt](#cài-đặt) để biết các tùy chọn và cách nâng cấp.
 
-```sh
-ass3m new fix-checkout-retry
-```
+1. **Cài ASS3M.** Giữ bản checkout này nếu cài bằng liên kết mặc định. Để sao chép các tệp, dùng `./install.sh --copy`.
+   ```sh
+   git clone https://github.com/andiez02dev/ass3m.git ~/ass3m
+   cd ~/ass3m
+   ./install.sh
+   ```
 
-Lệnh mở worktree của task với hai pane Tech Lead và Builder. Hãy nói với Tech Lead lỗi đang xảy ra và hành vi bạn mong đợi sau khi sửa.
+2. **Thêm `ass3m` vào PATH và kiểm tra bản cài.**
+   ```sh
+   export PATH="$HOME/.local/bin:$PATH"
+   ass3m --help
+   ./install.sh --status
+   ```
+   Thêm dòng `export` vào `~/.zshrc` để dùng cho các phiên sau. Với cách cài bằng liên kết, `ass3m status` cho cùng kết quả. Nếu đã cài bằng `--copy`, hãy chạy `./install.sh --status` từ bản checkout ASS3M.
+
+3. **Đăng ký repo của sản phẩm trong Orca.** Dùng một bản checkout Git riêng cho sản phẩm. Thay `~/code/my-app` bằng đường dẫn đến bản checkout đó.
+   ```sh
+   cd ~/code/my-app && git rev-parse --verify HEAD
+   ```
+   Chỉ tiếp tục nếu lệnh kiểm tra in ra mã commit của repo sản phẩm. Nếu `cd` báo lỗi, sửa đường dẫn rồi chạy lại bước kiểm tra. Nếu repo chưa có commit, tạo commit đầu tiên bằng `git commit --allow-empty -m "Initial commit"` rồi kiểm tra lại. Sau đó chạy các lệnh dưới đây trong cùng terminal.
+   ```sh
+   orca repo add --path "$PWD"
+   orca repo show --repo "path:$PWD"
+   ```
+   Bỏ qua `orca repo add` nếu repo đã có trong danh sách của Orca. Nếu thêm repo trong ứng dụng Orca, dùng `orca repo show` để xác nhận.
+
+4. **Tạo task từ repo của sản phẩm.**
+   ```sh
+   ass3m new fix-checkout-retry
+   ```
+   Orca tạo worktree liên kết và nhánh theo tiền tố đã cấu hình, từ nhánh gốc mặc định của repo (dùng `-b <base>` để chọn nhánh gốc khác). ASS3M in `worktree: <path>` và mở một tab `ASS3M · <folder>` với Tech Lead bên trái và Builder đang chờ bên phải. Khi Orca Tracker chưa hoạt động, bên dưới Tech Lead có thêm tracker trong terminal. Git bỏ qua `.flow/` theo `info/exclude` của repo. Cả hai pane chờ bạn giao việc cho Tech Lead. Nếu có ticket, đặt tên theo dạng `TICKET-slug` trong [quy tắc đặt tên](agents/mergecraft/commit-policy.md#naming).
+
+5. **Giao task cho Tech Lead.** Trong pane bên trái, mô tả lỗi đang xảy ra và kết quả bạn mong đợi. Ví dụ, “Thử thanh toán lại sau khi hết thời gian chờ thì app tạo thêm một đơn. Lần thử lại cần trả về đơn đã có. Task này không có ticket.” Tech Lead hỏi thêm những gì chưa xác định được từ mã nguồn, ghi `.flow/plan.md` với `Status: planned`, rồi giao kế hoạch cho Builder ở pane bên phải. Tech Lead hỏi bạn trước mỗi lần mở Code Reviewer, push hoặc mở PR.
+
+6. **Xem task trên máy.**
+   ```sh
+   ass3m ui
+   ```
+   Console mở tại `http://127.0.0.1:4173` cho repo nơi bạn chạy lệnh. Chọn worktree của task để đọc `.flow/plan.md`. Nếu thấy “No flow plan yet”, Tech Lead vẫn chưa ghi kế hoạch. Dùng `--port 0 --no-open` để chọn cổng trống mà không mở trình duyệt, rồi nhấn Ctrl-C khi muốn dừng Console. Xem thêm ở phần [Lệnh](#lệnh).
 
 ## Cài đặt
 
@@ -88,7 +122,7 @@ ass3m start [--keep-open] <role> <request.md> [worktree]   # mở worker mới c
 ass3m ls [-r repo]                              # liệt kê worktree
 ass3m set-status <status> [worktree]            # đổi dòng Status trong plan; từ chối bước chuyển không hợp lệ (không có status: in bảng)
 ass3m model <role> [--for cli|worker-start]     # in lệnh agent hoặc cờ worker-start của một vai trò: MERGECRAFT_<ROLE>, git config, rồi models.conf (xem phần Model)
-ass3m status                                    # kiểm tra link cài đặt
+ass3m status                                    # kiểm tra bản cài bằng liên kết (nếu cài bằng bản chép, chạy ./install.sh --status từ checkout)
 ass3m doctor                                     # kiểm tra công cụ và thiết bị E2E
 ```
 
