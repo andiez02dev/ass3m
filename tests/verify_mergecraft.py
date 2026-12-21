@@ -1645,7 +1645,12 @@ for phrase in ['~/.agents/mergecraft/e2e/pw', 'ass3m doctor', '.flow/test/eviden
 for phrase in ['devices.txt', 'pending boot', 'booted by this run', 'unresolved']:
     assert phrase in tool_rules, phrase
 e2e_guide = texts['agents/mergecraft/e2e/README.md']
-for phrase in ['xcrun simctl shutdown <device-id>', 'Never run `xcrun simctl shutdown all`.', 'adb -s <serial> emu kill']:
+for phrase in [
+    'xcrun simctl shutdown <device-id>',
+    'Never run `xcrun simctl shutdown all`.',
+    'adb -s <serial> emu kill',
+    'If the assigned AVD is already running, leave it untouched, do not treat it as reuse or use another serial, and report the affected cases as `BLOCKED`.',
+]:
     assert phrase in e2e_guide, phrase
 tester_request = texts['agents/mergecraft/tester-request.template.md']
 assert tester_request.splitlines()[0] == 'Read ~/.agents/mergecraft/tester.md before anything else.'
