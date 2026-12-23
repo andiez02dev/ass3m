@@ -1,11 +1,12 @@
 import { realpath } from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
-import { latestReview, progress, reviewPhase, testerResult } from './flow.mjs'
+import { flowFiles, gitFacts, latestReview, planBody, planFacts, progress, reviewPhase, safeFlowFile, testerResult } from './flow.mjs'
 import { classify } from './checkout.mjs'
-import { registerActions, safePlan } from './actions.mjs'
+import { actionTarget, registerActions, safePlan } from './actions.mjs'
 import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from './agents.mjs'
 import { ownerItems, stageFor } from './stages.mjs'
 import { openTab, runOrca, tabFolder } from './tab.mjs'
+import { taskFileName, taskModel } from './task.mjs'
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 const phaseLabel = {
@@ -23,6 +24,7 @@ export default async function activate(orca, runCli = runOrca) {
   let lastStatus
   let cursor
   let lastSelected = null
+  let taskId = null
   const selectionEvents = []
 
   function publish(next) {
@@ -37,6 +39,7 @@ export default async function activate(orca, runCli = runOrca) {
     let unavailable = false
     const observedOutcomes = new Map(outcomes)
     const listedTerminals = new Set()
+    const roots = new Map()
     const recentSelections = selectionEvents.splice(0)
     try {
       const [list, context] = await Promise.all([
@@ -111,6 +114,7 @@ export default async function activate(orca, runCli = runOrca) {
         row.stage = stageFor(row)
         if (selected) selectedBase = plan.base
         rows.push(row)
+        roots.set(row.id, checkout.root)
       }
       rows.sort((a, b) => collator.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       const previousRows = new Map(snapshot.rows.map(row => [row.id, row]))
@@ -160,7 +164,18 @@ export default async function activate(orca, runCli = runOrca) {
     }
     const queue = attentionQueue(next.rows)
     if (queue[0]?.terminalId !== cursor?.head) cursor = null
-    publish({ ...next, agents: { counts: total, next: nextTarget(queue, cursor).target, queued: queue.length, unavailable } })
+    const requested = taskId
+    const row = requested && next.rows.find(row => row.id === requested)
+    let task = null
+    if (row) {
+      const root = roots.get(row.id)
+      const [plan, files] = await Promise.all([planBody(root), flowFiles(root)])
+      const git = await gitFacts(root, planFacts(plan.split(/^## /m, 1)[0]).baseSha)
+      task = taskModel(row, { plan, files, git, events: agentEvents.get(row.id) })
+    }
+    if (requested !== taskId) return
+    if (!row) taskId = null
+    publish({ ...next, task, agents: { counts: total, next: nextTarget(queue, cursor).target, queued: queue.length, unavailable } })
   }
 
   let running
@@ -223,11 +238,54 @@ export default async function activate(orca, runCli = runOrca) {
     return focusTerminal(step.target.terminalId)
   }
 
+  function showTracker() {
+    taskId = null
+    if (snapshot.task) publish({ ...snapshot, task: null })
+    return { ok: true }
+  }
+
+  async function showTask(input) {
+    const workspaceId = input?.workspaceId
+    if (workspaceId === null) return showTracker()
+    const unavailable = { ok: false, tone: 'neutral', message: 'That worktree is no longer available.' }
+    if (typeof workspaceId !== 'string' || !snapshot.rows.some(row => row.id === workspaceId)) return unavailable
+    taskId = workspaceId
+    await schedule()
+    return snapshot.task?.workspaceId === workspaceId ? { ok: true } : unavailable
+  }
+
+  async function openFile(input, { signal } = {}) {
+    const { workspaceId, name } = input ?? {}
+    const row = snapshot.rows.find(row => row.id === workspaceId)
+    if (typeof workspaceId !== 'string' || !row || !taskFileName(name)) {
+      return { ok: false, message: 'Record unavailable for this worktree.' }
+    }
+    const { host } = orca
+    const expected = { workspaceId, projectId: row.projectId }
+    const unavailable = { ok: false, message: 'Record unavailable or the target changed.' }
+    try {
+      const target = await actionTarget(host, expected)
+      if (!target || (!target.linked && !target.branch.startsWith('feature/')) ||
+          !await safeFlowFile(target.path, name) || signal?.aborted) return unavailable
+      const workspace = await host.call('workspace.open', { workspaceId })
+      if (!workspace?.opened) return { ok: false, message: 'Orca could not open this worktree.' }
+      const current = await actionTarget(host, expected)
+      if (current?.path !== target.path || current.repo !== target.repo || current.linked !== target.linked ||
+          (!current.linked && !current.branch.startsWith('feature/')) ||
+          !await safeFlowFile(current.path, name) || signal?.aborted) return unavailable
+      const editor = await host.call('editor.open', { workspaceId, path: '.flow/' + name })
+      if (editor?.opened) return { ok: true }
+    } catch (error) {
+      orca.log('tracker.openFile: ' + String(error))
+    }
+    return { ok: false, message: 'Orca could not open this record.' }
+  }
+
   registerActions(orca)
   async function showTab() {
     try {
       await openTab(runCli)
-      return { ok: true }
+      return showTracker()
     } catch (error) {
       const message = error.message || String(error)
       orca.log('tracker.openTab: ' + message)
@@ -237,6 +295,8 @@ export default async function activate(orca, runCli = runOrca) {
   orca.panels.handle('tracker.openTab', showTab)
   orca.commands.register('tracker.openTab', async () => (await showTab()).message)
   orca.panels.handle('tracker.get', input => input?.refresh === true ? schedule().then(() => snapshot) : snapshot)
+  orca.panels.handle('tracker.task', showTask)
+  orca.panels.handle('tracker.openFile', openFile)
   orca.panels.handle('tracker.focus', focusAgent)
   orca.panels.handle('tracker.next', focusNext)
   orca.commands.register('tracker.next', async () => {

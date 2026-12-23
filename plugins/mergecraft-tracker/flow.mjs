@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 const run = promisify(execFile)
 const phases = new Set(['planned', 'building', 'built', 'review-pass', 'changes'])
 
-async function safeFlowFile(root, name) {
+export async function safeFlowFile(root, name) {
   if (typeof name !== 'string' || name !== basename(name) || /[\\\x00-\x1f\x7f]/.test(name)) return null
   const flow = join(root, '.flow')
   const file = join(flow, name)

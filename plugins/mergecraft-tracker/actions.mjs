@@ -1,10 +1,11 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { lstat, realpath } from 'node:fs/promises'
+import { realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
 import { classify } from './checkout.mjs'
+import { safeFlowFile } from './flow.mjs'
 
 const run = promisify(execFile)
 const planPath = '.flow/plan.md'
@@ -62,14 +63,7 @@ async function liveTabTitles(path, worktreeId, terminals) {
 }
 
 export async function safePlan(root) {
-  try {
-    const file = join(root, planPath)
-    if (!(await lstat(join(root, '.flow'))).isDirectory()) return false
-    const stat = await lstat(file)
-    return stat.isFile() && stat.nlink === 1 && await realpath(file) === file
-  } catch {
-    return false
-  }
+  return Boolean(await safeFlowFile(root, 'plan.md'))
 }
 
 async function localRoot(path) {
@@ -77,7 +71,7 @@ async function localRoot(path) {
   return realpath(path).catch(() => null)
 }
 
-async function actionTarget(host, expected) {
+export async function actionTarget(host, expected) {
   const [list, projects] = await Promise.all([
     host.call('workspace.list'), host.call('project.list')
   ])
