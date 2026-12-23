@@ -4,9 +4,57 @@ import assert from 'node:assert/strict'
 import { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import activate, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
+import activateWorker, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
+import { registerActions as registerWorkerActions } from '../plugins/mergecraft-tracker/actions.mjs'
 import { latestReview, planFacts } from '../plugins/mergecraft-tracker/flow.mjs'
 import { reviewReport, stageFor, trackerModel } from '../plugins/mergecraft-tracker/stages.mjs'
+import { taskModel } from '../plugins/mergecraft-tracker/task.mjs'
+
+function jsonValue(value, path, ancestors = new Set()) {
+  if (value === null || ['boolean', 'string'].includes(typeof value) || Number.isFinite(value)) return value
+  const plain = value && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value))
+  assert.ok((plain || Array.isArray(value)) && !ancestors.has(value), path + ' is a non-JSON value')
+  ancestors.add(value)
+  const keys = Array.isArray(value) ? Array.from(value.keys()) : Reflect.ownKeys(value)
+  for (const key of keys) {
+    assert.notEqual(typeof key, 'symbol', path + ' has a non-JSON key')
+    jsonValue(value[key], path + '.' + key, ancestors)
+  }
+  ancestors.delete(value)
+  return value
+}
+
+function strictHost(orca) {
+  return {
+    ...orca,
+    host: { call(method, input) {
+      if (method === 'storage.set') jsonValue(input.value, method)
+      return orca.host.call(method, input)
+    } },
+    panels: { ...orca.panels, handle(name, handler) {
+      return orca.panels.handle(name, (...args) => {
+        const answer = handler(...args)
+        return answer instanceof Promise ? answer.then(value => jsonValue(value, name)) : jsonValue(answer, name)
+      })
+    } }
+  }
+}
+
+const activate = (orca, ...args) => activateWorker(strictHost(orca), ...args)
+const registerActions = (orca, ...args) => registerWorkerActions(strictHost(orca), ...args)
+
+test('worker fixture rejects non-JSON answers and storage writes', async () => {
+  const writes = []
+  const handlers = new Map()
+  const fixture = strictHost({ host: { call: (...args) => writes.push(args) },
+    panels: { handle: (name, handler) => handlers.set(name, handler) } })
+  for (const value of [undefined, () => {}, NaN, Infinity, 1n, new Map()]) {
+    fixture.panels.handle('test', async () => ({ nested: value }))
+    await assert.rejects(handlers.get('test')(), /non-JSON value/)
+    assert.throws(() => fixture.host.call('storage.set', { key: 'test', value: [value] }), /non-JSON value/)
+  }
+  assert.equal(writes.length, 0)
+})
 
 const fixtureHome = await mkdtemp(join(tmpdir(), 'mergecraft-fixture-home-'))
 after(() => rm(fixtureHome, { recursive: true, force: true }))
@@ -560,7 +608,6 @@ test('live agent status and focus span tracked worktrees in different repositori
 })
 
 test('Tracker actions validate named local targets and stop unsafe or duplicate launches', async t => {
-  const { registerActions } = await import('../plugins/mergecraft-tracker/actions.mjs')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-actions-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const repo = join(root, 'repo')
@@ -768,7 +815,6 @@ test('Tracker actions validate named local targets and stop unsafe or duplicate 
 })
 
 test('Tracker switches from ASS3M after opening New and Layout locally', async t => {
-  const { registerActions } = await import('../plugins/mergecraft-tracker/actions.mjs')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracker-switch-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const repo = join(root, 'repo')
@@ -1086,7 +1132,6 @@ test('unverified review evidence explains the reason without changing its phase'
 })
 
 test('Task review type comes from a single supported header without changing review evidence', async t => {
-  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-review-type-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim()
@@ -1111,7 +1156,6 @@ test('Task review type comes from a single supported header without changing rev
 })
 
 test('Tracker launches locally and verifies live tab titles through the installed CLI boundary', async t => {
-  const { registerActions } = await import('../plugins/mergecraft-tracker/actions.mjs')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracker-launcher-')))
   const env = { ...process.env }
   t.after(async () => {
@@ -1346,6 +1390,36 @@ test('Task readers cap plan reads and report live Git and file metadata', async 
   assert.deepEqual(dirty.commits, [])
 })
 
+test('sparse Task models keep missing values JSON-safe', async t => {
+  const { gitFacts } = await import('../plugins/mergecraft-tracker/flow.mjs')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-sparse-task-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const unavailable = await gitFacts(root, 'invalid base SHA')
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim()
+  git('init', '-qb', 'main')
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base', '--allow-empty')
+  const sha = git('rev-parse', 'HEAD')
+  const row = { id: 'task', name: 'Task', stage: 'build', agents: [] }
+  const plan = '# Task\nStatus: building\nBase SHA: ' + sha
+  const files = [{ name: 'plan.md', at: 1 }]
+  const zero = await gitFacts(root, sha)
+  const invalid = await gitFacts(root, 'invalid base SHA')
+  assert.equal(zero.commitCount, 0)
+  assert.equal(invalid.commitCount, null)
+  assert.equal(unavailable.head, null)
+  for (const [name, task, input] of [
+    ['no plan', { ...row, stage: 'intake' }, { git: zero }],
+    ['plan only, zero commits', row, { plan, files, git: zero }],
+    ['invalid base', row, { plan: plan.replace(sha, 'invalid base SHA'), files, git: invalid }],
+    ['Git and agent status unavailable', { ...row, agents: null }, { plan, files, git: unavailable }]
+  ]) {
+    const model = jsonValue(taskModel(task, input), name)
+    assert.equal(model.stages.build.last, null)
+    assert.equal(new Map(model.stages.review.facts).get('Latest report'), null)
+    assert.equal(new Map(model.facts).get('Plan changed'), files === input.files ? 1 : null)
+  }
+})
+
 test('Task requests keep a current page and open only safe records in the same tracked worktree', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-task-target-')))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -1356,11 +1430,11 @@ test('Task requests keep a current page and open only safe records in the same t
   git('init', '-qb', 'main')
   git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base', '--allow-empty')
   git('worktree', 'add', '-qb', 'task', path)
+  git('-C', path, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'keep this commit visible', '--allow-empty')
   const flow = join(path, '.flow')
   await mkdir(flow)
-  await writeFile(join(flow, 'plan.md'), '# Task\nStatus: built\n')
+  const savePlan = sha => writeFile(join(flow, 'plan.md'), '# Task\nStatus: built\nBase SHA: ' + String(sha).trim() + '\n')
   const allowed = ['review-r2.md', 'tester-request.md', 'builder-request-r2.md', 'builder-request-pr2.md']
-  for (const name of allowed) await writeFile(join(flow, name), 'record')
   const workspace = { id: 'task', path, projectId: 'repo', kind: 'worktree', hostId: 'local' }
   const base = { ...workspace, id: 'repo', path: repo }
   let workspaces = [workspace, base]
@@ -1368,6 +1442,7 @@ test('Task requests keep a current page and open only safe records in the same t
   let canOpen = true
   let opened = []
   let posts = 0
+  let scans = 0
   const panels = new Map()
   const commands = new Map()
   const events = new Map()
@@ -1376,13 +1451,13 @@ test('Task requests keep a current page and open only safe records in the same t
   await activate({
     host: { call: async (method, input) => {
       switch (method) {
-        case 'workspace.list': return { workspaces }
+        case 'workspace.list': scans++; return { workspaces }
         case 'workspace.readContext': return { workspaceId: 'ass3m' }
         case 'project.list': return { projects: [{ id: 'repo', kind: 'git', hostId: 'local', path: repo }] }
         case 'agents.list': return { agents: [
           { terminalId: 'lead', agent: 'claude', title: 'Lead · Task', state: 'working', stateStartedAt: 1 },
-          { terminalId: null, agent: 'codex', title: null, state: 'done', stateStartedAt: 2 },
-          { terminalId: null, agent: 'claude', title: null, state: 'working', stateStartedAt: 3 }
+          { terminalId: null, sessionId: 'codex-session', agent: 'codex', title: null, state: 'done', stateStartedAt: 2 },
+          { terminalId: null, sessionId: 'claude-session', agent: 'claude', title: null, state: 'working', stateStartedAt: 3 }
         ] }
         case 'statusBar.update': return
         case 'workspace.open': assert.equal(input.workspaceId, 'task'); await afterOpen?.(); return { opened: canOpen }
@@ -1404,6 +1479,18 @@ test('Task requests keep a current page and open only safe records in the same t
   const input = { workspaceId: 'task' }
   assert.equal(get().task ?? null, null)
   assert.equal((await task({ workspaceId: 'repo' })).ok, false)
+  assert.equal((await task(input)).ok, true)
+  assert.equal(get().task.stage, 'intake')
+  assert.equal(get().task.stages.plan.last, null)
+  await savePlan(git('-C', path, 'rev-parse', 'HEAD'))
+  const planOnly = (await get({ refresh: true })).task
+  assert.equal(planOnly.stages.build.summary, '0 commits since base')
+  assert.equal(planOnly.stages.build.last, null)
+  assert.equal(new Map(planOnly.stages.review.facts).get('Latest report'), null)
+  assert.equal((await task({ workspaceId: null })).ok, true)
+  await savePlan(git('rev-parse', 'HEAD'))
+  for (const name of allowed) await writeFile(join(flow, name), 'record')
+  await get({ refresh: true })
   const [listRow] = trackerModel(get(), 'all').groups.flatMap(group => group.rows)
   const focus = panels.get('tracker.focus')
   const action = panels.get('tracker.action')
@@ -1426,6 +1513,7 @@ test('Task requests keep a current page and open only safe records in the same t
   assert.equal((await task(input)).ok, true)
   assert.ok(posts > before)
   assert.equal(get().task.workspaceId, 'task')
+  assert.equal(get().task.stages.build.summary, '1 commit since base')
   assert.equal(get().task.roles[0].cli, 'claude')
   assert.deepEqual(get().task.otherAgents.map(agent => [agent.cli, agent.terminalId]), [
     ['codex', null], ['claude', null]
@@ -1440,6 +1528,24 @@ test('Task requests keep a current page and open only safe records in the same t
   assert.deepEqual(get().task.activity.find(item => item.source === 'Agent'), {
     source: 'Agent', at: event.receivedAt, name: 'Tech Lead', text: 'Working'
   })
+  const sessionEvent = { workspaceId: 'host-id', workspaceListId: 'task', state: 'working' }
+  const beforeReplays = scans
+  await Promise.all(Array.from({ length: 70 }, (_, i) => changed({
+    ...sessionEvent, sessionId: i % 2 ? 'codex-session' : 'claude-session', receivedAt: event.receivedAt + i + 1
+  })))
+  assert.ok(scans > beforeReplays, 'session events still request a refresh')
+  await changed({ ...sessionEvent, sessionId: 'codex-session', receivedAt: event.receivedAt + 80, state: 'waiting' })
+  await changed({ ...sessionEvent, sessionId: 'codex-session', receivedAt: event.receivedAt + 81, state: 'blocked' })
+  await changed({ ...event, receivedAt: event.receivedAt + 82 })
+  const anonymous = { ...sessionEvent, title: 'Tester · Task', receivedAt: event.receivedAt + 83 }
+  await changed(anonymous)
+  await changed({ ...anonymous, receivedAt: event.receivedAt + 84 })
+  const activity = get().task.activity
+  assert.deepEqual(activity.filter(item => item.source === 'Agent').map(({ name, text }) => [name, text]), [
+    ['QA Tester', 'Working'], ['codex', 'Needs you'], ['codex', 'Working'], ['claude', 'Working'], ['Tech Lead', 'Working']
+  ])
+  assert.ok(activity.some(item => item.source === '.flow' && item.name === 'plan.md'))
+  assert.ok(activity.some(item => item.source === 'Git' && item.text === 'keep this commit visible'))
 
   const open = panels.get('tracker.openFile')
   for (const name of allowed) assert.deepEqual(await open({ ...input, name }), { ok: true })

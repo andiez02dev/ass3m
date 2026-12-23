@@ -172,7 +172,8 @@ export function renderTask(task, actions, stageTab) {
   const badges = element('div', 'task-badges',
     task.ticket ? element('span', 'task-badge mono', task.ticket) : null, stageBadge,
     task.round ? element('span', 'task-badge', 'Round ' + task.round) : null,
-    task.waits.length ? element('span', 'task-badge warn-text', task.waits.length + ' need you') : null)
+    task.waits.length ? element('span', 'task-badge warn-text',
+      task.waits.length === 1 ? '1 needs you' : task.waits.length + ' need you') : null)
   const header = element('header', 'task-head', back, element('div', 'task-heading',
     element('h2', '', task.title), badges),
     element('div', 'task-actions',

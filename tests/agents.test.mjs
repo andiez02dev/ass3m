@@ -196,6 +196,8 @@ test('Task model describes live roles, records and the most recent activity from
   assert.deepEqual(model.waits.map(item => item.text), ['approve QA', 'Tech Lead · Needs you'])
   assert.deepEqual(model.stages.verify.progress, { passed: 1, total: 2 })
   assert.match(model.stages.verify.summary, /last on HEAD/)
+  assert.match(model.stages.verify.summary, /^1 build log entry ·/)
+  assert.equal(model.stages.build.summary, '1 commit since base · Dispatch ctx_1')
   assert.deepEqual(model.stages.plan.records.map(file => file.name), ['plan.md', 'plan-check.md'])
   assert.deepEqual(new Set(model.activity.map(event => event.source)), new Set(['Git', '.flow', 'Agent']))
   assert.equal(model.activity.length, 30)

@@ -14,6 +14,8 @@ const phaseLabel = {
   'review-pass': 'Review passed', 'review-outdated': 'Review outdated', 'review-unverified': 'Review unverified',
   'no plan': 'No plan', unavailable: 'Unavailable', unknown: 'Unknown'
 }
+const activityLabel = { needs: 'Needs you', failed: 'Failed', stopped: 'Stopped', done: 'Done', working: 'Working' }
+const activityKey = ({ terminalId, sessionId }) => terminalId ? 'terminal:' + terminalId : sessionId ? 'session:' + sessionId : null
 let timer
 
 export default async function activate(orca, runCli = runOrca) {
@@ -114,6 +116,16 @@ export default async function activate(orca, runCli = runOrca) {
       await Promise.all(rows.map(async row => {
         try {
           const { agents } = await orca.host.call('agents.list', { workspaceId: row.id })
+          const history = agentEvents.get(row.id)
+          if (history) {
+            history.names = new Map(agents.flatMap(({ terminalId, sessionId, title, agent }) => {
+              const role = paneRole(title)
+              const name = role === 'agent' ? agent : roleName(role)
+              if (!name) return []
+              return [terminalId && ['terminal:' + terminalId, name], sessionId && ['session:' + sessionId, name]].filter(Boolean)
+            }))
+            for (const entry of history.entries) entry.name ??= history.names.get(entry.key) ?? null
+          }
           row.agents = rowAgents(agents, outcomes)
           for (const agent of row.agents) {
             const cli = agents.find(pane => pane.terminalId === agent.terminalId && pane.title === agent.title &&
@@ -163,7 +175,7 @@ export default async function activate(orca, runCli = runOrca) {
       const root = roots.get(row.id)
       const [plan, files] = await Promise.all([planBody(root), flowFiles(root)])
       const git = await gitFacts(root, planFacts(plan.split(/^## /m, 1)[0]).baseSha)
-      task = taskModel(row, { plan, files, git, events: agentEvents.get(row.id) })
+      task = taskModel(row, { plan, files, git, events: agentEvents.get(row.id)?.entries })
     }
     if (requested !== taskId) return
     if (!row) taskId = null
@@ -313,13 +325,19 @@ export default async function activate(orca, runCli = runOrca) {
     }
     const id = workspaceListId ?? workspaceId
     if (typeof id === 'string' && Number.isFinite(receivedAt)) {
-      const history = agentEvents.get(id) ?? []
-      const known = snapshot.rows.find(row => row.id === id)?.agents?.find(agent => agent.terminalId === terminalId)
-      const label = { needs: 'Needs you', failed: 'Failed', stopped: 'Stopped', done: 'Done', working: 'Working' }
-      history.push({ source: 'Agent', at: receivedAt, name: roleName(paneRole(title, known?.role)),
-        text: label[paneState(state, outcome)] })
-      if (history.length > 50) history.shift()
-      agentEvents.set(id, history)
+      const history = agentEvents.get(id) ?? { entries: [], states: new Map(), names: new Map() }
+      const key = activityKey(event)
+      const role = paneRole(title)
+      const name = role === 'agent' ? history.names.get(key) ?? null : roleName(role)
+      const text = activityLabel[paneState(state, outcome)]
+      const previous = history.entries.at(-1)
+      const repeated = key ? history.states.get(key) === text : previous?.name === name && previous.text === text
+      if (!repeated) {
+        if (key) history.states.set(key, text)
+        history.entries.push({ key, name, source: 'Agent', at: receivedAt, text })
+        if (history.entries.length > 50) history.entries.shift()
+        agentEvents.set(id, history)
+      }
     }
     return schedule()
   })
