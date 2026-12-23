@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from '../plugins/mergecraft-tracker/agents.mjs'
-import { ownerItems, reviewReport, stageFor } from '../plugins/mergecraft-tracker/stages.mjs'
+import { ROLE_ICONS, STAGE_ICONS } from '../plugins/mergecraft-tracker/icons.mjs'
+import { ownerItems, reviewReport, STAGES, stageFor, stageProgress, trackerModel } from '../plugins/mergecraft-tracker/stages.mjs'
 
 test('agent states and outcomes map to Tracker states', () => {
   for (const [outcome, finished] of [
@@ -122,4 +123,43 @@ test('the stage and review label use independently verified evidence', () => {
   assert.equal(reviewReport(pass), 'Passed')
   assert.equal(reviewReport(outdated), 'Outdated')
   assert.equal(reviewReport({ verdict: 'PASS', state: 'unverified' }), 'Unverified')
+})
+
+test('stage progress names every step and marks exactly the current one', () => {
+  const names = ['Intake', 'Plan', 'Build', 'Verify', 'Review', 'Ship']
+  for (const [index, stage] of STAGES.entries()) {
+    const progress = stageProgress(stage.id)
+    assert.equal(progress.label, names[index] + ' ' + (index + 1) + '/6')
+    assert.deepEqual(progress.steps.map(step => step.name), names)
+    assert.deepEqual(progress.steps.filter(step => step.current).map(step => step.name), [names[index]])
+  }
+  assert.equal(stageProgress('unknown').label, 'Unknown')
+  assert.equal(stageProgress('unknown').steps.some(step => step.current), false)
+})
+
+test('Tracker groups real rows, keeps global attention and prepares named worktree requests', () => {
+  const rows = [
+    { id: 'b', name: 'B', projectId: 'second', project: 'Second', linked: true, plan: true, agents: [] },
+    { id: 'a', name: 'A', projectId: 'first', project: 'First', owner: true, agents: [
+      { role: 'builder', state: 'working', terminalId: 'working' },
+      { role: 'builder', state: 'failed', terminalId: 'failed' },
+      { role: 'tester', state: 'needs', terminalId: null }
+    ] }
+  ]
+  const snapshot = { rows, lastSelected: { projectId: 'second', workspaceId: 'b', project: 'Second' } }
+  const repo = trackerModel(snapshot)
+  assert.deepEqual(repo.groups.map(group => group.rows.map(row => row.id)), [['b']])
+  assert.deepEqual(repo.needs.map(item => item.row.id), ['a'])
+  assert.deepEqual(repo.groups[0].rows[0].layout, { kind: 'layout', projectId: 'second', workspaceId: 'b' })
+  assert.deepEqual(repo.groups[0].rows[0].open, { workspaceId: 'b' })
+  const all = trackerModel(snapshot, 'all')
+  assert.deepEqual(all.groups.map(group => group.name), ['First', 'Second'])
+  const a = all.groups[0].rows[0]
+  assert.equal(a.plan, null)
+  assert.deepEqual(a.roles.map(agent => agent.focus), [{ terminalId: 'failed' }, { workspaceId: 'a' }])
+  assert.equal(all.groups[1].rows[0].lastSelected, true)
+  assert.equal(trackerModel({ ...snapshot, lastSelected: { projectId: null } }).all, true)
+  assert.deepEqual(Object.keys(ROLE_ICONS).map(roleName), ['Tech Lead', 'Builder', 'QA Tester', 'Code Reviewer'])
+  assert.equal(new Set(Object.values(ROLE_ICONS)).size, 4)
+  assert.ok(STAGES.every(stage => STAGE_ICONS[stage.id]))
 })

@@ -3,10 +3,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ASS3M Tracker</title>
+<link rel="stylesheet" href="./view.css">
 <body>
   <main>
-    <h1>ASS3M Tracker</h1>
-    <p id="status" role="status">Loading tasks…</p>
+    <header class="shell">
+      <span class="brand" id="brand"><span class="word">ASS3M</span></span>
+      <h1 id="page-title">Tracker</h1>
+      <span class="muted updated" id="updated"></span>
+      <button type="button" class="btn sm" id="refresh" aria-label="Refresh" title="Refresh"></button>
+    </header>
+    <p class="feedback" id="feedback" role="status" hidden></p>
+    <div id="tracker"><p class="notice" role="status">Loading tasks…</p></div>
   </main>
   <script type="module" src="./view.js"></script>
 </body>

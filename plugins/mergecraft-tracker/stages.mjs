@@ -7,6 +7,14 @@ export const STAGES = [
   { id: 'ship', name: 'Ship', owners: ['lead'] }
 ]
 
+export function stageProgress(stage) {
+  const index = STAGES.findIndex(step => step.id === stage)
+  return {
+    label: index < 0 ? 'Unknown' : `${STAGES[index].name} ${index + 1}/${STAGES.length}`,
+    steps: STAGES.map(({ name }, i) => ({ name, current: i === index, past: i < index }))
+  }
+}
+
 export function reviewReport(review) {
   if (!review || review.state === 'missing') return null
   if (review.verdict === 'CHANGES' && review.sha) return 'Changes'
@@ -36,4 +44,53 @@ export function ownerItems(rows) {
     if (row.owner || agents.length) items.set(row.id, { row, agents })
   }
   return [...items.values()]
+}
+
+const urgency = ['failed', 'needs', 'working', 'stopped', 'done']
+const byName = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
+
+export function trackerModel(snapshot, scope) {
+  const { rows, lastSelected } = snapshot
+  const repo = lastSelected?.projectId ? lastSelected : null
+  const all = scope === 'all' || !repo
+  const needs = ownerItems(rows)
+  const waiting = new Set(needs.map(item => item.row.id))
+  const groups = new Map()
+  let count = 0
+  for (const row of rows) {
+    if (!all && row.projectId !== repo.projectId) continue
+    const open = { workspaceId: row.id }
+    const target = { ...open, projectId: row.projectId }
+    const roles = new Map()
+    for (const agent of row.agents ?? row.lastAgents ?? []) {
+      const previous = roles.get(agent.role)
+      if (!previous || urgency.indexOf(agent.state) < urgency.indexOf(previous.state)) {
+        roles.set(agent.role, { ...agent, focus: agent.terminalId ? { terminalId: agent.terminalId } : open })
+      }
+    }
+    if (!groups.has(row.projectId)) {
+      groups.set(row.projectId, { id: row.projectId, name: row.project || 'Unknown repository', rows: [] })
+    }
+    groups.get(row.projectId).rows.push({
+      ...row, roles: [...roles.values()], open, waiting: waiting.has(row.id),
+      lastSelected: row.id === lastSelected?.workspaceId,
+      plan: row.plan && row.projectId ? { kind: 'plan', ...target } : null,
+      layout: row.linked && row.projectId ? { kind: 'layout', ...target } : null
+    })
+    count++
+  }
+  return {
+    all, repo, count, needs,
+    groups: [...groups.values()].sort((a, b) => byName.compare(a.name, b.name) ||
+      String(a.id).localeCompare(String(b.id)))
+  }
+}
+
+export function relativeTime(timestamp, now = Date.now()) {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return ''
+  const minutes = Math.floor(Math.max(0, now - timestamp) / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return minutes + ' min ago'
+  if (minutes < 1440) return Math.floor(minutes / 60) + ' h ago'
+  return Math.floor(minutes / 1440) + ' d ago'
 }

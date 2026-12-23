@@ -16,7 +16,7 @@ const phaseLabel = {
 let timer
 
 export default async function activate(orca, runCli = runOrca) {
-  let snapshot = { rows: [], note: 'Loading worktrees…' }
+  let snapshot = { rows: [], note: 'Loading worktrees…', loading: true }
   const classifications = new Map()
   const outcomes = new Map()
   let lastStatus
@@ -225,7 +225,7 @@ export default async function activate(orca, runCli = runOrca) {
   }
   orca.panels.handle('tracker.openTab', showTab)
   orca.commands.register('tracker.openTab', async () => (await showTab()).message)
-  orca.panels.handle('tracker.get', () => snapshot)
+  orca.panels.handle('tracker.get', input => input?.refresh === true ? schedule().then(() => snapshot) : snapshot)
   orca.panels.handle('tracker.focus', focusAgent)
   orca.panels.handle('tracker.next', focusNext)
   orca.commands.register('tracker.next', async () => {
