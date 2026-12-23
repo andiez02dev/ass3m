@@ -489,7 +489,7 @@ test('Tracker actions put persistent feedback immediately below the controls', a
   await view.type({ label: 'Base branch (optional)' }, 'develop')
   reply = { ok: false, tone: 'warning', message: 'The worktree was created, but the layout may be incomplete.' }
   await view.press(button('Create and open layout'))
-  assert.deepEqual(requests.at(-1), { kind: 'new', workspaceId: 'task', projectId: 'repo', name: 'FNX-28-add-actions', base: 'develop' })
+  assert.deepEqual(requests.at(-1), { kind: 'new', projectId: 'repo', name: 'FNX-28-add-actions', base: 'develop' })
   expectFeedback('warning', reply.message)
   assert.equal(actionNodes()[2].type, 'Box')
   assert.equal(view.valueOf({ label: 'Task name' }), 'FNX-28-add-actions')

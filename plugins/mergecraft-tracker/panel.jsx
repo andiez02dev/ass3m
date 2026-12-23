@@ -26,7 +26,8 @@ async function invoke(kind, selection, values = {}) {
   set(pending, kind)
   try {
     const { workspaceId, projectId } = selection
-    const result = await plugin.request('tracker.action', { kind, workspaceId, projectId, ...values }, { timeoutMs: 120000 })
+    const target = kind === 'new' ? { projectId } : { workspaceId, projectId }
+    const result = await plugin.request('tracker.action', { kind, ...target, ...values }, { timeoutMs: 120000 })
     if (kind === 'new' && result.ok) set(draft, null)
     if (kind !== 'plan' || !result.ok) set(feedback, result)
   } catch {
