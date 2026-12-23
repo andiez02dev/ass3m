@@ -966,6 +966,18 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   assert.equal(builtReviewCommands.length, 1, 'verify the built Base PASS once and skip the CHANGES row')
   assert.ok(builtReviewCommands[0].includes('HEAD^{commit}') && builtReviewCommands[0].includes(oldBase))
 
+  const baseHead = head(repo)
+  await writeFile(basePlan, 'Status: building\n')
+  await writeFile(join(repo, '.flow/review.md'), evidence(baseHead))
+  await writeFile(trace, '')
+  await tick()
+  assert.equal(row('base').label, 'Building')
+  assert.equal(row('base').stage, 'build')
+  assert.equal(reviewReport(row('base').review), 'Passed')
+  const buildingReviewCommands = (await readFile(trace, 'utf8')).split('\n').filter(line => line.includes('rev-parse'))
+  assert.equal(buildingReviewCommands.length, 1, 'verify the building Base PASS once and skip the CHANGES row')
+  assert.ok(buildingReviewCommands[0].includes('HEAD^{commit}') && buildingReviewCommands[0].includes(baseHead))
+
   await rm(join(task, '.flow/plan.md'))
   const tester = () => snapshot().rows.find(row => row.id === 'current').tester
   const older = join(task, '.flow/test-report-9.md')
