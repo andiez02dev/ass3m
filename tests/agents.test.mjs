@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from '../plugins/mergecraft-tracker/agents.mjs'
-import { ROLE_ICONS, STAGE_ICONS } from '../plugins/mergecraft-tracker/icons.mjs'
+import { ROLE_AVATARS, ROLE_ICONS, STAGE_ICONS } from '../plugins/mergecraft-tracker/icons.mjs'
 import { ownerItems, reviewReport, STAGES, stageFor, stageProgress, trackerModel } from '../plugins/mergecraft-tracker/stages.mjs'
 
 test('agent states and outcomes map to Tracker states', () => {
@@ -223,5 +225,24 @@ test('Task model keeps the review result and the parser reason available to the 
     assert.equal(model.review.result, result)
     if (typeof reason === 'string') assert.equal(model.review.reason, reason)
     else assert.match(model.review.reason, reason)
+  }
+})
+
+test('each role avatar matches the approved Humation original with only the new viewBox', async () => {
+  const originals = {
+    lead: '8a84074a3f5eb3ffb94f96d445a95efa86d646de03b48d2aa963301672ab0624',
+    builder: '4e7cee0b96e0e96424524a3eed1032163672c2d51125083f6add0446982adf56',
+    tester: 'ac0667959770c787b00452bdd8f8ab09e67245d0823eb94e589f7311645d3cca',
+    reviewer: 'ef3d86df9dc2ac83882c0ff1c14a0981b425acef63d19105af60ef9d9870af2a'
+  }
+  assert.deepEqual(Object.keys(ROLE_AVATARS).map(roleName), ['Tech Lead', 'Builder', 'QA Tester', 'Code Reviewer'])
+  const plugin = new URL('../plugins/mergecraft-tracker/', import.meta.url)
+  for (const [role, hash] of Object.entries(originals)) {
+    const path = ROLE_AVATARS[role]
+    assert.equal(path, './assets/avatars/' + role + '.svg')
+    const svg = await readFile(new URL(path, plugin), 'utf8')
+    assert.match(svg, /^<svg [^>]+viewBox="10 9 56 56"/)
+    const restored = svg.replace('viewBox="10 9 56 56"', 'viewBox="-4 -4.5 88 88"')
+    assert.equal(createHash('sha256').update(restored).digest('hex'), hash, role)
   }
 })
