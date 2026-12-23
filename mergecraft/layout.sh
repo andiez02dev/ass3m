@@ -62,7 +62,7 @@ LEAD=$(orca terminal create --worktree "path:$WT" --title "$TITLE" \
 orca terminal set-pane-title --terminal "$LEAD" --title "lead · $LEAD_CMD" >/dev/null
 B1=$(orca terminal split --terminal "$LEAD" --direction vertical \
   --command "$BUILDER_START" --json | h)
-# Orca can open a panel when its plugin is running or idle. A failed probe keeps the terminal tracker.
+# A running or idle Tracker plugin takes the place of the terminal tracker. A failed probe keeps it.
 TR=''
 if orca plugin list --json 2>/dev/null | python3 -c '
 import json, sys

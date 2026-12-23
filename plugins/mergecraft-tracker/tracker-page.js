@@ -25,7 +25,7 @@ export function icon(path, size = 14) {
   return svg
 }
 
-function button(label, click, { path, className = 'btn sm', key = label, iconOnly = false } = {}) {
+export function button(label, click, { path, className = 'btn sm', key = label, iconOnly = false } = {}) {
   const control = element('button', className, path ? icon(path, 13) : null, iconOnly ? null : label)
   control.type = 'button'
   control.dataset.focusKey = key
@@ -149,8 +149,11 @@ function reports(row) {
 }
 
 function taskRow(row, run) {
-  const open = () => run('tracker.focus', row.open)
-  const title = button(row.title, open, { className: 'tname ellipsis', key: 'task:' + row.id })
+  const open = button('Open worktree ' + row.name, () => run('tracker.focus', row.open),
+    { path: UI_ICONS.open, iconOnly: true, key: 'open:' + row.id })
+  open.append(element('span', 'row-open-label', 'Open worktree'))
+  const showTask = () => run('tracker.task', row.open)
+  const title = button(row.title, showTask, { className: 'tname ellipsis', key: 'task:' + row.id })
   title.title = row.title
   const name = element('span', 'mono ellipsis', row.name)
   name.title = row.name
@@ -163,11 +166,11 @@ function taskRow(row, run) {
         row.base ? element('span', 'here', 'base') : null)),
     stageCell(row), rolesCell(row, run), next, reports(row),
     element('div', 'acts',
-      button('Open worktree ' + row.name, open, { path: UI_ICONS.open, iconOnly: true, key: 'open:' + row.id }),
+      open,
       button('Plan', row.plan ? () => run('tracker.action', row.plan) : null, { key: 'plan:' + row.id }),
       button('Layout', row.layout ? () => run('tracker.action', row.layout) : null, { key: 'layout:' + row.id })))
   result.addEventListener('click', event => {
-    if (!event.target.closest('button, .with-tooltip') && !document.getSelection()?.toString()) open()
+    if (!event.target.closest('button, .with-tooltip') && !document.getSelection()?.toString()) showTask()
   })
   return result
 }

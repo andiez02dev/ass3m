@@ -1,30 +1,68 @@
 import { UI_ICONS } from './icons.mjs'
 import { element, icon, renderTracker } from './tracker-page.js'
+import { renderTask } from './task-page.js'
 import { relativeTime } from './stages.mjs'
 
 const tracker = document.querySelector('#tracker')
 const feedback = document.querySelector('#feedback')
 const updated = document.querySelector('#updated')
 const refreshButton = document.querySelector('#refresh')
+const pageTitle = document.querySelector('#page-title')
 document.querySelector('#brand').prepend(icon(UI_ICONS.logo, 17))
-document.querySelector('#page-title').prepend(icon(UI_ICONS.list))
+pageTitle.prepend(icon(UI_ICONS.list))
 refreshButton.append(icon(UI_ICONS.refresh))
 
 const state = { snapshot: null, scope: null, draft: null, projects: [], projectsLoading: false, pending: false }
 let latestRequest = 0
 let updatedAt
+let renderedTask
+let stageTab
+let disconnectDiagram
+
+function selectStage(stage) {
+  stageTab = stage
+  render()
+}
 
 function render() {
   const active = document.activeElement
-  const key = tracker.contains(active) ? active.dataset.focusKey : null
+  let key = tracker.contains(active) ? active.dataset.focusKey : null
   const selection = active instanceof HTMLInputElement ? [active.selectionStart, active.selectionEnd] : null
+  const task = state.snapshot?.task
+  const workspaceId = task?.workspaceId ?? null
+  disconnectDiagram?.()
+  disconnectDiagram = null
+  if (workspaceId !== renderedTask) {
+    stageTab = null
+    if (renderedTask !== undefined) {
+      key = workspaceId ? 'back-to-tracker' : 'task:' + renderedTask
+      window.scrollTo(0, 0)
+    }
+    renderedTask = workspaceId
+  }
+  const title = task ? 'Task · ' + (task.ticket || task.worktree) : 'Tracker'
+  if (pageTitle.textContent !== title) {
+    pageTitle.replaceChildren(icon(task ? UI_ICONS.file : UI_ICONS.list), element('span', 'ellipsis', title))
+  }
   if (state.snapshot && !state.snapshot.loading) {
-    tracker.replaceChildren(renderTracker(state, { render, run, openNew, refresh }))
+    if (task) {
+      const { page, disconnect } = renderTask(task, { run, selectStage }, stageTab)
+      tracker.replaceChildren(page)
+      if (state.snapshot.note) {
+        const notice = element('p', 'notice', state.snapshot.note)
+        notice.setAttribute('role', 'status')
+        tracker.prepend(notice)
+      }
+      disconnectDiagram = disconnect
+    } else {
+      tracker.replaceChildren(renderTracker(state, { render, run, openNew, refresh }))
+    }
   } else {
     tracker.replaceChildren(element('p', 'notice', 'Loading tasks…'))
   }
   if (key) {
     const replacement = Array.from(tracker.querySelectorAll('[data-focus-key]')).find(node => node.dataset.focusKey === key)
+      ?? (key.startsWith('task:') ? tracker.querySelector('[data-focus-key="scope-all"]') : null)
     replacement?.focus({ preventScroll: true })
     if (replacement instanceof HTMLInputElement && selection && selection[0] !== null) {
       replacement.setSelectionRange(...selection)
@@ -85,6 +123,7 @@ async function run(method, input) {
   try {
     const result = await orca.plugin.request(method, input, { timeoutMs: 120000 })
     announce(result.message || '', result.tone || (result.ok ? 'neutral' : 'danger'))
+    if (result.ok && method === 'tracker.task') await refresh()
     if (result.ok && input?.kind === 'new') {
       state.draft = null
       render()

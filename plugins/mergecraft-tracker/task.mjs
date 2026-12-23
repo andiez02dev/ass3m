@@ -1,0 +1,134 @@
+import { paneRole, roleName } from './agents.mjs'
+import { planFacts } from './flow.mjs'
+import { ownerItems, reviewReport, STAGES } from './stages.mjs'
+
+const reviewName = /^review(?:-r[1-9][0-9]*)?\.md$/
+const testerName = /^test-report-[1-9][0-9]*\.md$/
+const requestName = /^[a-z]+-request(?:-[a-z0-9]+)?\.md$/
+const roles = ['lead', 'builder', 'tester', 'reviewer']
+const urgency = ['failed', 'needs', 'working', 'stopped', 'done']
+const timestamp = value => Number.isFinite(value) ? value : null
+const countLabel = (count, single, plural = single + 's') => count + ' ' + (count === 1 ? single : plural)
+
+export function taskFileName(name) {
+  return typeof name === 'string' && (['plan.md', 'plan-check.md', 'pr.md'].includes(name) ||
+    reviewName.test(name) || testerName.test(name) || requestName.test(name))
+}
+
+export function taskModel(row, { plan = '', files = [], git = {}, events = [] } = {}) {
+  const facts = planFacts(plan.split(/^## /m, 1)[0])
+  const section = name => plan.match(new RegExp('^## ' + name + '[ \\t]*\\r?\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))', 'm'))?.[1] ?? ''
+  const acceptance = [...section('Acceptance').matchAll(/^\|[ \t]*A[1-9][0-9]*\b[^|\n]*\|([^|\n]*)\|/gm)]
+  const passed = acceptance.filter(([, cell]) => /^\s*PASS\b/.test(cell)).length
+  const buildLog = section('Build log')
+  const entries = buildLog.split(/^### /m).slice(1)
+  const checks = entry => [...entry.matchAll(/^(?:- )?`?([a-f0-9]{40}|[a-f0-9]{64})`?\s+→[^\n]+→ exit \d+\b/gm)]
+  const buildCount = entries.length || checks(buildLog).length
+  const lastChecked = checks(entries.at(-1) ?? buildLog).at(-1)?.[1]
+  const flow = files.map(({ name, at }) => ({ name: name ?? null, at: timestamp(at) }))
+  const records = flow.filter(file => taskFileName(file.name))
+  const byName = name => records.find(file => file.name === name)
+  const reports = pattern => records.filter(file => pattern.test(file.name))
+    .sort((a, b) => b.name.length - a.name.length || b.name.localeCompare(a.name))
+  const reviews = reports(reviewName)
+  const tests = reports(testerName)
+  const planFile = byName('plan.md')
+  const checkFile = byName('plan-check.md')
+  const prFile = byName('pr.md')
+  const report = row.review
+  const result = reviewReport(report) ?? 'Unverified'
+  const reason = {
+    Passed: 'The Reviewed SHA matches this worktree’s HEAD.',
+    Outdated: 'The Reviewed SHA differs from this worktree’s HEAD.',
+    Changes: 'The review report requests changes.'
+  }[result] ?? report?.reason ?? 'No review report found.'
+  const changed = file => file && { name: file.name + ' changed', at: file.at }
+
+  const focusFor = terminalId => terminalId ? { terminalId } : row.id ? { workspaceId: row.id } : null
+  const waitingAgents = ownerItems([row])[0]?.agents ?? []
+  const waits = waitingAgents.map(agent => {
+    const name = roleName(agent.role)
+    return { name, text: name + ' · ' + agent.label, source: 'Orca agent status', since: timestamp(agent.since),
+      focus: focusFor(agent.terminalId), sessionId: agent.sessionId ?? null }
+  })
+  if (row.owner) waits.unshift({ text: row.next?.split(' — ').slice(1).join(' — ') || 'Owner',
+    source: 'plan.md · Next: Owner', file: planFile?.name ?? null })
+
+  const planSummary = [acceptance.length ? countLabel(acceptance.length, 'acceptance row') : '', checkFile && 'Plan check present']
+    .filter(Boolean).join(' · ')
+  const commitCount = Number.isFinite(git.commitCount) ? git.commitCount : null
+  const dispatches = facts.dispatch?.match(/\bctx_[a-z0-9]+\b/g) ?? []
+  const earlier = dispatches.length - 1
+  const dispatchSummary = dispatches.length
+    ? 'Dispatch ' + dispatches.at(-1) + (earlier ? ' +' + earlier + ' earlier' : '')
+    : ''
+  const buildSummary = [commitCount !== null ? countLabel(commitCount, 'commit') + ' since base' : '',
+    dispatchSummary].filter(Boolean).join(' · ')
+  const logSummary = buildCount ? countLabel(buildCount, 'build log entry', 'build log entries') +
+    (lastChecked && git.head ? (lastChecked === git.head ? ' · last on HEAD' : ' · last on another commit') : '') : null
+  const qaSummary = tests[0] ? tests[0].name + ' · ' + (row.tester || 'Unverified') : null
+  const reviewSummary = reviews[0] ? reviews[0].name + ' · ' + result : null
+  const upstream = git.upstream && git.head ? (git.upstream === git.head ? 'Matches HEAD' : 'Differs from HEAD') : null
+
+  const stages = {
+    intake: { summary: planFile ? [facts.ticket && 'Ticket ' + facts.ticket, 'Plan present'].filter(Boolean).join(' · ') : 'No plan yet',
+      facts: [['Ticket', facts.ticket], ['Worktree', row.name]], records: [planFile], last: changed(planFile) },
+    plan: { summary: planSummary, facts: [['Status', row.label], ['Acceptance rows', acceptance.length || null],
+      ['Plan check', checkFile?.name]], records: [planFile, checkFile], last: changed(checkFile ?? planFile) },
+    build: { summary: buildSummary, facts: [['Commits since base', commitCount], ['Builder dispatch', facts.dispatch],
+      ['Round', facts.round]], records: reports(/^builder-/),
+      last: git.commits?.[0] && { name: git.commits[0].sha.slice(0, 7) + ' ' + git.commits[0].subject, at: timestamp(git.commits[0].at) } },
+    verify: { summary: [logSummary, qaSummary].filter(Boolean).join(' · '),
+      facts: [['Build log', logSummary], ['Acceptance', acceptance.length ? passed + ' of ' + acceptance.length + ' PASS' : null],
+        ['QA report', qaSummary]], records: [planFile, ...tests, ...reports(/^tester-/)],
+      progress: acceptance.length ? { passed, total: acceptance.length } : null, last: changed(tests[0] ?? planFile) },
+    review: { summary: reviewSummary, facts: [['Latest report', reviews[0]?.name], ['Review type', report?.type ?? null],
+      ['Verdict in report', report?.verdict], ['Reviewed SHA', report?.sha], ['Next', row.next]],
+      records: [...reviews, ...reports(/^reviewer-/)], last: changed(reviews[0]) },
+    ship: { summary: [prFile && 'PR draft present', upstream && 'Upstream ' + upstream.toLowerCase()]
+      .filter(Boolean).join(' · '), facts: [['PR draft', prFile?.name], ['Upstream', upstream]],
+      records: [prFile], last: changed(prFile) }
+  }
+  for (const stage of STAGES) {
+    const detail = stages[stage.id]
+    detail.summary ||= 'No record yet'
+    detail.facts = detail.facts.map(([label, value]) => [label, value ?? null])
+    detail.last ??= null
+    detail.records = detail.records.filter(Boolean)
+  }
+
+  const lastRecord = { lead: checkFile, builder: buildCount && planFile, tester: tests[0], reviewer: reviews[0] }
+  const available = (row.agents ?? row.lastAgents ?? []).map(agent => ({
+    role: agent.role ?? null, title: agent.title ?? null, cli: agent.cli ?? null,
+    state: agent.state ?? null, label: agent.label ?? null, since: timestamp(agent.since),
+    terminalId: row.agents ? agent.terminalId ?? null : null, sessionId: agent.sessionId ?? null,
+    focus: row.agents ? focusFor(agent.terminalId) : null
+  }))
+  return {
+    workspaceId: row.id ?? null, projectId: row.projectId ?? null, title: row.title ?? row.name ?? null,
+    worktree: row.name ?? null, stage: row.stage ?? null, label: row.label ?? null,
+    plan: row.plan ?? null, linked: row.linked ?? null, ticket: facts.ticket, round: facts.round,
+    facts: [
+      ['Branch', row.branch ?? null],
+      ['HEAD', git.head ? git.head.slice(0, 7) + (git.dirty == null ? '' : git.dirty ? ' · dirty' : ' · clean') : null],
+      ['Base', [facts.baseBranch, facts.baseSha?.slice(0, 7)].filter(Boolean).join(' @ ') || null],
+      ['Last reviewed', facts.lastReviewedSha], ['Plan changed', planFile?.at ?? null]
+    ],
+    waits, agentStatusUnavailable: row.agents === null,
+    roles: roles.map(role => {
+      const agent = available.filter(agent => paneRole(agent.title) === role)
+        .sort((a, b) => urgency.indexOf(a.state) - urgency.indexOf(b.state))[0]
+      if (agent) return agent
+      return { role, state: 'off', label: row.agents === null ? 'Status unavailable' : 'Not open', focus: null,
+        record: lastRecord[role]?.name ?? null }
+    }),
+    otherAgents: available.filter(agent => paneRole(agent.title) === 'agent'),
+    stages, review: { result, reason },
+    activity: [
+      ...events.map(({ source, at, name, text }) => ({ source: source ?? null, at: timestamp(at),
+        name: name ?? 'Unknown agent', text: text ?? null })),
+      ...flow.map(file => ({ source: '.flow', at: file.at, name: file.name, text: 'changed' })),
+      ...(git.commits ?? []).map(commit => ({ source: 'Git', at: timestamp(commit.at), name: commit.sha.slice(0, 7), text: commit.subject ?? null }))
+    ].sort((a, b) => b.at - a.at).slice(0, 30)
+  }
+}

@@ -1,11 +1,12 @@
 import { realpath } from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
-import { latestReview, progress, reviewPhase, testerResult } from './flow.mjs'
+import { flowFiles, gitFacts, latestReview, planBody, planFacts, progress, reviewPhase, safeFlowFile, testerResult } from './flow.mjs'
 import { classify } from './checkout.mjs'
-import { registerActions, safePlan } from './actions.mjs'
-import { attentionQueue, counts, nextTarget, rowAgents, statusItem } from './agents.mjs'
+import { actionTarget, registerActions, safePlan } from './actions.mjs'
+import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from './agents.mjs'
 import { ownerItems, stageFor } from './stages.mjs'
 import { openTab, runOrca, tabFolder } from './tab.mjs'
+import { taskFileName, taskModel } from './task.mjs'
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 const phaseLabel = {
@@ -13,15 +14,20 @@ const phaseLabel = {
   'review-pass': 'Review passed', 'review-outdated': 'Review outdated', 'review-unverified': 'Review unverified',
   'no plan': 'No plan', unavailable: 'Unavailable', unknown: 'Unknown'
 }
+const activityLabel = { needs: 'Needs you', failed: 'Failed', stopped: 'Stopped', done: 'Done', working: 'Working' }
+const activityKey = ({ terminalId, sessionId }) => terminalId ? 'terminal:' + terminalId : sessionId ? 'session:' + sessionId : null
 let timer
 
 export default async function activate(orca, runCli = runOrca) {
   let snapshot = { rows: [], note: 'Loading worktrees…', loading: true }
   const classifications = new Map()
   const outcomes = new Map()
+  const agentEvents = new Map()
+  const trackedWorkspaces = new Set()
   let lastStatus
   let cursor
   let lastSelected = null
+  let taskId = null
   const selectionEvents = []
 
   function publish(next) {
@@ -33,9 +39,11 @@ export default async function activate(orca, runCli = runOrca) {
 
   async function refresh() {
     let next
+    let completeWorkspaces = null
     let unavailable = false
     const observedOutcomes = new Map(outcomes)
     const listedTerminals = new Set()
+    const roots = new Map()
     const recentSelections = selectionEvents.splice(0)
     try {
       const [list, context] = await Promise.all([
@@ -76,22 +84,15 @@ export default async function activate(orca, runCli = runOrca) {
       const now = Date.now()
       const rows = []
       let selectedBase
-      let selection
       for (const [path, ws] of worktrees) {
         const selected = path === selectedPath
         const plan = await progress(path, selected)
-        if (!plan && (!selected || ws.hostId !== 'local' || !projectId)) {
+        if (!plan) {
           classifications.delete(path)
           continue
         }
         const checkout = await classify(path, classifications, now)
-        if (selected && ws.hostId === 'local' && projectId && checkout &&
-            checkout.root === await realpath(path).catch(() => null)) {
-          const eligible = plan && (checkout.linked || checkout.branch.startsWith('feature/'))
-          selection = { workspaceId: ws.id, projectId, project: ws.project?.trim() || null,
-            linked: checkout.linked, plan: Boolean(eligible && await safePlan(checkout.root)) }
-        }
-        if (!plan || !checkout || (!checkout.linked && !checkout.branch.startsWith('feature/'))) continue
+        if (!checkout || (!checkout.linked && !checkout.branch.startsWith('feature/'))) continue
         const name = checkout.linked ? ws.name || basename(path) : checkout.branch
         const review = await latestReview(checkout.root)
         const phase = plan.phase === 'review-pass' ? await reviewPhase(checkout.root, review) : plan.phase
@@ -104,14 +105,48 @@ export default async function activate(orca, runCli = runOrca) {
         row.stage = stageFor(row)
         if (selected) selectedBase = plan.base
         rows.push(row)
+        roots.set(row.id, checkout.root)
       }
       rows.sort((a, b) => collator.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      if (!list.truncated) {
+        completeWorkspaces = new Set(list.workspaces.map(ws => ws.id))
+        trackedWorkspaces.clear()
+      }
+      for (const row of rows) trackedWorkspaces.add(row.id)
+      if (completeWorkspaces) {
+        for (const id of agentEvents.keys()) {
+          if (!trackedWorkspaces.has(id)) agentEvents.delete(id)
+        }
+      }
       const previousRows = new Map(snapshot.rows.map(row => [row.id, row]))
       await Promise.all(rows.map(async row => {
         try {
           const { agents } = await orca.host.call('agents.list', { workspaceId: row.id })
+          const history = agentEvents.get(row.id)
+          if (history) {
+            const retained = new Set(history.entries.map(entry => entry.key))
+            history.names.clear()
+            for (const { terminalId, sessionId, title, agent } of agents) {
+              const role = paneRole(title)
+              const name = role === 'agent' ? agent : roleName(role)
+              for (const key of [terminalId && 'terminal:' + terminalId, sessionId && 'session:' + sessionId]) {
+                if (!key) continue
+                retained.add(key)
+                if (name) history.names.set(key, name)
+              }
+            }
+            for (const key of history.states.keys()) {
+              if (!retained.has(key)) history.states.delete(key)
+            }
+            for (const entry of history.entries) entry.name ??= history.names.get(entry.key) ?? null
+          }
           row.agents = rowAgents(agents, outcomes)
-          for (const agent of row.agents) listedTerminals.add(agent.terminalId)
+          for (const agent of row.agents) {
+            const cli = agents.find(pane => pane.terminalId === agent.terminalId && pane.title === agent.title &&
+              paneRole(pane.title, pane.agent) === agent.role)?.agent
+            if (cli) agent.cli = cli
+            listedTerminals.add(agent.terminalId)
+          }
         } catch {
           row.agents = null
           const previous = previousRows.get(row.id)
@@ -123,9 +158,7 @@ export default async function activate(orca, runCli = runOrca) {
         const matches = rows.filter(row => row.projectId === projectId && row.branch === selectedBase)
         if (matches.length === 1 && !matches[0].selected) matches[0].base = true
       }
-      next = { selection: selection ?? null, projectId, project: worktrees.get(selectedPath)?.project ?? null, rows,
-        lastSelected,
-        note: list.truncated ? 'Orca returned a partial workspace list.' : '' }
+      next = { rows, lastSelected, note: list.truncated ? 'Orca returned a partial workspace list.' : '' }
       if (!unavailable && !list.truncated) {
         // Keep events received after the scan started for the next refresh.
         for (const [id, event] of observedOutcomes) {
@@ -133,6 +166,7 @@ export default async function activate(orca, runCli = runOrca) {
         }
       }
     } catch {
+      completeWorkspaces = null
       next = { rows: [], lastSelected, note: 'Orca workspace list unavailable.' }
     }
     const total = counts(next.rows)
@@ -149,7 +183,34 @@ export default async function activate(orca, runCli = runOrca) {
     }
     const queue = attentionQueue(next.rows)
     if (queue[0]?.terminalId !== cursor?.head) cursor = null
-    publish({ ...next, agents: { counts: total, next: nextTarget(queue, cursor).target, queued: queue.length, unavailable } })
+    const requested = taskId
+    const row = requested && next.rows.find(row => row.id === requested)
+    const removed = requested && !row && completeWorkspaces?.has(requested) === false
+    let task = !removed && snapshot.task?.workspaceId === requested ? snapshot.task : null
+    const stale = 'Task data unavailable. Showing last known details.'
+    if (row) {
+      try {
+        const root = roots.get(row.id)
+        const [plan, files] = await Promise.all([planBody(root), flowFiles(root)])
+        const git = await gitFacts(root, planFacts(plan.split(/^## /m, 1)[0]).baseSha)
+        const planUnavailable = row.phase !== 'no plan' && !plan
+        if (task && (planUnavailable || git.head === null || git.dirty === null)) {
+          next.note ||= stale
+        } else {
+          task = taskModel(row, { plan, files, git, events: agentEvents.get(row.id)?.entries })
+        }
+      } catch {
+        next.note ||= task ? stale : 'Task data unavailable.'
+      }
+    } else if (requested && !removed) {
+      next.note ||= task ? stale : 'Task data unavailable.'
+    }
+    if (requested !== taskId) {
+      dirty = true
+      return
+    }
+    if (removed) taskId = null
+    publish({ ...next, task, agents: { counts: total, next: nextTarget(queue, cursor).target, unavailable } })
   }
 
   let running
@@ -212,20 +273,65 @@ export default async function activate(orca, runCli = runOrca) {
     return focusTerminal(step.target.terminalId)
   }
 
+  function showTracker() {
+    taskId = null
+    if (snapshot.task) publish({ ...snapshot, task: null })
+    return { ok: true }
+  }
+
+  async function showTask(input) {
+    const workspaceId = input?.workspaceId
+    if (workspaceId === null) return showTracker()
+    const unavailable = { ok: false, tone: 'neutral', message: 'That worktree is no longer available.' }
+    if (typeof workspaceId !== 'string' || !snapshot.rows.some(row => row.id === workspaceId)) return unavailable
+    taskId = workspaceId
+    await schedule()
+    if (snapshot.task?.workspaceId === workspaceId) return { ok: true }
+    if (taskId === workspaceId) taskId = null
+    return unavailable
+  }
+
+  async function openFile(input, { signal } = {}) {
+    const { workspaceId, name } = input ?? {}
+    const row = snapshot.rows.find(row => row.id === workspaceId)
+    if (typeof workspaceId !== 'string' || !row || !taskFileName(name)) {
+      return { ok: false, message: 'Record unavailable for this worktree.' }
+    }
+    const { host } = orca
+    const expected = { workspaceId, projectId: row.projectId }
+    const unavailable = { ok: false, message: 'Record unavailable or the target changed.' }
+    try {
+      const target = await actionTarget(host, expected)
+      if (!target || (!target.linked && !target.branch.startsWith('feature/')) ||
+          !await safeFlowFile(target.path, name) || signal?.aborted) return unavailable
+      const workspace = await host.call('workspace.open', { workspaceId })
+      if (!workspace?.opened) return { ok: false, message: 'Orca could not open this worktree.' }
+      const current = await actionTarget(host, expected)
+      if (current?.path !== target.path || current.repo !== target.repo || current.linked !== target.linked ||
+          (!current.linked && !current.branch.startsWith('feature/')) ||
+          !await safeFlowFile(current.path, name) || signal?.aborted) return unavailable
+      const editor = await host.call('editor.open', { workspaceId, path: '.flow/' + name })
+      if (editor?.opened) return { ok: true }
+    } catch (error) {
+      orca.log('tracker.openFile: ' + String(error))
+    }
+    return { ok: false, message: 'Orca could not open this record.' }
+  }
+
   registerActions(orca)
-  async function showTab() {
+  orca.commands.register('tracker.open', async () => {
+    showTracker()
     try {
       await openTab(runCli)
-      return { ok: true }
     } catch (error) {
       const message = error.message || String(error)
-      orca.log('tracker.openTab: ' + message)
-      return { ok: false, message }
+      orca.log('tracker.open: ' + message)
+      return message
     }
-  }
-  orca.panels.handle('tracker.openTab', showTab)
-  orca.commands.register('tracker.openTab', async () => (await showTab()).message)
+  })
   orca.panels.handle('tracker.get', input => input?.refresh === true ? schedule().then(() => snapshot) : snapshot)
+  orca.panels.handle('tracker.task', showTask)
+  orca.panels.handle('tracker.openFile', openFile)
   orca.panels.handle('tracker.focus', focusAgent)
   orca.panels.handle('tracker.next', focusNext)
   orca.commands.register('tracker.next', async () => {
@@ -234,24 +340,37 @@ export default async function activate(orca, runCli = runOrca) {
     orca.log('tracker.next: ' + result.message)
     return result.message
   })
-  orca.commands.register('tracker.open', async () => {
-    await runCli(['plugin', 'open', 'local.mergecraft-tracker', '--panel', 'tracker', '--environment', 'local', '--json'])
-  })
   orca.events.on('workspace.changed', event => {
     if (event && Object.hasOwn(event, 'context')) selectionEvents.push(event.context?.workspaceId ?? null)
     return schedule()
   })
   // shortcut: an agent event reruns the full refresh; split an agents-only refresh if events become frequent.
   orca.events.on('agent.status.changed', event => {
-    const { terminalId, state: paneState, mainAgent, receivedAt, sessionId } = event
+    const { terminalId, state: liveState, mainAgent, receivedAt, sessionId, workspaceListId, workspaceId, title } = event
+    const state = mainAgent?.state ?? liveState
+    const outcome = mainAgent?.outcome ?? null
+    const startedAt = mainAgent?.stateStartedAt ?? receivedAt
     if (typeof terminalId === 'string') {
-      const state = mainAgent?.state ?? paneState
-      const outcome = mainAgent?.outcome ?? null
-      const startedAt = mainAgent?.stateStartedAt ?? receivedAt
       const previous = outcomes.get(terminalId)
-      if (previous && previous.paneState === paneState && previous.state === state && previous.outcome === outcome &&
+      if (previous && previous.paneState === liveState && previous.state === state && previous.outcome === outcome &&
           previous.startedAt === startedAt && previous.sessionId === sessionId) return running
-      outcomes.set(terminalId, { paneState, state, outcome, startedAt, sessionId })
+      outcomes.set(terminalId, { paneState: liveState, state, outcome, startedAt, sessionId })
+    }
+    const id = workspaceListId ?? workspaceId
+    if (trackedWorkspaces.has(id) && Number.isFinite(receivedAt)) {
+      const history = agentEvents.get(id) ?? { entries: [], states: new Map(), names: new Map() }
+      const key = activityKey(event)
+      const role = paneRole(title)
+      const name = role === 'agent' ? history.names.get(key) ?? null : roleName(role)
+      const text = activityLabel[paneState(state, outcome)]
+      const previous = history.entries.at(-1)
+      const repeated = key ? history.states.get(key) === text : previous?.name === name && previous.text === text
+      if (!repeated) {
+        if (key) history.states.set(key, text)
+        history.entries.push({ key, name, source: 'Agent', at: receivedAt, text })
+        if (history.entries.length > 50) history.entries.shift()
+        agentEvents.set(id, history)
+      }
     }
     return schedule()
   })

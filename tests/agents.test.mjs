@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from '../plugins/mergecraft-tracker/agents.mjs'
-import { ROLE_ICONS, STAGE_ICONS } from '../plugins/mergecraft-tracker/icons.mjs'
+import { ROLE_AVATARS, ROLE_ICONS, STAGE_ICONS } from '../plugins/mergecraft-tracker/icons.mjs'
 import { ownerItems, reviewReport, STAGES, stageFor, stageProgress, trackerModel } from '../plugins/mergecraft-tracker/stages.mjs'
 
 test('agent states and outcomes map to Tracker states', () => {
@@ -162,4 +164,127 @@ test('Tracker groups real rows, keeps global attention and prepares named worktr
   assert.deepEqual(Object.keys(ROLE_ICONS).map(roleName), ['Tech Lead', 'Builder', 'QA Tester', 'Code Reviewer'])
   assert.equal(new Set(Object.values(ROLE_ICONS)).size, 4)
   assert.ok(STAGES.every(stage => STAGE_ICONS[stage.id]))
+})
+
+test('Task model describes live roles, records and the most recent activity from each source', async () => {
+  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const row = {
+    id: 'task', name: 'retry', branch: 'feature/retry', stage: 'verify', label: 'Built',
+    owner: true, next: 'Owner — approve QA', tester: 'PASS',
+    review: { verdict: 'PASS', state: 'outdated', sha: 'b'.repeat(40) },
+    agents: [{ role: 'lead', title: 'Lead · Retry', terminalId: 'pane', cli: 'claude', state: 'needs', label: 'Needs you', since: 10 }]
+  }
+  const head = 'a'.repeat(40)
+  const model = taskModel(row, {
+    plan: '# Retry\nTicket: AND-22\nDispatch: ctx_1\nRound: 2\n\n## Acceptance\n| A1 · Sample | PASS |\n| A2 · Sample | UNVERIFIED |\n\n## Build log\n### Verify\n\n- `' + head + '` → tests → exit 0, PASS\n',
+    files: [
+      { name: 'plan.md', at: 32 },
+      { name: 'build-notes.md', at: 30 },
+      { name: 'plan-check.md', at: 28 },
+      { name: 'test-report-2.md', at: 27 },
+      { name: 'test-report-10.md', at: 26 },
+      { name: 'review-r1.md', at: 25 }
+    ],
+    git: { head, dirty: false, commitCount: 1, commits: [{ sha: head, at: 31, subject: 'Retry' }] },
+    events: Array.from({ length: 50 }, (_, at) => ({ source: 'Agent', at: at + 4, name: 'Tech Lead', text: 'Needs you' }))
+  })
+  assert.deepEqual(model.roles[0], {
+    role: 'lead', title: 'Lead · Retry', terminalId: 'pane', cli: 'claude', state: 'needs', label: 'Needs you', since: 10,
+    sessionId: null, focus: { terminalId: 'pane' }
+  })
+  assert.equal(model.roles.find(role => role.role === 'builder').label, 'Not open')
+  assert.equal(model.roles.find(role => role.role === 'tester').record, 'test-report-10.md')
+  assert.deepEqual(model.waits.map(item => item.text), ['approve QA', 'Tech Lead · Needs you'])
+  assert.deepEqual(model.stages.verify.progress, { passed: 1, total: 2 })
+  assert.match(model.stages.verify.summary, /last on HEAD/)
+  assert.match(model.stages.verify.summary, /^1 build log entry ·/)
+  assert.equal(model.stages.build.summary, '1 commit since base · Dispatch ctx_1')
+  assert.deepEqual(model.stages.plan.records.map(file => file.name), ['plan.md', 'plan-check.md'])
+  assert.deepEqual(new Set(model.activity.map(event => event.source)), new Set(['Git', '.flow', 'Agent']))
+  assert.equal(model.activity.length, 30)
+  assert.deepEqual(model.activity.map(event => event.at), model.activity.map(event => event.at).sort((a, b) => b - a))
+  assert.equal(model.activity.find(event => event.name === 'build-notes.md').text, 'changed')
+})
+
+test('Task Build summarizes dispatch IDs and preserves the full detail', async () => {
+  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const first = 'ctx_0123456789ab (task task_0, run run_0), Builder terminal term_0'
+  const second = 'ctx_abcdef012345 (task task_1), same Builder terminal'
+  for (const [dispatch, expected] of [
+    ['none', '1 commit since base'],
+    [first, '1 commit since base · Dispatch ctx_0123456789ab'],
+    [first + '; r2: ' + second, '1 commit since base · Dispatch ctx_abcdef012345 +1 earlier'],
+    ['Awaiting Builder confirmation', '1 commit since base']
+  ]) {
+    const model = taskModel({ stage: 'build' }, { plan: 'Dispatch: ' + dispatch, git: { commitCount: 1 } })
+    assert.equal(model.stages.build.summary, expected)
+    assert.equal(new Map(model.stages.build.facts).get('Builder dispatch'), dispatch)
+  }
+})
+
+test('Task model keeps every pane without an ASS3M role title, including duplicate CLI names', async () => {
+  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const codex = { role: 'codex', title: null, terminalId: 'pane-1', cli: 'codex', state: 'working', label: 'Working', since: 1 }
+  const claude = { role: 'claude', title: null, terminalId: 'pane-2', cli: 'claude', state: 'done', label: 'Done', since: 2 }
+  const row = { id: 'task', stage: 'review', agents: [codex, claude] }
+  const task = taskModel(row)
+  const withFocus = agent => ({ ...agent, sessionId: null, focus: { terminalId: agent.terminalId } })
+  assert.deepEqual(task.otherAgents, [codex, claude].map(withFocus))
+  assert.ok(task.roles.every(role => role.label === 'Not open'))
+
+  const lead = { ...claude, role: 'lead', title: 'Lead · Retry' }
+  assert.deepEqual(taskModel({ ...row, agents: [lead, codex] }).otherAgents, [withFocus(codex)])
+  assert.equal(taskModel({ ...row, agents: [lead, codex] }).roles[0].terminalId, lead.terminalId)
+  const duplicate = { ...codex, title: 'Retry helper', terminalId: 'pane-3' }
+  const noTitleRole = { ...codex, role: 'lead', cli: 'lead', terminalId: 'pane-4' }
+  const lastAgents = [codex, duplicate, noTitleRole]
+  assert.deepEqual(taskModel({ ...row, agents: lastAgents }).otherAgents, lastAgents.map(withFocus))
+  const partial = taskModel({ ...row, agents: null, lastAgents })
+  assert.equal(partial.agentStatusUnavailable, true)
+  assert.deepEqual(partial.otherAgents, lastAgents.map(agent => ({ ...withFocus(agent), terminalId: null, focus: null })))
+  assert.deepEqual(taskModel({ ...row, agents: [lead] }).otherAgents, [])
+})
+
+test('Task model keeps the review result and the parser reason available to the page', async () => {
+  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const sha = 'c'.repeat(40)
+  const cases = [
+    [{ state: 'current', verdict: 'PASS', sha }, 'Passed', /matches/],
+    [{ state: 'outdated', verdict: 'PASS', sha }, 'Outdated', /differs/],
+    [{ state: 'unverified', verdict: 'CHANGES', sha, reason: 'The report needs exactly one Verdict: PASS.' },
+      'Changes', /requests changes/],
+    ...[
+      'The report needs exactly one Verdict: PASS.',
+      'The report needs exactly one Reviewed SHA.',
+      'The Reviewed SHA is not a full commit SHA.',
+      'The reviewed commit could not be found in this checkout.',
+      'The review report could not be read.'
+    ].map(reason => [{ state: 'unverified', reason }, 'Unverified', reason]),
+    [{ state: 'missing', reason: 'No review report found.' }, 'Unverified', 'No review report found.']
+  ]
+  for (const [review, result, reason] of cases) {
+    const model = taskModel({ stage: 'review', review })
+    assert.equal(model.review.result, result)
+    if (typeof reason === 'string') assert.equal(model.review.reason, reason)
+    else assert.match(model.review.reason, reason)
+  }
+})
+
+test('each role avatar matches the approved Humation original with only the new viewBox', async () => {
+  const originals = {
+    lead: '8a84074a3f5eb3ffb94f96d445a95efa86d646de03b48d2aa963301672ab0624',
+    builder: '4e7cee0b96e0e96424524a3eed1032163672c2d51125083f6add0446982adf56',
+    tester: 'ac0667959770c787b00452bdd8f8ab09e67245d0823eb94e589f7311645d3cca',
+    reviewer: 'ef3d86df9dc2ac83882c0ff1c14a0981b425acef63d19105af60ef9d9870af2a'
+  }
+  assert.deepEqual(Object.keys(ROLE_AVATARS).map(roleName), ['Tech Lead', 'Builder', 'QA Tester', 'Code Reviewer'])
+  const plugin = new URL('../plugins/mergecraft-tracker/', import.meta.url)
+  for (const [role, hash] of Object.entries(originals)) {
+    const path = ROLE_AVATARS[role]
+    assert.equal(path, './assets/avatars/' + role + '.svg')
+    const svg = await readFile(new URL(path, plugin), 'utf8')
+    assert.match(svg, /^<svg [^>]+viewBox="10 9 56 56"/)
+    const restored = svg.replace('viewBox="10 9 56 56"', 'viewBox="-4 -4.5 88 88"')
+    assert.equal(createHash('sha256').update(restored).digest('hex'), hash, role)
+  }
 })

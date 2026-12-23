@@ -46,8 +46,6 @@ Ví dụ yêu cầu thanh toán hết thời gian chờ dù đơn hàng đã đ�
 2. **QA Tester**, nếu cần, tái hiện lỗi hoặc xác nhận bản sửa trên app thật và lưu bằng chứng. **Code Reviewer** kiểm tra commit và ghi kết quả. Tech Lead có thể tự review thay đổi nhỏ, ít rủi ro và hỏi bạn trước khi mở Code Reviewer độc lập.
 3. **Bạn** đọc kết quả rồi quyết định có duyệt push và mở PR hay không. Nếu Builder tạo thêm commit trước đó, PASS cũ không còn áp dụng cho commit mới.
 
-[![ASS3M trong Orca với hai phiên Tech Lead và Builder cùng bảng Tracker hiển thị hai worktree](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
-
 ## Thử với một task
 
 Cần có Git, zsh, Python 3, Orca với lệnh `orca` có trong PATH, các CLI agent đã đăng nhập qua Orca (mặc định là Claude và Codex), và Node.js 18 trở lên để chạy `ass3m ui`. Xem [Cài đặt](#cài-đặt) để biết các tùy chọn và cách nâng cấp.
@@ -96,7 +94,7 @@ Cần có Git, zsh, Python 3, Orca với lệnh `orca` có trong PATH, các CLI 
 
 Nếu đang dùng Mergecraft, chạy lại `./install.sh` từ bản checkout bạn sẽ giữ, hoặc dùng `./install.sh --copy` nếu trước đây cài bằng cách chép tệp. Cả hai chế độ đều tạo `~/.local/bin/ass3m` trỏ tới trình chạy `mergecraft` đang cài, để các script và plugin cũ tiếp tục hoạt động. Xem [hướng dẫn nâng cấp và giữ cấu hình](README.md#upgrade-from-mergecraft) trước khi cập nhật checkout, và [cách quay lại bản trước](README.md#restore-a-previous-installation) khi cần. Kiểm tra bằng `./install.sh --status` từ checkout.
 
-Để mở layout, thêm repo Git vào Orca và bảo đảm có thể gọi Git, zsh, Python 3 và CLI `orca` qua PATH (`ass3m ui` và plugin Tracker tùy chọn cần thêm Node.js 18 trở lên). Cấu hình và đăng nhập các CLI được chọn cho từng vai trò (mặc định là Claude và Codex, hoặc Antigravity `agy` nếu cấu hình). Thêm `~/.local/bin` vào PATH để gọi lệnh `ass3m`. Chạy trình cài đặt từ thư mục gốc của repo. Nếu cài bằng link, hãy giữ lại bản checkout đó. Tracker là plugin tùy chọn, cần Orca từ 1.4.311 trở lên và quyền nạp plugin. [Hướng dẫn bật Tracker](README.md#optional-orca-tracker).
+Để mở layout, thêm repo Git vào Orca và bảo đảm có thể gọi Git, zsh, Python 3 và CLI `orca` qua PATH (`ass3m ui` và plugin Tracker tùy chọn cần thêm Node.js 18 trở lên). Cấu hình và đăng nhập các CLI được chọn cho từng vai trò (mặc định là Claude và Codex, hoặc Antigravity `agy` nếu cấu hình). Thêm `~/.local/bin` vào PATH để gọi lệnh `ass3m`. Chạy trình cài đặt từ thư mục gốc của repo. Nếu cài bằng link, hãy giữ lại bản checkout đó. Tracker là plugin tùy chọn, cần Orca từ 1.4.312 trở lên và quyền nạp plugin. [Hướng dẫn bật Tracker](README.md#optional-orca-tracker).
 
 ```sh
 ./install.sh                         # tạo liên kết tới bản checkout này
@@ -145,11 +143,13 @@ Mở ASS3M cho một worktree bất kỳ đã có trong Orca:
 
 Mặc định mở **một tab: Tech Lead bên trái, Builder (mặc định là Codex) bên phải**, tên `ASS3M · <tên thư mục>`. Agent, model và effort của từng vai trò xem ở phần Model. Tech Lead dùng luật trong `~/.agents/mergecraft/lead.md`. Hai CLI khởi động sẵn, chưa có task thì chờ bạn giao việc. Mở ASS3M cũng thêm `/.flow/` vào file `info/exclude` dùng chung của repo (nếu `.flow/` chưa bị bỏ qua) để ghi chú riêng trong `.flow/` không lọt vào git; `.gitignore` của repo không bị sửa. Mở ASS3M không tự chuyển focus; các terminal cũ không bị đóng hoặc đổi cấu hình.
 
-Nếu bật [ASS3M Tracker](README.md#optional-orca-tracker), bấm **ASS3M** trên thanh trạng thái để mở bảng tiến độ bên phải. Khi Orca báo plugin ở trạng thái running hoặc idle, `ass3m new` và `ass3m open` chỉ mở hai pane Tech Lead và Builder. Khi plugin chưa chạy, ASS3M tự mở pane tracker như cũ. Bạn vẫn có thể chạy `ass3m track` trong terminal.
+Bấm **ASS3M** trên thanh trạng thái hoặc chọn **Open ASS3M Tracker** trong bảng lệnh của Orca để mở tab **ASS3M Tracker** trong dự án thư mục **ASS3M**. Tracker mặc định hiển thị repo được chọn gần nhất và liệt kê các task đang cần bạn ở tất cả repo. Chọn **All worktrees** để xem task ở các repo khác, hoặc **New** để tạo task trong một repo Git cục bộ. Khi nâng cấp plugin, hãy xem phần đóng góp của plugin và phê duyệt dấu vân tay mới nếu Orca yêu cầu. [Hướng dẫn bật ASS3M Tracker](README.md#optional-orca-tracker).
 
-Bấm **Full view** trong bảng hoặc chọn **ASS3M: Open full-width Tracker** trong bảng lệnh của Orca để mở tab **ASS3M Tracker** trong dự án thư mục **ASS3M**. Tab mặc định hiển thị repo được chọn gần nhất và liệt kê các task đang cần bạn ở tất cả repo. Chọn **All worktrees** để xem task ở các repo khác, hoặc chọn **New** để tạo task trong một repo Git cục bộ. Khi nâng cấp plugin, hãy xem quyền của trình chỉnh sửa và phê duyệt dấu vân tay mới nếu Orca yêu cầu.
+Khi Orca báo plugin ở trạng thái running hoặc idle, `ass3m new` và `ass3m open` chỉ mở hai pane Tech Lead và Builder. Khi plugin chưa chạy, ASS3M mở thêm pane tracker trong terminal. Bạn vẫn có thể chạy `ass3m track` trong terminal.
 
-Tracker hiển thị trạng thái trực tiếp của từng agent trong worktree, cùng thanh **Agents** có thể thu gọn và mở rộng để xem các agent đang hoạt động trong khi nút **Next** luôn hiện. Bấm vào tên worktree để mở worktree đó, bấm vào chip agent để chuyển đến pane tương ứng, hoặc bấm **Next** để lần lượt đến các agent đang cần bạn.
+Bấm vào một dòng task để mở trang Task, xem thông tin Git, trạng thái các vai trò, hồ sơ theo giai đoạn, kết quả review kèm lý do và hoạt động gần đây. Bấm vào thẻ agent để chuyển đến terminal, hoặc mở worktree nếu agent đang dùng Orca Chat. Hồ sơ mở trong trình chỉnh sửa của Orca, tại worktree của task. Dùng **Open worktree** để chuyển thẳng đến worktree, hoặc **‹ Tracker** để quay về danh sách. Khi plugin còn chạy, chọn dự án thư mục **ASS3M** để trở lại trang đang xem. Trang Task dùng [ảnh đại diện Humation theo giấy phép MIT](plugins/mergecraft-tracker/assets/avatars/LICENSE.md).
+
+Bấm vào biểu tượng agent để chuyển đến terminal, hoặc mở worktree nếu agent đang dùng Orca Chat. Dùng **Next agent** trong Tracker hoặc lệnh **ASS3M: Jump to next agent that needs you** để lần lượt đến các agent đang cần bạn.
 
 Bạn giao việc → Tech Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Code Reviewer** (hoặc Tech Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Claude, Codex và Antigravity do bạn tự chọn/chuyển trong Orca; ASS3M không chọn tài khoản.
 
@@ -178,12 +178,11 @@ node --test tests/ui.test.mjs
 node --test tests/e2e-harness.test.mjs
 orca plugin validate plugins/mergecraft-tracker
 orca plugin check plugins/mergecraft-tracker
-orca plugin test plugins/mergecraft-tracker
 ```
 
-Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả lập Orca và các agent. Các bài kiểm tra worker, trạng thái agent của Tracker và giao diện Web (`ass3m ui`) dùng bộ chạy test tích hợp của Node (riêng bài kiểm tra worker và Web UI tạo thêm repo Git tạm). Các bước kiểm tra manifest, nạp thử giao diện và kiểm thử panel cần CLI Orca cùng mô-đun `orca/testing` đi kèm. Chúng chạy độc lập với host giả lập, không cần mở ứng dụng Orca, đăng nhập agent hay kích hoạt plugin. Để kiểm tra tích hợp IDE, tài khoản và điều phối agent, cần chạy riêng một vòng build và review thực tế.
+Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả lập Orca và các agent. Các bài kiểm tra worker, trạng thái agent của Tracker và giao diện Web (`ass3m ui`) dùng bộ chạy test tích hợp của Node (riêng bài kiểm tra worker và Web UI tạo thêm repo Git tạm). Các bước kiểm tra manifest và plugin dùng CLI Orca và có thể chạy mà không cần mở ứng dụng. Để kiểm tra tích hợp IDE, tài khoản và điều phối agent, cần chạy riêng một vòng build và review thực tế.
 
-[Workflow cho PR](.github/workflows/verify.yml) tự hủy các lượt chạy cũ khi cùng PR có commit mới và chạy song song hai job với Node 24.22.2: `Verify (Linux)` trên `ubuntu-latest` kiểm tra cú pháp zsh, bộ kiểm tra Python và các bài test Node; `Verify (macOS · Orca plugin)` trên `macos-15` tải gói Orca 1.4.312 arm64 có mã SHA-256 cố định để chạy `orca plugin validate`, `orca plugin check` và `orca plugin test`. Xem kết quả cả hai job của đúng commit trên PR để xác nhận toàn bộ tám bước kiểm tra đã qua.
+[Workflow cho PR](.github/workflows/verify.yml) tự hủy các lượt chạy cũ khi cùng PR có commit mới và chạy song song hai job với Node 24.22.2: `Verify (Linux)` trên `ubuntu-latest` kiểm tra cú pháp zsh, bộ kiểm tra Python và các bài test Node; `Verify (macOS · Orca plugin)` trên `macos-15` tải gói Orca 1.4.312 arm64 có mã SHA-256 cố định để chạy `orca plugin validate` và `orca plugin check`. Xem kết quả cả hai job của đúng commit trên PR để xác nhận toàn bộ tám bước kiểm tra đã qua.
 
 ## Mở rộng
 
@@ -220,7 +219,7 @@ Lệnh gỡ giữ lại các bản chép đã sửa, các mục từ bản cài 
 Để gỡ Tracker, thực hiện các bước sau.
 
 1. Gỡ plugin bằng `orca plugin dev unload local.mergecraft-tracker --json`.
-2. Nếu đã mở giao diện toàn màn hình, xóa dự án thư mục **ASS3M** trong Orca.
+2. Nếu đã mở tab Tracker, xóa dự án thư mục **ASS3M** trong Orca.
 3. Xóa thư mục `<state>/mergecraft/ASS3M` do plugin tạo, gồm `.gitignore` và tệp rỗng `ASS3M Tracker`. Thư mục trạng thái là `$XDG_STATE_HOME` nếu biến này chứa đường dẫn tuyệt đối, hoặc `$HOME/.local/state` trong các trường hợp còn lại.
 
 Với cách cài mặc định bằng link, các vị trí cài trỏ thẳng vào repo, nên quay lại phiên bản trước chỉ cần `git checkout` hoặc `git revert` trong repo. Cài bằng `--copy` thì chạy lại `./install.sh --copy` sau khi quay lại.

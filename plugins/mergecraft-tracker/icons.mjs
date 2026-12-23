@@ -5,6 +5,13 @@ export const ROLE_ICONS = {
   reviewer: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.3 15.3 21 21M7.8 10.6l2 2 3.5-3.7'
 }
 
+export const ROLE_AVATARS = {
+  lead: './assets/avatars/lead.svg',
+  builder: './assets/avatars/builder.svg',
+  tester: './assets/avatars/tester.svg',
+  reviewer: './assets/avatars/reviewer.svg'
+}
+
 export const STAGE_ICONS = {
   intake: 'M4 13h4l1.5 3h5L16 13h4M4 13l2.5-7h11L20 13v5H4z',
   plan: 'M7 3h7l4 4v14H7zM10 11h5M10 15h5M10 7h2',
@@ -19,6 +26,7 @@ export const UI_ICONS = {
   refresh: 'M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5',
   bell: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20h4',
   open: 'M14 4h6v6M20 4l-8 8M18 14v6H4V6h6',
+  back: 'm15 6-6 6 6 6',
   terminal: 'M4 6h16v12H4zM8 10l2 2-2 2M12 14h4',
   plus: 'M12 5v14M5 12h14',
   file: 'M7 3h7l4 4v14H7z',

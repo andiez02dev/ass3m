@@ -1,12 +1,61 @@
 import { execFileSync } from 'node:child_process'
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import fs, { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import activate, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
+import activateWorker, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
+import { registerActions as registerWorkerActions } from '../plugins/mergecraft-tracker/actions.mjs'
 import { latestReview, planFacts } from '../plugins/mergecraft-tracker/flow.mjs'
-import { reviewReport, stageFor } from '../plugins/mergecraft-tracker/stages.mjs'
+import { reviewReport, stageFor, trackerModel } from '../plugins/mergecraft-tracker/stages.mjs'
+import { taskModel } from '../plugins/mergecraft-tracker/task.mjs'
+
+function jsonValue(value, path, ancestors = new Set()) {
+  if (value === null || ['boolean', 'string'].includes(typeof value) || Number.isFinite(value)) return value
+  const plain = value && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value))
+  assert.ok((plain || Array.isArray(value)) && !ancestors.has(value), path + ' is a non-JSON value')
+  ancestors.add(value)
+  const keys = Array.isArray(value) ? Array.from(value.keys()) : Reflect.ownKeys(value)
+  for (const key of keys) {
+    assert.notEqual(typeof key, 'symbol', path + ' has a non-JSON key')
+    jsonValue(value[key], path + '.' + key, ancestors)
+  }
+  ancestors.delete(value)
+  return value
+}
+
+function strictHost(orca) {
+  return {
+    ...orca,
+    host: { call(method, input) {
+      if (method === 'storage.set') jsonValue(input.value, method)
+      return orca.host.call(method, input)
+    } },
+    panels: { ...orca.panels, handle(name, handler) {
+      return orca.panels.handle(name, (...args) => {
+        const answer = handler(...args)
+        return answer instanceof Promise ? answer.then(value => jsonValue(value, name)) : jsonValue(answer, name)
+      })
+    } }
+  }
+}
+
+const activate = (orca, ...args) => activateWorker(strictHost(orca), ...args)
+const registerActions = (orca, ...args) => registerWorkerActions(strictHost(orca), ...args)
+
+test('worker fixture rejects non-JSON answers and storage writes', async () => {
+  const writes = []
+  const handlers = new Map()
+  const fixture = strictHost({ host: { call: (...args) => writes.push(args) },
+    panels: { handle: (name, handler) => handlers.set(name, handler) } })
+  for (const value of [undefined, () => {}, NaN, Infinity, 1n, new Map()]) {
+    fixture.panels.handle('test', async () => ({ nested: value }))
+    await assert.rejects(handlers.get('test')(), /non-JSON value/)
+    assert.throws(() => fixture.host.call('storage.set', { key: 'test', value: [value] }), /non-JSON value/)
+  }
+  assert.equal(writes.length, 0)
+})
 
 const fixtureHome = await mkdtemp(join(tmpdir(), 'mergecraft-fixture-home-'))
 after(() => rm(fixtureHome, { recursive: true, force: true }))
@@ -93,7 +142,7 @@ test('the shared editor link is created once, ignored by Git, and opened by exac
   await assert.rejects(readFile(join(outside, '.gitignore')), { code: 'ENOENT' })
 })
 
-test('the tab palette command and panel request share the same isolated opener', async t => {
+test('the status bar and sole Tracker palette command share the isolated editor opener', async t => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'tracker opener ')))
   const previous = { HOME: process.env.HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME }
   process.env.HOME = home
@@ -117,14 +166,19 @@ test('the tab palette command and panel request share the same isolated opener',
     calls.push(args)
     if (fail) throw new Error('Editor unavailable')
   })
-  assert.equal(await commands.get('tracker.openTab')(), undefined)
-  assert.deepEqual(await requests.get('tracker.openTab')(), { ok: true })
-  assert.equal(calls.length, 2)
-  assert.deepEqual(calls[0], calls[1])
-  assert.equal(calls[0][4], join(home, '.local/state/mergecraft/ASS3M/ASS3M Tracker'))
+  const { contributes } = JSON.parse(await readFile(new URL('../plugins/mergecraft-tracker/orca-plugin.json', import.meta.url), 'utf8'))
+  const opener = contributes.statusBarItems.find(item => item.id === 'phase').command
+  assert.equal(opener, 'tracker.open')
+  assert.deepEqual(contributes.commands.map(({ id }) => id), [opener, 'tracker.next'])
+  assert.equal(contributes.panels, undefined)
+  assert.equal(requests.has('tracker.openTab'), false)
+  assert.equal(await commands.get(opener)(), undefined)
+  assert.deepEqual(calls, [[
+    'plugin', 'open', 'local.mergecraft-tracker', '--editor', join(home, '.local/state/mergecraft/ASS3M/ASS3M Tracker'),
+    '--environment', 'local', '--json'
+  ]])
   fail = true
-  assert.equal(await commands.get('tracker.openTab')(), 'Editor unavailable')
-  assert.deepEqual(await requests.get('tracker.openTab')(), { ok: false, message: 'Editor unavailable' })
+  assert.equal(await commands.get(opener)(), 'Editor unavailable')
 })
 
 test('one phase per local worktree, including selection from a second layout', async t => {
@@ -158,7 +212,7 @@ test('one phase per local worktree, including selection from a second layout', a
     tick = fn
     return { unref() {} }
   })
-  let openPanel
+  let openTracker
   let selected = 'a'
   let status
   let statusFails = false
@@ -175,23 +229,28 @@ test('one phase per local worktree, including selection from a second layout', a
   } }
   t.after(deactivate)
   await activate({
-    host, log() {}, commands: { register(name, fn) { if (name === 'tracker.open') openPanel = fn } },
+    host, log() {}, commands: { register(name, fn) { if (name === 'tracker.open') openTracker = fn } },
     events: { on(name, fn) { if (name === 'workspace.changed') refresh = fn } },
     panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() { posts++ } }
   })
   assert.equal(status, 'ASS3M · Planned')
   assert.deepEqual(snapshot().rows.map(row => row.name), ['a', 'b', 'c'])
-  assert.deepEqual(snapshot().selection, {
-    workspaceId: 'a', projectId: 'r1', project: 'same repo name', linked: true, plan: true
+  assert.deepEqual(snapshot().lastSelected, {
+    workspaceId: 'a', projectId: 'r1', project: 'same repo name'
   })
   const names = () => snapshot().rows.map(row => row.name)
   const current = () => snapshot().rows.find(row => row.selected)
+  const visible = scope => trackerModel(snapshot(), scope).groups.map(group =>
+    [group.id, group.rows.map(row => row.id)])
+  const allGroups = [['r1', ['a', 'c']], ['r2', ['b']]]
+  assert.deepEqual(visible(null), [['r1', ['a', 'c']]])
+  assert.deepEqual(visible('all'), allGroups)
   const order = ['a', 'b', 'c']
   async function select(id, projectId, currentName) {
     selected = id
     await refresh({ context: id ? { workspaceId: id } : null })
     const state = snapshot()
-    assert.equal(state.projectId, projectId)
+    assert.equal(state.lastSelected.projectId, projectId)
     assert.equal(current()?.name, currentName)
     assert.equal(state.rows.filter(row => row.selected).length, currentName ? 1 : 0)
   }
@@ -259,13 +318,18 @@ test('one phase per local worktree, including selection from a second layout', a
   await tick()
   assert.equal(status, 'ASS3M')
   await select('r2', 'r2')
+  assert.deepEqual(visible(null), [['r2', ['b']]])
+  assert.deepEqual(visible('all'), allGroups, 'same-name repositories and worktree order stay stable after selection')
   await select('r3', 'r3')
   assert.equal(snapshot().lastSelected.projectId, 'r3', 'a repo without tasks remains the default scope')
+  assert.deepEqual(visible(null), [])
+  assert.deepEqual(visible('all'), allGroups)
   await select(null, null)
   await select('ambiguous', null)
   assert.equal(snapshot().lastSelected.projectId, null)
   await select('remote', null)
   assert.equal(snapshot().lastSelected.projectId, null)
+  assert.deepEqual(visible(null), allGroups, 'a remote selection falls back to All worktrees')
   const tabPath = join(fixtureHome, '.local/state/mergecraft/ASS3M')
   const oldState = process.env.XDG_STATE_HOME
   delete process.env.XDG_STATE_HOME
@@ -276,7 +340,7 @@ test('one phase per local worktree, including selection from a second layout', a
   rows.push({ id: 'tab', kind: 'folder', hostId: null, path: tabPath })
   selected = 'tab'
   await Promise.all([refresh({ context: { workspaceId: 'b' } }), refresh({ context: { workspaceId: 'tab' } })])
-  assert.equal(snapshot().projectId, null)
+  assert.equal(current(), undefined)
   assert.deepEqual(snapshot().lastSelected, { workspaceId: 'b', projectId: 'r2', project: 'same repo name' })
   const priorPosts = posts
   statusFails = true
@@ -361,9 +425,9 @@ test('one phase per local worktree, including selection from a second layout', a
   try {
     await writeFile(cli, '#!/bin/sh\nprintf "%s\\n" "$@" > "$0.args"\n', { mode: 0o700 })
     process.env.ORCA_CLI_COMMAND = cli
-    await openPanel()
+    await openTracker()
     assert.deepEqual((await readFile(cli + '.args', 'utf8')).trim().split('\n'),
-      ['plugin', 'open', 'local.mergecraft-tracker', '--panel', 'tracker', '--environment', 'local', '--json'])
+      ['plugin', 'open', 'local.mergecraft-tracker', '--editor', join(await realpath(tabPath), 'ASS3M Tracker'), '--environment', 'local', '--json'])
   } finally {
     if (original === undefined) delete process.env.ORCA_CLI_COMMAND
     else process.env.ORCA_CLI_COMMAND = original
@@ -516,6 +580,15 @@ test('live agent status and focus span tracked worktrees in different repositori
   assert.equal(snapshot().rows[0].agents, null)
   assert.equal(snapshot().rows[1].agents[0].label, 'Done')
   assert.equal(snapshot().agents.unavailable, true)
+  const byTask = new Map(trackerModel(snapshot(), 'all').groups.flatMap(group => group.rows).map(row => [row.id, row]))
+  assert.deepEqual(byTask.get('one').roles.map(role => [role.label, role.focus]), [
+    ['Needs you', { terminalId: 'wait' }], ['Failed', { terminalId: 'failed' }]
+  ], 'partial agent status keeps last known badges')
+  assert.deepEqual(await focus(byTask.get('one').roles[0].focus), {
+    ok: false, tone: 'neutral', message: 'That agent is no longer available.'
+  })
+  assert.deepEqual(byTask.get('two').roles[0].focus, { workspaceId: 'two' })
+  assert.deepEqual(await focus(byTask.get('two').roles[0].focus), { ok: true })
   unavailable = null
   await tick()
   assert.equal(snapshot().rows[0].agents[1].label, 'Failed', 'a failed list does not erase a known outcome')
@@ -536,7 +609,6 @@ test('live agent status and focus span tracked worktrees in different repositori
 })
 
 test('Tracker actions validate named local targets and stop unsafe or duplicate launches', async t => {
-  const { registerActions } = await import('../plugins/mergecraft-tracker/actions.mjs')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-actions-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const repo = join(root, 'repo')
@@ -744,7 +816,6 @@ test('Tracker actions validate named local targets and stop unsafe or duplicate 
 })
 
 test('Tracker switches from ASS3M after opening New and Layout locally', async t => {
-  const { registerActions } = await import('../plugins/mergecraft-tracker/actions.mjs')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracker-switch-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const repo = join(root, 'repo')
@@ -827,8 +898,7 @@ test('Tracker switches from ASS3M after opening New and Layout locally', async t
         register()
         calls.length = 0
         active = 'task'
-        const sidebarResult = await request()
-        assert.deepEqual(sidebarResult, { ok: true, message: 'Layout opened.' })
+        assert.deepEqual(await request(), { ok: true, message: 'Layout opened.' })
         assert.deepEqual(calls, [], 'the selected task stays selected')
       }
     })
@@ -1062,8 +1132,31 @@ test('unverified review evidence explains the reason without changing its phase'
   }
 })
 
+test('Task review type comes from a single supported header without changing review evidence', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-review-type-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim()
+  git('init', '-q')
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'initial', '--allow-empty')
+  const sha = git('rev-parse', 'HEAD')
+  await mkdir(join(root, '.flow'))
+  const name = 'review-r2.md'
+  for (const [header, type] of [
+    ['Review type: Lead\n', 'Lead'], ['Review type: Reviewer\r\n', 'Reviewer'],
+    ['', null], ['Review type: Lead\nReview type: Lead\n', null],
+    ['Review type: Lead\nReview type: Reviewer\n', null], ['Review type: Code review\n', null]
+  ]) {
+    await writeFile(join(root, '.flow', name), header + 'Verdict: PASS\nReviewed SHA: ' + sha +
+      '\n\nBlocking findings:\n- None\n\nReview type: Lead\n')
+    const review = await latestReview(root)
+    assert.deepEqual(review, { type, verdict: 'PASS', sha, state: 'current', reason: null })
+    const task = taskModel({ stage: 'ship', review }, { files: [{ name, at: 1 }] })
+    assert.equal(new Map(task.stages.review.facts).get('Review type'), type)
+    assert.equal(task.review.result, 'Passed')
+  }
+})
+
 test('Tracker launches locally and verifies live tab titles through the installed CLI boundary', async t => {
-  const { registerActions } = await import('../plugins/mergecraft-tracker/actions.mjs')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracker-launcher-')))
   const env = { ...process.env }
   t.after(async () => {
@@ -1260,4 +1353,469 @@ console.log('lead=term_1 builder=term_2 tracker=plugin')
     assert.equal(writes, 0)
     await assertCalls()
   })
+})
+
+test('Task readers cap plan reads and report live Git and file metadata', async t => {
+  const { flowFiles, gitFacts, planBody } = await import('../plugins/mergecraft-tracker/flow.mjs')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-task-readers-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim()
+  const commit = (...args) => git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', ...args)
+  const flow = join(root, '.flow')
+  await mkdir(flow)
+  const file = join(flow, 'plan.md')
+  await writeFile(file, '# Task\n' + 'x'.repeat(512 * 1024) + 'past the cap')
+  await writeFile(join(flow, 'notes.md'), 'notes')
+  await symlink('plan.md', join(flow, 'alias.md'))
+  assert.equal((await planBody(root)).length, 512 * 1024)
+  assert.deepEqual((await flowFiles(root)).map(file => file.name).sort(), ['notes.md', 'plan.md'])
+
+  git('init', '-qb', 'main')
+  await writeFile(join(root, 'tracked'), 'initial')
+  git('add', 'tracked')
+  commit('base')
+  const base = git('rev-parse', 'HEAD')
+  commit('work', '--allow-empty')
+  git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+  git('config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*')
+  git('config', 'branch.main.remote', 'origin')
+  git('config', 'branch.main.merge', 'refs/heads/main')
+  const head = git('rev-parse', 'HEAD')
+  const facts = await gitFacts(root, base)
+  assert.deepEqual([facts.head, facts.dirty, facts.commitCount, facts.upstream], [head, false, 1, head])
+  assert.deepEqual(facts.commits.map(({ sha, subject }) => [sha, subject]), [[head, 'work']])
+  await writeFile(join(root, 'tracked'), 'changed')
+  const dirty = await gitFacts(root, '--all')
+  assert.equal(dirty.dirty, true)
+  assert.equal(dirty.commitCount, null)
+  assert.deepEqual(dirty.commits, [])
+})
+
+test('sparse Task models keep missing values JSON-safe', async t => {
+  const { gitFacts } = await import('../plugins/mergecraft-tracker/flow.mjs')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-sparse-task-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const unavailable = await gitFacts(root, 'invalid base SHA')
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim()
+  git('init', '-qb', 'main')
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base', '--allow-empty')
+  const sha = git('rev-parse', 'HEAD')
+  const row = { id: 'task', name: 'Task', stage: 'build', agents: [] }
+  const plan = '# Task\nStatus: building\nBase SHA: ' + sha
+  const files = [{ name: 'plan.md', at: 1 }]
+  const zero = await gitFacts(root, sha)
+  const invalid = await gitFacts(root, 'invalid base SHA')
+  assert.equal(zero.commitCount, 0)
+  assert.equal(invalid.commitCount, null)
+  assert.equal(unavailable.head, null)
+  for (const [name, task, input] of [
+    ['no plan', { ...row, stage: 'intake' }, { git: zero }],
+    ['plan only, zero commits', row, { plan, files, git: zero }],
+    ['invalid base', row, { plan: plan.replace(sha, 'invalid base SHA'), files, git: invalid }],
+    ['Git and agent status unavailable', { ...row, agents: null }, { plan, files, git: unavailable }]
+  ]) {
+    const model = jsonValue(taskModel(task, input), name)
+    assert.equal(model.stages.build.last, null)
+    assert.equal(new Map(model.stages.review.facts).get('Latest report'), null)
+    assert.equal(new Map(model.facts).get('Plan changed'), files === input.files ? 1 : null)
+  }
+})
+
+test('Task requests keep a current page and open only safe records in the same tracked worktree', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-task-target-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const repo = join(root, 'repo')
+  const path = join(root, 'task')
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' })
+  await mkdir(repo)
+  git('init', '-qb', 'main')
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base', '--allow-empty')
+  git('worktree', 'add', '-qb', 'task', path)
+  git('-C', path, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'keep this commit visible', '--allow-empty')
+  const flow = join(path, '.flow')
+  await mkdir(flow)
+  const savePlan = sha => writeFile(join(flow, 'plan.md'), '# Task\nStatus: built\nBase SHA: ' + String(sha).trim() + '\n')
+  const allowed = ['review-r2.md', 'tester-request.md', 'builder-request-r2.md', 'builder-request-pr2.md']
+  const workspace = { id: 'task', path, projectId: 'repo', kind: 'worktree', hostId: 'local' }
+  const base = { ...workspace, id: 'repo', path: repo }
+  let workspaces = [workspace, base]
+  let afterOpen
+  let canOpen = true
+  let opened = []
+  let posts = 0
+  let scans = 0
+  let agentsUnavailable = false
+  const agentActions = []
+  const panels = new Map()
+  const commands = new Map()
+  const events = new Map()
+  t.after(deactivate)
+  const launchCalls = []
+  await activate({
+    host: { call: async (method, input) => {
+      switch (method) {
+        case 'workspace.list': scans++; return { workspaces }
+        case 'workspace.readContext': return { workspaceId: 'ass3m' }
+        case 'project.list': return { projects: [{ id: 'repo', kind: 'git', hostId: 'local', path: repo }] }
+        case 'agents.list':
+          if (agentsUnavailable) throw new Error('Unavailable')
+          return { agents: [
+            { terminalId: 'lead', agent: 'claude', title: 'Lead · Task', state: 'working', stateStartedAt: 1 },
+            { terminalId: null, sessionId: 'codex-session', agent: 'codex', title: null, state: 'done', stateStartedAt: 2 },
+            { terminalId: null, sessionId: 'codex-waiting', agent: 'codex', title: null, state: 'waiting', stateStartedAt: 3 },
+            { terminalId: null, sessionId: 'claude-session', agent: 'claude', title: null, state: 'working', stateStartedAt: 4 }
+          ] }
+        case 'statusBar.update': return
+        case 'terminal.focus': agentActions.push([method, input]); return { focused: true }
+        case 'workspace.open':
+          agentActions.push([method, input])
+          assert.equal(input.workspaceId, 'task')
+          await afterOpen?.()
+          return { opened: canOpen }
+        case 'editor.open': opened.push(input); return { opened: true }
+        default: assert.fail(method)
+      }
+    } },
+    events: { on: (name, handler) => events.set(name, handler) },
+    commands: { register: (name, handler) => commands.set(name, handler) },
+    panels: { handle: (name, handler) => panels.set(name, handler), post() { posts++ } },
+    log() {}
+  }, args => {
+    assert.equal(panels.get('tracker.get')().task ?? null, null, 'page resets before the tab opener runs')
+    launchCalls.push(args)
+  })
+
+  const task = panels.get('tracker.task')
+  const get = panels.get('tracker.get')
+  const input = { workspaceId: 'task' }
+  assert.equal(get().task ?? null, null)
+  assert.equal((await task({ workspaceId: 'repo' })).ok, false)
+  assert.equal((await task(input)).ok, true)
+  assert.equal(get().task.stage, 'intake')
+  assert.equal(get().task.stages.plan.last, null)
+  await savePlan(git('-C', path, 'rev-parse', 'HEAD'))
+  const planOnly = (await get({ refresh: true })).task
+  assert.equal(planOnly.stages.build.summary, '0 commits since base')
+  assert.equal(planOnly.stages.build.last, null)
+  assert.equal(new Map(planOnly.stages.review.facts).get('Latest report'), null)
+  assert.equal((await task({ workspaceId: null })).ok, true)
+  await savePlan(git('rev-parse', 'HEAD'))
+  for (const name of allowed) await writeFile(join(flow, name), 'record')
+  await get({ refresh: true })
+  const [listRow] = trackerModel(get(), 'all').groups.flatMap(group => group.rows)
+  const focus = panels.get('tracker.focus')
+  const action = panels.get('tracker.action')
+  assert.deepEqual(listRow.open, input)
+  assert.deepEqual(listRow.plan, { ...input, kind: 'plan', projectId: 'repo' })
+  assert.deepEqual(listRow.layout, { ...input, kind: 'layout', projectId: 'repo' })
+  canOpen = false
+  assert.deepEqual(await focus(listRow.open), {
+    ok: false, tone: 'neutral', message: 'Orca did not open that worktree. Try again.'
+  })
+  assert.deepEqual(await action(listRow.plan), {
+    ok: false, tone: 'danger', message: 'Orca could not open this worktree.'
+  })
+  canOpen = true
+  assert.deepEqual(await focus(listRow.open), { ok: true })
+  assert.deepEqual(await action(listRow.plan), { ok: true })
+  assert.deepEqual(opened.splice(0), [{ ...input, path: '.flow/plan.md' }])
+  assert.equal(get().task ?? null, null, 'the explicit workspace action leaves the current page alone')
+  const before = posts
+  assert.equal((await task(input)).ok, true)
+  assert.ok(posts > before)
+  assert.equal(get().task.workspaceId, 'task')
+  assert.equal(get().task.stages.build.summary, '1 commit since base')
+  assert.equal(get().task.roles[0].cli, 'claude')
+  assert.deepEqual(get().task.otherAgents.map(agent => [agent.cli, agent.terminalId]), [
+    ['codex', null], ['codex', null], ['claude', null]
+  ])
+  const [firstChat, secondChat] = get().task.otherAgents
+  assert.deepEqual([firstChat.sessionId, secondChat.sessionId], ['codex-session', 'codex-waiting'])
+  agentActions.length = 0
+  for (const agent of [get().task.roles[0], firstChat, secondChat, get().task.waits[0]]) {
+    assert.deepEqual(await focus(agent.focus), { ok: true })
+  }
+  assert.deepEqual(agentActions, [
+    ['terminal.focus', { terminalId: 'lead' }],
+    ['workspace.open', input], ['workspace.open', input], ['workspace.open', input]
+  ])
+  agentsUnavailable = true
+  const stale = (await get({ refresh: true })).task
+  assert.equal(stale.agentStatusUnavailable, true)
+  assert.equal(stale.roles[0].focus, null)
+  assert.ok(stale.otherAgents.every(agent => agent.focus === null))
+  assert.deepEqual(stale.waits, [])
+  agentsUnavailable = false
+  await get({ refresh: true })
+  const event = { workspaceId: 'host-id', workspaceListId: 'task', terminalId: 'lead',
+    title: 'Lead · Task', state: 'working', receivedAt: Date.now() + 1000 }
+  const changed = events.get('agent.status.changed')
+  await changed(event)
+  const count = posts
+  await changed(event)
+  assert.equal(posts, count)
+  assert.deepEqual(get().task.activity.find(item => item.source === 'Agent'), {
+    source: 'Agent', at: event.receivedAt, name: 'Tech Lead', text: 'Working'
+  })
+  const sessionEvent = { workspaceId: 'host-id', workspaceListId: 'task', state: 'working' }
+  const beforeReplays = scans
+  await Promise.all(Array.from({ length: 70 }, (_, i) => changed({
+    ...sessionEvent, sessionId: i % 2 ? 'codex-session' : 'claude-session', receivedAt: event.receivedAt + i + 1
+  })))
+  assert.ok(scans > beforeReplays, 'session events still request a refresh')
+  await changed({ ...sessionEvent, sessionId: 'codex-session', receivedAt: event.receivedAt + 80, state: 'waiting' })
+  await changed({ ...sessionEvent, sessionId: 'codex-session', receivedAt: event.receivedAt + 81, state: 'blocked' })
+  await changed({ ...event, receivedAt: event.receivedAt + 82 })
+  const anonymous = { ...sessionEvent, title: 'Tester · Task', receivedAt: event.receivedAt + 83 }
+  await changed(anonymous)
+  await changed({ ...anonymous, receivedAt: event.receivedAt + 84 })
+  const activity = get().task.activity
+  assert.deepEqual(activity.filter(item => item.source === 'Agent').map(({ name, text }) => [name, text]), [
+    ['QA Tester', 'Working'], ['codex', 'Needs you'], ['codex', 'Working'], ['claude', 'Working'], ['Tech Lead', 'Working']
+  ])
+  assert.ok(activity.some(item => item.source === '.flow' && item.name === 'plan.md'))
+  assert.ok(activity.some(item => item.source === 'Git' && item.text === 'keep this commit visible'))
+
+  const open = panels.get('tracker.openFile')
+  for (const name of allowed) assert.deepEqual(await open({ ...input, name }), { ok: true })
+  assert.deepEqual(opened.splice(0), allowed.map(name => ({ ...input, path: '.flow/' + name })))
+  assert.equal(get().task.workspaceId, 'task', 'opening a record keeps the Task available on return')
+  for (const name of ['builder-request-.md', 'builder-request-R2.md', '../x', 'plan.md/', '.env',
+    'review-r0.md', 'review-r01.md', 'review.md\n']) {
+    assert.equal((await open({ ...input, name })).ok, false, name)
+  }
+  assert.equal((await open({ workspaceId: 'repo', name: 'plan.md' })).ok, false)
+  await symlink('plan.md', join(flow, 'review.md'))
+  assert.equal((await open({ ...input, name: 'review.md' })).ok, false)
+  await link(join(flow, 'plan.md'), join(flow, 'plan-check.md'))
+  assert.equal((await open({ ...input, name: 'plan-check.md' })).ok, false)
+  await rm(join(flow, 'plan-check.md'))
+  await mkdir(join(flow, 'pr.md'))
+  assert.equal((await open({ ...input, name: 'pr.md' })).ok, false)
+  await rename(flow, flow + '-real')
+  await symlink(flow + '-real', flow)
+  assert.equal((await open({ ...input, name: 'plan.md' })).ok, false)
+  await rm(flow)
+  await rename(flow + '-real', flow)
+
+  canOpen = false
+  assert.equal((await open({ ...input, name: 'plan.md' })).ok, false)
+  canOpen = true
+  afterOpen = () => rename(join(flow, 'tester-request.md'), join(flow, 'saved.md'))
+  assert.equal((await open({ ...input, name: 'tester-request.md' })).ok, false)
+  const moved = join(root, 'moved')
+  afterOpen = () => { git('worktree', 'move', path, moved); workspace.path = moved }
+  assert.equal((await open({ ...input, name: 'plan.md' })).ok, false)
+  git('worktree', 'move', moved, path)
+  workspace.path = path
+
+  const beforeReset = posts
+  assert.equal(await commands.get('tracker.open')(), undefined)
+  assert.ok(posts > beforeReset, 'the existing frame is notified of the page reset')
+  assert.equal(get().task ?? null, null, 'a status bar or palette open starts on Tracker')
+  assert.equal(launchCalls.length, 1)
+  assert.equal(launchCalls[0][3], '--editor')
+  assert.equal((await task(input)).ok, true)
+  assert.equal((await task({ workspaceId: null })).ok, true)
+  assert.equal(get().task ?? null, null, 'Back returns to Tracker')
+  assert.equal((await task(input)).ok, true)
+  afterOpen = () => { workspaces = [base] }
+  assert.equal((await open({ ...input, name: 'plan.md' })).ok, false)
+  assert.deepEqual(opened, [])
+  assert.equal((await get({ refresh: true })).task ?? null, null, 'a removed task falls back to Tracker')
+  workspaces = [workspace, base]
+  assert.equal((await get({ refresh: true })).task ?? null, null, 'returning worktree does not reselect the task')
+})
+
+async function taskScanFixture(t) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-task-scan-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(deactivate)
+  const repo = join(root, 'repo')
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' })
+  await mkdir(repo)
+  git('init', '-qb', 'main')
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base', '--allow-empty')
+  const task = { id: 'task', name: 'Task', path: join(root, 'task'), projectId: 'repo', kind: 'worktree', hostId: 'local' }
+  const other = { ...task, id: 'other', path: join(root, 'other') }
+  for (const ws of [task, other]) git('worktree', 'add', '-qb', ws.id, ws.path)
+  const plan = join(task.path, '.flow', 'plan.md')
+  await mkdir(join(task.path, '.flow'))
+  await writeFile(plan, '# Task\nStatus: built\n')
+  const list = { workspaces: [task, other], truncated: false }
+  const state = { list, failList: false, agents: [] }
+  const requests = new Map()
+  const events = new Map()
+  const published = []
+  await activate({
+    host: { async call(method) {
+      if (method === 'workspace.list') {
+        if (state.failList) throw new Error('temporary list failure')
+        return list
+      }
+      if (method === 'workspace.readContext') return state.selected ? { workspaceId: state.selected } : null
+      if (method === 'agents.list') return { agents: state.agents }
+      assert.equal(method, 'statusBar.update')
+      await state.beforeStatus?.()
+    } },
+    log() {},
+    panels: { handle: (name, handler) => requests.set(name, handler),
+      post(name) {
+        assert.equal(name, 'tracker.changed')
+        published.push(requests.get('tracker.get')())
+      } },
+    events: { on: (name, handler) => events.set(name, handler) },
+    commands: { register() {} }
+  })
+  const get = requests.get('tracker.get')
+  return {
+    state, task, other, plan, get, published,
+    open: workspaceId => requests.get('tracker.task')({ workspaceId }),
+    refresh: () => get({ refresh: true }),
+    change: events.get('agent.status.changed')
+  }
+}
+
+test('a rejected Task open cannot reopen itself when a later scan succeeds', async t => {
+  const { state, task, other, open, refresh, published } = await taskScanFixture(t)
+  state.list.workspaces = [other]
+  state.list.truncated = true
+  assert.deepEqual(await open(task.id), {
+    ok: false, tone: 'neutral', message: 'That worktree is no longer available.'
+  })
+  state.list.workspaces = [task, other]
+  state.list.truncated = false
+  const recovered = await refresh()
+  assert.deepEqual(recovered.rows.map(row => row.id), [task.id])
+  assert.equal(recovered.task, null)
+  assert.equal(published.at(-1).task, null)
+})
+
+async function duringTaskRead(t, plan, start, navigate) {
+  let entered
+  let resume
+  const paused = new Promise(resolve => { entered = resolve })
+  const released = new Promise(resolve => { resume = resolve })
+  const openFile = fs.open
+  let reads = 0
+  const mock = t.mock.method(fs, 'open', async (path, ...args) => {
+    // The header read precedes page selection. The second open reads the selected Task's full plan.
+    if (path === plan && ++reads === 2) {
+      entered()
+      await released
+    }
+    return openFile(path, ...args)
+  })
+  syncBuiltinESMExports()
+  let pending
+  try {
+    pending = start()
+    await Promise.race([paused, pending.then(() => assert.fail('refresh finished before reading the Task plan'))])
+    navigate()
+  } finally {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+    resume()
+  }
+  return pending
+}
+
+test('a newer Task click wins while the first Task is loading', async t => {
+  const { task, other, plan, open, refresh, published } = await taskScanFixture(t)
+  await mkdir(join(other.path, '.flow'))
+  await refresh()
+  published.length = 0
+  let second
+  const first = await duringTaskRead(t, plan, () => open(task.id), () => {
+    second = open(other.id)
+  })
+  assert.equal(first.ok, false)
+  assert.deepEqual(await second, { ok: true })
+  assert.deepEqual(published.map(snapshot => snapshot.task?.workspaceId), [other.id])
+  assert.equal((await refresh()).task?.workspaceId, other.id, 'an older failure cannot clear the newer choice')
+})
+
+test('Back during a Task read republishes fresh Tracker rows immediately', async t => {
+  const { task, plan, open, refresh, published } = await taskScanFixture(t)
+  assert.equal((await open(task.id)).ok, true)
+  published.length = 0
+  let back
+  await duringTaskRead(t, plan, refresh, () => {
+    task.name = 'Task renamed during scan'
+    back = open(null)
+  })
+  assert.deepEqual(await back, { ok: true })
+  assert.ok(published.length >= 2, 'publish Back immediately and then publish the completed retry')
+  assert.ok(published.every(snapshot => snapshot.task === null))
+  assert.equal(published.at(-1).rows.find(row => row.id === task.id)?.name, task.name)
+})
+
+test('Task refresh keeps the last details through incomplete scans and falls back on confirmed removal', async t => {
+  const { state, task, other, plan, get, open, refresh } = await taskScanFixture(t)
+  const list = state.list
+  assert.equal((await open(task.id)).ok, true)
+  const previous = get().task
+  const expectStale = async pattern => {
+    const snapshot = await refresh()
+    assert.deepEqual(snapshot.task, previous)
+    assert.match(snapshot.note, pattern)
+  }
+
+  state.failList = true
+  await expectStale(/workspace list unavailable/i)
+  state.failList = false
+  list.workspaces = [other]
+  list.truncated = true
+  await expectStale(/partial workspace list/i)
+
+  list.workspaces = [task, other]
+  list.truncated = false
+  await rename(plan, plan + '.saved')
+  await mkdir(plan)
+  await expectStale(/last known/i)
+  await rm(plan, { recursive: true })
+  await rename(plan + '.saved', plan)
+  await rename(join(task.path, '.git'), join(task.path, '.git.saved'))
+  await expectStale(/last known/i)
+  await rename(join(task.path, '.git.saved'), join(task.path, '.git'))
+
+  state.selected = task.id
+  state.beforeStatus = () => rename(join(task.path, '.git'), join(task.path, '.git.saved'))
+  await expectStale(/last known/i)
+  assert.ok(get().rows.some(row => row.id === task.id), 'the Task Git read can fail after a successful row scan')
+  state.beforeStatus = undefined
+  await rename(join(task.path, '.git.saved'), join(task.path, '.git'))
+
+  await writeFile(plan, '# Fresh Task\nStatus: building\n')
+  const recovered = await refresh()
+  assert.equal(recovered.task.title, 'Fresh Task')
+  assert.equal(recovered.note, '')
+
+  list.workspaces = [other]
+  assert.equal((await refresh()).task, null)
+  list.workspaces = [task, other]
+  assert.equal((await refresh()).task, null)
+})
+
+test('Task activity discards expired sessions and untracked workspaces while retaining still-open agents', async t => {
+  const { state, task, other, get, open, refresh, change } = await taskScanFixture(t)
+  state.agents = [{ terminalId: null, title: null, agent: 'codex', sessionId: 'live', state: 'working', stateStartedAt: 1 }]
+  assert.equal((await open(task.id)).ok, true)
+  const event = (workspaceId, sessionId, receivedAt) => change({ workspaceId, sessionId, receivedAt, state: 'working' })
+  await event(task.id, 'live', 1)
+  await event(task.id, 'recent-closed', 2)
+  await event(task.id, 'recent-closed', 3)
+  assert.equal(get().task.activity.filter(entry => entry.source === 'Agent').length, 2)
+  await Promise.all(Array.from({ length: 70 }, (_, i) => event(task.id, 'closed-' + i, i + 4)))
+  const recent = get().task.activity
+  await event(task.id, 'live', 80)
+  assert.deepEqual(get().task.activity, recent, 'the open agent keeps its state even after its activity row is evicted')
+  await event(task.id, 'recent-closed', 81)
+  assert.ok(get().task.activity.some(entry => entry.source === 'Agent' && entry.at === 81),
+    'an evicted session that is absent from the listing starts with no saved state')
+  await event(other.id, 'untracked', 82)
+  await mkdir(join(other.path, '.flow'))
+  await refresh()
+  assert.equal((await open(other.id)).ok, true)
+  assert.deepEqual(get().task.activity, [], 'a newly tracked workspace starts without events from before it was tracked')
 })
