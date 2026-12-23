@@ -46,8 +46,6 @@ Say a checkout request times out after placing an order. Retrying should return 
 2. **QA Tester**, if needed, reproduces the bug or verifies the fix in the running app and saves the evidence. **Code Reviewer** checks the commit and records the verdict. Tech Lead can review small, low-risk changes directly and asks before opening an independent Code Reviewer.
 3. **You** read the result and decide whether to approve the push and PR. If the Builder commits another fix first, the old PASS no longer covers the new commit.
 
-[![ASS3M in Orca with Tech Lead and Builder sessions and the Tracker panel showing two worktrees](docs/orca-mergecraft.png)](docs/orca-mergecraft.png)
-
 ## Try it on one task
 
 You’ll need Git, zsh, Python 3, Orca with `orca` on PATH, the agent CLIs for your roles (Claude and Codex by default) signed in through Orca, and Node.js 18+ for `ass3m ui`. See [Install](#install) for options and upgrades.
@@ -177,13 +175,13 @@ Claude/Codex/Antigravity accounts are chosen by you in Orca; the flow never pick
 
 ## Optional Orca tracker
 
-Click **ASS3M** in the status bar to see the selected worktree’s phase and open the right-sidebar tracker. The panel lists linked ASS3M worktrees for the selected repository, in stable alphabetical order. The selected worktree is highlighted in place. Selecting a primary checkout shows its repository’s linked worktrees. Choose **All worktrees** for the cross-repository list, including from Home. Each row shows the worktree name, plan phase and tester status. Click a worktree name to open it. **Passed** (status bar: **Review passed**) requires a PASS in that worktree’s review file for its full current commit SHA. Selection changes refresh immediately. Edits made outside Orca appear on the next 15-second refresh. The tracker reads the first 16 KiB of each plan. Git identifies linked worktrees by their separate Git and common directories.
+Click **ASS3M** in the status bar or choose **Open ASS3M Tracker** in Orca’s command palette to open the **ASS3M Tracker** editor tab in its own **ASS3M** folder project. The Tracker starts with the repository you last selected and lists tasks that need you across repositories. Use **All worktrees** to see the other repositories, or **New** to create a task in a local Git repository.
 
-Click **Full view** in the panel or choose **ASS3M: Open full-width Tracker** in Orca’s command palette. Both open the **ASS3M Tracker** editor tab in its own **ASS3M** folder project. The tab starts with the repository you last selected in Orca and lists tasks that need you across repositories. Use **All worktrees** to see the other repositories, or **New** to create a task in a local Git repository.
+Each row shows the task’s stage, agent status, next step and reports. **Passed** requires a PASS in that worktree’s review report for the full current commit SHA. Changes made outside Orca appear on the next 15-second refresh.
 
 Click a task row to see its Task page, including Git facts, live roles, stage records, the review result and reason, and recent activity. Click a role with an open pane to focus its terminal. Open a record to read it in Orca’s editor in that task’s worktree. **Open worktree** switches workspaces directly. Use **‹ Tracker** to return to the list, or select the **ASS3M** folder project to return to the last page while the plugin is running. The Task role cards use [Humation avatars under the MIT license](plugins/mergecraft-tracker/assets/avatars/LICENSE.md).
 
-Each tracked worktree shows its agents’ live status. Click an agent chip to focus its terminal. The status bar counts each tracked task once if its plan’s `Next:` line starts with `Owner —` (or reads `Next: Owner`), or if any agent is waiting, blocked or failed. The tooltip shows task and agent counts separately. A collapsible **Agents** bar summarizes active counts and expands to list agents that need attention or are working, while **Next** stays visible on the bar. Use **Next** or **ASS3M: Jump to next agent that needs you** in the Command Palette to cycle through panes that need you. Waiting and blocked agents come first, followed by failed agents, oldest first within each group. Finished agents appear as **Done** chips.
+Each tracked worktree shows its agents’ live status. Click an agent chip to focus its terminal. The status bar counts each tracked task once if its plan’s `Next:` line starts with `Owner —` (or reads `Next: Owner`), or if any agent is waiting, blocked or failed. The tooltip shows task and agent counts separately. Use **Next agent** in the Tracker or **ASS3M: Jump to next agent that needs you** in the command palette to cycle through panes that need you. Waiting and blocked agents come first, followed by failed agents, oldest first within each group. Finished agents appear as **Done** chips.
 
 From the checkout you intend to keep, with Orca 1.4.312 or newer:
 
@@ -192,16 +190,16 @@ orca plugin inspect plugins/mergecraft-tracker --json
 orca plugin dev load plugins/mergecraft-tracker --json
 ```
 
-If plugins are off, turn them on in Orca Settings → Plugins first. Inspect the access request. The plugin requests `workspace:read` for project, workspace and terminal information and workspace change events, `workspace:write` to open plans and focus terminal panes, `agent:read` to list agents and receive their status changes, and `storage:own` to remember interrupted launches and prevent duplicate retries. The `trusted-worker` profile runs Node.js with your account’s access on the host. The worker reads local flow files and invokes the Orca CLI to open its own panel. To activate, run the approval command printed by Orca with the fingerprint it supplies. When updating from an earlier release, approve the new fingerprint to grant agent access.
+If plugins are off, turn them on in Orca Settings → Plugins first. Inspect the access request. The plugin requests `workspace:read` for project, workspace and terminal information and workspace change events, `workspace:write` to open records and focus terminal panes, `agent:read` to list agents and receive their status changes, and `storage:own` to remember interrupted launches and prevent duplicate retries. The `trusted-worker` profile runs Node.js with your account’s access on the host. The worker reads local flow files and invokes the Orca CLI to open its editor tab. To activate, run the approval command printed by Orca with the fingerprint it supplies. When Orca asks after an update, review the contributions and approve the new fingerprint.
 
-With a local Git worktree selected, use **New** to enter a task name and an optional base branch. **Create and open layout** runs the installed `ass3m new` in that repository. **Layout** runs `ass3m open` for the selected linked worktree, and **Plan** opens its existing `.flow/plan.md` in Orca. If a launch may have partially completed, check Orca for the worktree and its terminals before continuing from a terminal.
+Use **New** to choose a local Git repository, enter a task name and optionally choose a base branch. **Create and open layout** runs the installed `ass3m new` in that repository. **Layout** runs `ass3m open` for the linked worktree in that row or Task page. **Plan** opens its `.flow/plan.md` in Orca. If a launch may have partially completed, check Orca for the worktree and its terminals before continuing from a terminal.
 
 When your installed launcher includes this change, `ass3m new` and `ass3m open` use two panes while Orca reports the tracker running or idle. An absent, disabled or unavailable tracker gets the usual terminal pane. Use `ass3m track` at any time. To refresh an existing development Tracker after upgrading, run `orca plugin dev reload plugins/mergecraft-tracker --json`. Review the editor contribution and approve the new fingerprint when Orca requests it.
 
 ### Remove the Tracker
 
 1. Unload the development plugin with `orca plugin dev unload local.mergecraft-tracker --json`.
-2. If you opened the full view, remove the **ASS3M** folder project in Orca.
+2. If you opened the Tracker tab, remove the **ASS3M** folder project in Orca.
 3. Delete the generated folder `<state>/mergecraft/ASS3M`, which contains `.gitignore` and the empty `ASS3M Tracker` file. The state directory is `$XDG_STATE_HOME` when set to an absolute path, otherwise `$HOME/.local/state`.
 
 ## Extend
@@ -241,11 +239,10 @@ node --test tests/ui.test.mjs
 node --test tests/e2e-harness.test.mjs
 orca plugin validate plugins/mergecraft-tracker
 orca plugin check plugins/mergecraft-tracker
-orca plugin test plugins/mergecraft-tracker
 ```
 
-The Python suite uses Git and zsh in temporary repositories with stub Orca and agent commands. The Tracker worker, agent and Web UI tests use Node's built-in test runner, with temporary Git repositories for the worker and Web UI suites. Plugin validation, mount checks and panel tests need the Orca CLI and its bundled `orca/testing` module. They run headlessly with a mock host and require no running Orca app, agent sign-in or plugin activation. A live build and review round exercises the IDE, account and orchestration integration separately.
+The Python suite uses Git and zsh in temporary repositories with stub Orca and agent commands. The Tracker worker, agent and Web UI tests use Node's built-in test runner, with temporary Git repositories for the worker and Web UI suites. Manifest validation and plugin checks use the Orca CLI and can run without opening the app. A live build and review round exercises the IDE, account and orchestration integration separately.
 
-The [PR workflow](.github/workflows/verify.yml) cancels superseded runs on the same pull request and runs two jobs in parallel with Node 24.22.2: `Verify (Linux)` on `ubuntu-latest` runs the zsh syntax check, Python suite and Node tests, and `Verify (macOS · Orca plugin)` on `macos-15` uses the checksum-pinned Orca 1.4.312 arm64 bundle to run `orca plugin validate`, `orca plugin check` and `orca plugin test`. Check both job results for the tested PR commit.
+The [PR workflow](.github/workflows/verify.yml) cancels superseded runs on the same pull request and runs two jobs in parallel with Node 24.22.2: `Verify (Linux)` on `ubuntu-latest` runs the zsh syntax check, Python suite and Node tests, and `Verify (macOS · Orca plugin)` on `macos-15` uses the checksum-pinned Orca 1.4.312 arm64 bundle to run `orca plugin validate` and `orca plugin check`. Check both job results for the tested PR commit.
 
 MIT licensed. `tdd` and `diagnosing-bugs` are from [mattpocock/skills](https://github.com/mattpocock/skills), `verification-before-completion` from [obra/superpowers](https://github.com/obra/superpowers), both MIT; see `THIRD_PARTY_NOTICES.md`.
