@@ -10,14 +10,14 @@ If you already use coding agents, the work between sessions adds up. You have to
 
 - **Hand off work without pasting chat history.** By default, Claude plans and reviews while Codex builds and tests. They read task files from the same worktree, and corrections go back to the Builder session that already knows the change. [Configure each role](#models).
 - **Know when a review is stale.** A review PASS is tied to a commit SHA. Add a commit after review and that PASS no longer applies. The local `ass3m set-status review-pass` check also requires a clean checkout and a report with no blocking findings.
-- **Pick up a task where you left it.** Use [Orca Tracker](#optional-orca-tracker) to see which agent needs you and jump to its pane. Use `ass3m ui` to read plans, review rounds, test reports, and screenshots in your browser. The files live under `.flow/` in the worktree and stay out of your PR diff.
+- **See what needs you across repositories.** The optional [Orca Tracker](#optional-orca-tracker) flags tasks waiting for you. Click a task row to see its next step and review result. Use `ass3m ui` to switch between local repos registered in Orca and inspect plans, reports and screenshots in your browser. These files stay in the worktree’s ignored `.flow/` directory.
 
 ## Flow
 
 1. **Intake** — The Tech Lead clarifies the task and records decisions.
 2. **Plan** — The Tech Lead defines the scope, acceptance and checks.
 3. **Build** — The Builder implements and commits the change.
-4. **Verify** — The Builder records checks and the QA Tester records running-app evidence when needed.
+4. **Verify** — The Builder records checks and the QA Tester records running-app evidence when needed. For multiple cases or rounds, the plan’s [Acceptance table](docs/handoffs.md#acceptance-evidence) shows the result, tested commit and evidence for each criterion.
 5. **Review** — The Code Reviewer or Tech Lead records a verdict for the commit.
 6. **Ship** — The Tech Lead prepares the PR and asks for approval before pushing or opening it.
 
@@ -88,7 +88,7 @@ You’ll need Git, zsh, Python 3, Orca with `orca` on PATH, the agent CLIs for y
    ```sh
    ass3m ui
    ```
-   The Console opens at `http://127.0.0.1:4173` for the repo where you run the command. Select the task worktree to read `.flow/plan.md`. “No flow plan yet” means the plan is still pending. Use `--port 0 --no-open` to pick a free port without opening a browser and Ctrl-C to stop the Console. See [Commands](#commands) for more.
+   In the Console at `http://127.0.0.1:4173`, select your product repo and open `fix-checkout-retry` under **Worktrees** to read `.flow/plan.md`. “No flow plan yet” means the plan is still pending. Press Ctrl-C to stop the Console. See [Commands](#commands) for port and browser options.
 
 ## Roles
 
@@ -153,13 +153,13 @@ If you loaded the optional Tracker, follow the [Tracker removal steps](#remove-t
 ass3m new FNX-60-prevent-duplicate-invitations [-b base] [-r repo]  # create a worktree and open ASS3M
 ass3m open [worktree]                            # open ASS3M in a task worktree; worktree = name from `ass3m ls` or path, default cwd
 ass3m track [worktree]                           # tracker in this terminal
-ass3m ui [--port <port>] [--no-open]             # local Web UI dashboard for this repo (127.0.0.1, default port 4173)
+ass3m ui [--port <port>] [--no-open]             # local Console with a repo selector (127.0.0.1, default port 4173)
 ass3m start [--keep-open] <role> <request.md> [worktree]   # fresh worker for a role; the Code Reviewer only after you approved the round; --keep-open keeps it open after it reports (a second Builder)
 ass3m ls [-r repo]                               # worktrees of the current repo (all repos outside one)
 ass3m set-status <status> [worktree]             # change the plan's Status line; refuses moves the flow does not allow (no status: list them)
 ass3m model <role> [--for cli|worker-start]      # a role's agent command or worker-start flags for this worktree: MERGECRAFT_<ROLE>, git config, else models.conf (see Models)
 ass3m status                                     # check link installs (for copy installs, run ./install.sh --status from the checkout)
-ass3m doctor                                     # report E2E tools and devices
+ass3m doctor                                     # report E2E tools and devices, including booted iOS simulators
 ```
 `ass3m set-status review-pass` requires a clean checkout and a PASS for the full current HEAD SHA with no blocking findings. Each round preserves a new `.flow/review-r<n>.md`. The gate and both Trackers read the highest numbered round, using `.flow/review.md` only when there are no numbered reports.
 
@@ -192,11 +192,13 @@ orca plugin inspect plugins/mergecraft-tracker --json
 orca plugin dev load plugins/mergecraft-tracker --json
 ```
 
-If plugins are off, turn them on in Orca Settings → Plugins first. Inspect the access request. The plugin requests `workspace:read` for project, workspace and terminal information and workspace change events, `workspace:write` to open records and focus terminal panes, `agent:read` to list agents and receive their status changes, and `storage:own` to remember interrupted launches and prevent duplicate retries. The `trusted-worker` profile runs Node.js with your account’s access on the host. The worker reads local flow files and invokes the Orca CLI to open its editor tab. To activate, run the approval command printed by Orca with the fingerprint it supplies. When Orca asks after an update, review the contributions and approve the new fingerprint.
+If plugins are off, turn them on in Orca Settings → Plugins first. Inspect the access request. The plugin requests `workspace:read` for project, workspace and terminal information and workspace change events, `workspace:write` to open records and focus terminal panes, `agent:read` to list agents and receive their status changes, and `storage:own` to remember interrupted launches and prevent duplicate retries. The `trusted-worker` profile runs Node.js with your account’s access on the host. The worker reads local flow files and invokes the Orca CLI to open its editor tab. To activate, run the approval command printed by Orca with the fingerprint it supplies.
 
 Use **New** to choose a local Git repository, enter a task name and optionally choose a base branch. **Create and open layout** runs the installed `ass3m new` in that repository. **Layout** runs `ass3m open` for the linked worktree in that row or Task page. **Plan** opens its `.flow/plan.md` in Orca. If a launch may have partially completed, check Orca for the worktree and its terminals before continuing from a terminal.
 
-When your installed launcher includes this change, `ass3m new` and `ass3m open` use two panes while Orca reports the tracker running or idle. An absent, disabled or unavailable tracker gets the usual terminal pane. Use `ass3m track` at any time. To refresh an existing development Tracker after upgrading, run `orca plugin dev reload plugins/mergecraft-tracker --json`. Review the editor contribution and approve the new fingerprint when Orca requests it.
+`ass3m new` and `ass3m open` use two panes while Orca reports the Tracker running or idle. Otherwise, a terminal tracker opens below the Tech Lead. You can also run `ass3m track` at any time.
+
+**Upgrading from the sidebar plugin?** The Tracker now opens in an editor tab. From the updated checkout, run `orca plugin dev reload plugins/mergecraft-tracker --json`. Review the editor contribution and approve the new fingerprint if Orca asks.
 
 ### Remove the Tracker
 
