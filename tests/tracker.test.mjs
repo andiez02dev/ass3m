@@ -1085,6 +1085,31 @@ test('unverified review evidence explains the reason without changing its phase'
   }
 })
 
+test('Task review type comes from a single supported header without changing review evidence', async t => {
+  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-review-type-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim()
+  git('init', '-q')
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'initial', '--allow-empty')
+  const sha = git('rev-parse', 'HEAD')
+  await mkdir(join(root, '.flow'))
+  const name = 'review-r2.md'
+  for (const [header, type] of [
+    ['Review type: Lead\n', 'Lead'], ['Review type: Reviewer\r\n', 'Reviewer'],
+    ['', null], ['Review type: Lead\nReview type: Lead\n', null],
+    ['Review type: Lead\nReview type: Reviewer\n', null], ['Review type: Code review\n', null]
+  ]) {
+    await writeFile(join(root, '.flow', name), header + 'Verdict: PASS\nReviewed SHA: ' + sha +
+      '\n\nBlocking findings:\n- None\n\nReview type: Lead\n')
+    const review = await latestReview(root)
+    assert.deepEqual(review, { type, verdict: 'PASS', sha, state: 'current', reason: null })
+    const task = taskModel({ stage: 'ship', review }, { files: [{ name, at: 1 }] })
+    assert.equal(new Map(task.stages.review.facts).get('Review type'), type)
+    assert.equal(task.review.result, 'Passed')
+  }
+})
+
 test('Tracker launches locally and verifies live tab titles through the installed CLI boundary', async t => {
   const { registerActions } = await import('../plugins/mergecraft-tracker/actions.mjs')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'tracker-launcher-')))
@@ -1354,8 +1379,11 @@ test('Task requests keep a current page and open only safe records in the same t
         case 'workspace.list': return { workspaces }
         case 'workspace.readContext': return { workspaceId: 'ass3m' }
         case 'project.list': return { projects: [{ id: 'repo', kind: 'git', hostId: 'local', path: repo }] }
-        case 'agents.list': return { agents: [{ terminalId: 'lead', agent: 'claude',
-          title: 'Lead · Task', state: 'working', stateStartedAt: 1 }] }
+        case 'agents.list': return { agents: [
+          { terminalId: 'lead', agent: 'claude', title: 'Lead · Task', state: 'working', stateStartedAt: 1 },
+          { terminalId: null, agent: 'codex', title: null, state: 'done', stateStartedAt: 2 },
+          { terminalId: null, agent: 'claude', title: null, state: 'working', stateStartedAt: 3 }
+        ] }
         case 'statusBar.update': return
         case 'workspace.open': assert.equal(input.workspaceId, 'task'); await afterOpen?.(); return { opened: canOpen }
         case 'editor.open': opened.push(input); return { opened: true }
@@ -1399,6 +1427,9 @@ test('Task requests keep a current page and open only safe records in the same t
   assert.ok(posts > before)
   assert.equal(get().task.workspaceId, 'task')
   assert.equal(get().task.roles[0].cli, 'claude')
+  assert.deepEqual(get().task.otherAgents.map(agent => [agent.cli, agent.terminalId]), [
+    ['codex', null], ['claude', null]
+  ])
   const event = { workspaceId: 'host-id', workspaceListId: 'task', terminalId: 'lead',
     title: 'Lead · Task', state: 'working', receivedAt: Date.now() + 1000 }
   const changed = events.get('agent.status.changed')

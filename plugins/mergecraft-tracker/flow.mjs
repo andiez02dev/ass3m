@@ -152,12 +152,15 @@ async function commitState(root, sha) {
 }
 
 export async function latestReview(root) {
-  const missing = { verdict: null, sha: null, state: 'missing', reason: 'No review report found.' }
+  const missing = { type: null, verdict: null, sha: null, state: 'missing', reason: 'No review report found.' }
   try {
     const latest = await latestReport(root, /^review-r[1-9][0-9]*\.md$/, 'review.md')
     const review = await header(latest, /^ {0,3}##(?:[ \t]|$)|^Blocking findings:[ \t]*\r?$/m)
     const verdicts = [...review.matchAll(/^Verdict:[ \t]*(.*)$/gm)]
     const shas = [...review.matchAll(/^Reviewed SHA:[ \t]*(.*)$/gm)]
+    const types = [...review.matchAll(/^Review type:[ \t]*(.*)$/gm)]
+    const candidate = types.length === 1 ? types[0][1].trim() : null
+    const type = candidate === 'Lead' || candidate === 'Reviewer' ? candidate : null
     const sha = shas.length === 1 ? shas[0][1].trim().toLowerCase() || null : null
     const verdict = verdicts.length === 1 ? verdicts[0][1].trim() || null : null
     if (!review && !(await lstat(latest).catch(error => {
@@ -173,10 +176,10 @@ export async function latestReview(root) {
       state = await commitState(root, sha).catch(() => 'unverified')
       if (state === 'unverified') reason = 'The reviewed commit could not be found in this checkout.'
     }
-    return { verdict, sha, state, reason }
+    return { type, verdict, sha, state, reason }
   } catch (error) {
     if (error.code === 'ENOENT') return missing
-    return { verdict: null, sha: null, state: 'unverified', reason: 'The review report could not be read.' }
+    return { type: null, verdict: null, sha: null, state: 'unverified', reason: 'The review report could not be read.' }
   }
 }
 

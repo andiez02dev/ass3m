@@ -211,6 +211,8 @@ button:disabled { opacity: .55; cursor: default; }
 button:is(.task-role, .task-party):hover { border-color: var(--c); cursor: pointer; }
 .task-role[data-state="off"], .task-party[data-state="off"] { border-style: dashed; }
 .task-role .avatar, .task-avatar { width: 48px; height: 48px; border-radius: var(--radius); }
+.task-other-agents { margin-top: 12px; }
+.task-other-agent .avatar { width: 26px; height: 26px; }
 .task-role .dot { width: 12px; height: 12px; }
 .task-role-text { display: flex; flex: 1; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 6px; min-width: 0; overflow-wrap: anywhere; }
 .task-role-state { font-size: 11.5px; color: var(--tone, var(--muted-fg)); }

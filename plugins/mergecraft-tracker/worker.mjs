@@ -116,7 +116,8 @@ export default async function activate(orca, runCli = runOrca) {
           const { agents } = await orca.host.call('agents.list', { workspaceId: row.id })
           row.agents = rowAgents(agents, outcomes)
           for (const agent of row.agents) {
-            const cli = agents.find(pane => pane.terminalId === agent.terminalId && pane.title === agent.title)?.agent
+            const cli = agents.find(pane => pane.terminalId === agent.terminalId && pane.title === agent.title &&
+              paneRole(pane.title, pane.agent) === agent.role)?.agent
             if (cli) agent.cli = cli
             listedTerminals.add(agent.terminalId)
           }

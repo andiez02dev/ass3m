@@ -37,6 +37,27 @@ function roleCard(agent, run, compact) {
   return card
 }
 
+function otherAgents(agents, run) {
+  if (!agents.length) return null
+  return element('div', 'task-other-agents',
+    element('p', 'muted', 'These panes have no ASS3M role in their titles.'),
+    element('div', 'task-role-grid', ...agents.map(agent => {
+      const { terminalId } = agent
+      const card = element(terminalId ? 'button' : 'div', 'task-role task-other-agent',
+        element('span', 'avatar', icon(UI_ICONS.terminal, 16), element('span', 'dot')),
+        element('span', 'task-role-text', element('strong', '', agent.cli || agent.role),
+          element('span', 'task-role-state', agent.label),
+          element('span', 'muted task-role-note', [agent.title, relativeTime(agent.since)].filter(Boolean).join(' · '))))
+      card.dataset.state = agent.state
+      if (terminalId) {
+        card.type = 'button'
+        card.dataset.focusKey = 'other-agent:' + terminalId
+        card.addEventListener('click', () => run('tracker.focus', { terminalId }))
+      }
+      return card
+    })))
+}
+
 function activity(items) {
   const heading = element('h3', 'task-section-title', 'Latest activity')
   if (!items.length) return element('aside', 'task-activity', heading, element('p', 'muted', 'No activity recorded yet'))
@@ -175,7 +196,8 @@ export function renderTask(task, actions, stageTab) {
   const roles = element('section', 'task-roles',
     element('h2', 'task-section-title', 'Roles'),
     task.agentStatusUnavailable ? element('p', 'muted', 'Agent status unavailable') : null,
-    element('div', 'task-role-grid', ...task.roles.map(agent => roleCard(agent, run, false))))
+    element('div', 'task-role-grid', ...task.roles.map(agent => roleCard(agent, run, false))),
+    otherAgents(task.otherAgents, run))
   const { node, disconnect } = diagram(task, actions, selected)
   const page = element('div', 'task-page', header, waits, element('section', 'task-fact-panel', facts, review),
     roles, node, detail(task, selected, actions))

@@ -172,7 +172,7 @@ test('Task model describes live roles, records and the most recent activity from
     id: 'task', name: 'retry', branch: 'feature/retry', stage: 'verify', label: 'Built',
     owner: true, next: 'Owner — approve QA', tester: 'PASS',
     review: { verdict: 'PASS', state: 'outdated', sha: 'b'.repeat(40) },
-    agents: [{ role: 'lead', terminalId: 'pane', cli: 'claude', state: 'needs', label: 'Needs you', since: 10 }]
+    agents: [{ role: 'lead', title: 'Lead · Retry', terminalId: 'pane', cli: 'claude', state: 'needs', label: 'Needs you', since: 10 }]
   }
   const head = 'a'.repeat(40)
   const model = taskModel(row, {
@@ -189,7 +189,7 @@ test('Task model describes live roles, records and the most recent activity from
     events: Array.from({ length: 50 }, (_, at) => ({ source: 'Agent', at: at + 4, name: 'Tech Lead', text: 'Needs you' }))
   })
   assert.deepEqual(model.roles[0], {
-    role: 'lead', terminalId: 'pane', cli: 'claude', state: 'needs', label: 'Needs you', since: 10
+    role: 'lead', title: 'Lead · Retry', terminalId: 'pane', cli: 'claude', state: 'needs', label: 'Needs you', since: 10
   })
   assert.equal(model.roles.find(role => role.role === 'builder').label, 'Not open')
   assert.equal(model.roles.find(role => role.role === 'tester').record, 'test-report-10.md')
@@ -201,6 +201,28 @@ test('Task model describes live roles, records and the most recent activity from
   assert.equal(model.activity.length, 30)
   assert.deepEqual(model.activity.map(event => event.at), model.activity.map(event => event.at).sort((a, b) => b - a))
   assert.equal(model.activity.find(event => event.name === 'build-notes.md').text, 'changed')
+})
+
+test('Task model keeps every pane without an ASS3M role title, including duplicate CLI names', async () => {
+  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const codex = { role: 'codex', title: null, terminalId: 'pane-1', cli: 'codex', state: 'working', label: 'Working', since: 1 }
+  const claude = { role: 'claude', title: null, terminalId: 'pane-2', cli: 'claude', state: 'done', label: 'Done', since: 2 }
+  const row = { id: 'task', stage: 'review', agents: [codex, claude] }
+  const task = taskModel(row)
+  assert.deepEqual(task.otherAgents, [codex, claude])
+  assert.ok(task.roles.every(role => role.label === 'Not open'))
+
+  const lead = { ...claude, role: 'lead', title: 'Lead · Retry' }
+  assert.deepEqual(taskModel({ ...row, agents: [lead, codex] }).otherAgents, [codex])
+  assert.equal(taskModel({ ...row, agents: [lead, codex] }).roles[0].terminalId, lead.terminalId)
+  const duplicate = { ...codex, title: 'Retry helper', terminalId: 'pane-3' }
+  const noTitleRole = { ...codex, role: 'lead', cli: 'lead', terminalId: 'pane-4' }
+  const lastAgents = [codex, duplicate, noTitleRole]
+  assert.deepEqual(taskModel({ ...row, agents: lastAgents }).otherAgents, lastAgents)
+  const partial = taskModel({ ...row, agents: null, lastAgents })
+  assert.equal(partial.agentStatusUnavailable, true)
+  assert.deepEqual(partial.otherAgents, lastAgents.map(agent => ({ ...agent, terminalId: null })))
+  assert.deepEqual(taskModel({ ...row, agents: [lead] }).otherAgents, [])
 })
 
 test('Task model keeps the review result and the parser reason available to the page', async () => {

@@ -1,4 +1,4 @@
-import { roleName } from './agents.mjs'
+import { paneRole, roleName } from './agents.mjs'
 import { planFacts } from './flow.mjs'
 import { ownerItems, reviewReport, STAGES } from './stages.mjs'
 
@@ -69,7 +69,7 @@ export function taskModel(row, { plan = '', files = [], git = {}, events = [] } 
       facts: [['Build log', logSummary], ['Acceptance', acceptance.length ? passed + ' of ' + acceptance.length + ' PASS' : null],
         ['QA report', qaSummary]], records: [planFile, ...tests, ...reports(/^tester-/)],
       progress: acceptance.length ? { passed, total: acceptance.length } : null, last: changed(tests[0] ?? planFile) },
-    review: { summary: reviewSummary, facts: [['Latest report', reviews[0]?.name], ['Review type', reviews[0] && 'Code review'],
+    review: { summary: reviewSummary, facts: [['Latest report', reviews[0]?.name], ['Review type', report?.type ?? null],
       ['Verdict', report?.verdict], ['Reviewed SHA', report?.sha], ['Next', row.next]],
       records: [...reviews, ...reports(/^reviewer-/)], last: changed(reviews[0]) },
     ship: { summary: [prFile && 'PR draft present', upstream && 'Upstream ' + upstream.toLowerCase()]
@@ -83,7 +83,7 @@ export function taskModel(row, { plan = '', files = [], git = {}, events = [] } 
   }
 
   const lastRecord = { lead: checkFile, builder: buildCount && planFile, tester: tests[0], reviewer: reviews[0] }
-  const available = row.agents ?? row.lastAgents ?? []
+  const available = row.agents ?? (row.lastAgents ?? []).map(agent => ({ ...agent, terminalId: null }))
   return {
     workspaceId: row.id, projectId: row.projectId, title: row.title ?? row.name, worktree: row.name,
     stage: row.stage, label: row.label, plan: row.plan, linked: row.linked, ticket: facts.ticket, round: facts.round,
@@ -95,12 +95,13 @@ export function taskModel(row, { plan = '', files = [], git = {}, events = [] } 
     ],
     waits, agentStatusUnavailable: row.agents === null,
     roles: roles.map(role => {
-      const agent = available.filter(agent => agent.role === role)
+      const agent = available.filter(agent => paneRole(agent.title) === role)
         .sort((a, b) => urgency.indexOf(a.state) - urgency.indexOf(b.state))[0]
-      if (agent) return row.agents ? agent : { ...agent, terminalId: null }
+      if (agent) return agent
       return { role, state: 'off', label: row.agents === null ? 'Status unavailable' : 'Not open',
         record: lastRecord[role]?.name ?? null }
     }),
+    otherAgents: available.filter(agent => paneRole(agent.title) === 'agent'),
     stages, review: { result, reason },
     activity: [
       ...events,
