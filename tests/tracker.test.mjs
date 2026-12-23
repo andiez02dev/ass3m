@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import fs, { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import activateWorker, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
@@ -1645,6 +1646,7 @@ async function taskScanFixture(t) {
   const state = { list, failList: false, agents: [] }
   const requests = new Map()
   const events = new Map()
+  const published = []
   await activate({
     host: { async call(method) {
       if (method === 'workspace.list') {
@@ -1657,18 +1659,96 @@ async function taskScanFixture(t) {
       await state.beforeStatus?.()
     } },
     log() {},
-    panels: { handle: (name, handler) => requests.set(name, handler), post() {} },
+    panels: { handle: (name, handler) => requests.set(name, handler),
+      post(name) {
+        assert.equal(name, 'tracker.changed')
+        published.push(requests.get('tracker.get')())
+      } },
     events: { on: (name, handler) => events.set(name, handler) },
     commands: { register() {} }
   })
   const get = requests.get('tracker.get')
   return {
-    state, task, other, plan, get,
+    state, task, other, plan, get, published,
     open: workspaceId => requests.get('tracker.task')({ workspaceId }),
     refresh: () => get({ refresh: true }),
     change: events.get('agent.status.changed')
   }
 }
+
+test('a rejected Task open cannot reopen itself when a later scan succeeds', async t => {
+  const { state, task, other, open, refresh, published } = await taskScanFixture(t)
+  state.list.workspaces = [other]
+  state.list.truncated = true
+  assert.deepEqual(await open(task.id), {
+    ok: false, tone: 'neutral', message: 'That worktree is no longer available.'
+  })
+  state.list.workspaces = [task, other]
+  state.list.truncated = false
+  const recovered = await refresh()
+  assert.deepEqual(recovered.rows.map(row => row.id), [task.id])
+  assert.equal(recovered.task, null)
+  assert.equal(published.at(-1).task, null)
+})
+
+async function duringTaskRead(t, plan, start, navigate) {
+  let entered
+  let resume
+  const paused = new Promise(resolve => { entered = resolve })
+  const released = new Promise(resolve => { resume = resolve })
+  const openFile = fs.open
+  let reads = 0
+  const mock = t.mock.method(fs, 'open', async (path, ...args) => {
+    // The header read precedes page selection. The second open reads the selected Task's full plan.
+    if (path === plan && ++reads === 2) {
+      entered()
+      await released
+    }
+    return openFile(path, ...args)
+  })
+  syncBuiltinESMExports()
+  let pending
+  try {
+    pending = start()
+    await Promise.race([paused, pending.then(() => assert.fail('refresh finished before reading the Task plan'))])
+    navigate()
+  } finally {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+    resume()
+  }
+  return pending
+}
+
+test('a newer Task click wins while the first Task is loading', async t => {
+  const { task, other, plan, open, refresh, published } = await taskScanFixture(t)
+  await mkdir(join(other.path, '.flow'))
+  await refresh()
+  published.length = 0
+  let second
+  const first = await duringTaskRead(t, plan, () => open(task.id), () => {
+    second = open(other.id)
+  })
+  assert.equal(first.ok, false)
+  assert.deepEqual(await second, { ok: true })
+  assert.deepEqual(published.map(snapshot => snapshot.task?.workspaceId), [other.id])
+  assert.equal((await refresh()).task?.workspaceId, other.id, 'an older failure cannot clear the newer choice')
+})
+
+test('Back during a Task read republishes fresh Tracker rows immediately', async t => {
+  const { task, plan, open, refresh, published } = await taskScanFixture(t)
+  assert.equal((await open(task.id)).ok, true)
+  published.length = 0
+  let back
+  await duringTaskRead(t, plan, refresh, () => {
+    task.name = 'Task renamed during scan'
+    back = open(null)
+  })
+  assert.deepEqual(await back, { ok: true })
+  assert.ok(published.length >= 2, 'publish Back immediately and then publish the completed retry')
+  assert.ok(published.every(snapshot => snapshot.task === null))
+  assert.equal(published.at(-1).rows.find(row => row.id === task.id)?.name, task.name)
+})
 
 test('Task refresh keeps the last details through incomplete scans and falls back on confirmed removal', async t => {
   const { state, task, other, plan, get, open, refresh } = await taskScanFixture(t)

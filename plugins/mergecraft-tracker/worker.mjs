@@ -286,7 +286,9 @@ export default async function activate(orca, runCli = runOrca) {
     if (typeof workspaceId !== 'string' || !snapshot.rows.some(row => row.id === workspaceId)) return unavailable
     taskId = workspaceId
     await schedule()
-    return snapshot.task?.workspaceId === workspaceId ? { ok: true } : unavailable
+    if (snapshot.task?.workspaceId === workspaceId) return { ok: true }
+    if (taskId === workspaceId) taskId = null
+    return unavailable
   }
 
   async function openFile(input, { signal } = {}) {
