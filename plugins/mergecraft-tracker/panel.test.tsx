@@ -407,9 +407,14 @@ test('Tracker actions put persistent feedback immediately below the controls', a
   const selection = { workspaceId: 'task', projectId: 'repo', project: 'Example', linked: true, plan: false }
   let snapshot = { rows: [], note: '', selection: null, project: null }
   let reply
+  let fullViewOpens = 0
   const requests = []
   const host = mockHost({ requests: {
     'tracker.get': () => snapshot,
+    'tracker.openTab': () => {
+      fullViewOpens++
+      return reply
+    },
     'tracker.action': input => {
       requests.push(input)
       return reply
@@ -452,6 +457,14 @@ test('Tracker actions put persistent feedback immediately below the controls', a
     view.find(button('Layout'))?.props.tooltip
   ], ['ghost', 'layers', 'Open layout'])
   assert.equal(view.find(button('New'))?.props.disabled, true)
+  reply = { ok: false, message: 'No desktop window is open.' }
+  await view.press(button('Full view'))
+  assert.equal(fullViewOpens, 1)
+  expectFeedback('danger', reply.message)
+  reply = { ok: true }
+  await view.press(button('Full view'))
+  assert.equal(fullViewOpens, 2)
+  assert.equal(actionNodes().some(node => node.type === 'Callout'), false)
   snapshot = { ...snapshot, selection, project: 'Example' }
   await view.post('tracker.changed')
   assert.equal(topTitle().children[0], 'Example')
@@ -489,7 +502,7 @@ test('Tracker actions put persistent feedback immediately below the controls', a
   await view.type({ label: 'Base branch (optional)' }, 'develop')
   reply = { ok: false, tone: 'warning', message: 'The worktree was created, but the layout may be incomplete.' }
   await view.press(button('Create and open layout'))
-  assert.deepEqual(requests.at(-1), { kind: 'new', workspaceId: 'task', projectId: 'repo', name: 'FNX-28-add-actions', base: 'develop' })
+  assert.deepEqual(requests.at(-1), { kind: 'new', projectId: 'repo', name: 'FNX-28-add-actions', base: 'develop' })
   expectFeedback('warning', reply.message)
   assert.equal(actionNodes()[2].type, 'Box')
   assert.equal(view.valueOf({ label: 'Task name' }), 'FNX-28-add-actions')

@@ -68,13 +68,18 @@ export function countSummary(total) {
     .map(([state, count]) => state === 'needs' ? needsYou(count) : `${count} ${state}`).join(' · ')
 }
 
-export function statusItem(selectedRow, total) {
-  const attention = total.needs + total.failed
+export function statusItem(selectedRow, total, tasks, partial = false) {
   const base = selectedRow ? 'ASS3M · ' + selectedRow.label : 'ASS3M'
+  const taskText = tasks ? ' · ' + needsYou(tasks) : ''
   const summary = countSummary(total)
+  const details = [
+    tasks ? (tasks === 1 ? '1 task needs you' : tasks + ' tasks need you') : '',
+    summary ? 'Agents: ' + summary : '',
+    partial ? 'status partial' : ''
+  ].filter(Boolean).join(' · ')
   return {
-    text: attention ? base + ' · ' + needsYou(attention) : base,
-    tone: total.failed ? 'danger' : total.needs ? 'warning' : 'neutral',
-    tooltip: summary ? 'ASS3M — ' + summary : 'ASS3M'
+    text: base.slice(0, 64 - taskText.length) + taskText,
+    tone: total.failed ? 'danger' : tasks ? 'warning' : 'neutral',
+    tooltip: details ? ('ASS3M — ' + details).slice(0, 256) : 'ASS3M'
   }
 }

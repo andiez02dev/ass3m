@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import activate, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
+import { latestReview, planFacts } from '../plugins/mergecraft-tracker/flow.mjs'
+import { reviewReport, stageFor } from '../plugins/mergecraft-tracker/stages.mjs'
 
 const fixtureHome = await mkdtemp(join(tmpdir(), 'mergecraft-fixture-home-'))
 after(() => rm(fixtureHome, { recursive: true, force: true }))
@@ -23,6 +25,106 @@ test('fixture Git uses a disposable HOME and disables hooks', () => {
     encoding: 'utf8'
   }).trim()
   assert.deepEqual([process.env.HOME, hooksPath], [fixtureHome, '/dev/null'])
+})
+
+test('plan facts read header fields and require the exact Owner role', () => {
+  assert.deepEqual(planFacts('# Export reports\n\nNext: Owner — approve review\nTicket: AND-22\n' +
+    'Base branch: main\nBase SHA: abc\nRound: 3\nDispatch: active\nLast reviewed SHA: old\n'), {
+    title: 'Export reports', next: 'Owner — approve review', owner: true,
+    ticket: 'AND-22', baseBranch: 'main', baseSha: 'abc',
+    round: '3', dispatch: 'active', lastReviewedSha: 'old'
+  })
+  assert.equal(planFacts('Next: Owner').owner, true)
+  for (const text of ['Next: Owners — wait', 'Next: Tech Lead — ask Owner', '']) {
+    assert.equal(planFacts(text).owner, false)
+    assert.equal(planFacts(text).ticket, null)
+  }
+})
+
+test('the shared editor link is created once, ignored by Git, and opened by exact argv', async t => {
+  const { ensureTabFile, openTab } = await import('../plugins/mergecraft-tracker/tab.mjs')
+  const repo = await realpath(await mkdtemp(join(tmpdir(), 'ass3m tab ')))
+  t.after(() => rm(repo, { recursive: true, force: true }))
+  const home = join(repo, 'test home')
+  await mkdir(home)
+  const env = { HOME: home, XDG_STATE_HOME: 'relative' }
+  execFileSync('git', ['init', '-q', repo])
+  const file = join(home, '.local/state/mergecraft/ASS3M/ASS3M Tracker')
+  const ignore = join(file, '../.gitignore')
+  const calls = []
+  const stub = async args => { calls.push(args) }
+  await Promise.all([openTab(stub, env), openTab(stub, env)])
+  assert.deepEqual(calls, Array(2).fill([
+    'plugin', 'open', 'local.mergecraft-tracker', '--editor', file, '--environment', 'local', '--json'
+  ]))
+  assert.equal(await ensureTabFile(env), file)
+  assert.equal(await readFile(file, 'utf8'), '')
+  assert.equal(await readFile(ignore, 'utf8'), '*\n')
+  assert.equal(execFileSync('git', ['-C', repo, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }), '')
+  await assert.rejects(openTab(async () => {
+    throw Object.assign(new Error('CLI failed'), {
+      stdout: JSON.stringify({ ok: false, error: { message: 'No desktop window is open.' } })
+    })
+  }, env), /No desktop window is open/)
+  await rm(file)
+  await writeFile(ignore, 'different\n')
+  await assert.rejects(async () => ensureTabFile(env), /\.gitignore/)
+  assert.equal(await readFile(ignore, 'utf8'), 'different\n')
+  await assert.rejects(readFile(file), { code: 'ENOENT' })
+  await writeFile(ignore, '*\n')
+  const other = join(repo, 'outside')
+  await writeFile(other, '')
+  await link(other, file)
+  await assert.rejects(async () => ensureTabFile(env), /ASS3M Tracker/)
+  await rm(file)
+  await mkdir(file)
+  await assert.rejects(async () => ensureTabFile(env), /ASS3M Tracker/)
+  const state = join(home, 'state')
+  await mkdir(state)
+  const outside = join(home, 'outside')
+  await mkdir(outside)
+  await symlink(outside, join(state, 'mergecraft'))
+  await assert.rejects(async () => ensureTabFile({ HOME: home, XDG_STATE_HOME: state }), /mergecraft/)
+  await assert.rejects(readFile(join(outside, 'ASS3M/.gitignore')), { code: 'ENOENT' })
+  await rm(join(state, 'mergecraft'))
+  await mkdir(join(state, 'mergecraft'))
+  await symlink(outside, join(state, 'mergecraft/ASS3M'))
+  await assert.rejects(async () => ensureTabFile({ HOME: home, XDG_STATE_HOME: state }), /ASS3M/)
+  await assert.rejects(readFile(join(outside, '.gitignore')), { code: 'ENOENT' })
+})
+
+test('the tab palette command and panel request share the same isolated opener', async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'tracker opener ')))
+  const previous = { HOME: process.env.HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME }
+  process.env.HOME = home
+  delete process.env.XDG_STATE_HOME
+  t.after(async () => {
+    deactivate()
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await rm(home, { recursive: true, force: true })
+  })
+  const requests = new Map(), commands = new Map(), calls = []
+  let fail = false
+  await activate({
+    host: { call: async method => method === 'workspace.list' ? { workspaces: [] } : null },
+    commands: { register: (name, fn) => commands.set(name, fn) },
+    panels: { handle: (name, fn) => requests.set(name, fn), post() {} },
+    events: { on() {} }, log() {}
+  }, async args => {
+    calls.push(args)
+    if (fail) throw new Error('Editor unavailable')
+  })
+  assert.equal(await commands.get('tracker.openTab')(), undefined)
+  assert.deepEqual(await requests.get('tracker.openTab')(), { ok: true })
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[0], calls[1])
+  assert.equal(calls[0][4], join(home, '.local/state/mergecraft/ASS3M/ASS3M Tracker'))
+  fail = true
+  assert.equal(await commands.get('tracker.openTab')(), 'Editor unavailable')
+  assert.deepEqual(await requests.get('tracker.openTab')(), { ok: false, message: 'Editor unavailable' })
 })
 
 test('one phase per local worktree, including selection from a second layout', async t => {
@@ -59,6 +161,8 @@ test('one phase per local worktree, including selection from a second layout', a
   let openPanel
   let selected = 'a'
   let status
+  let statusFails = false
+  let posts = 0
   let refresh
   let snapshot
   const host = { call: async (method, params) => {
@@ -66,13 +170,14 @@ test('one phase per local worktree, including selection from a second layout', a
     if (method === 'workspace.readContext') return selected ? { workspaceId: selected } : null
     if (method === 'agents.list') return { agents: [] }
     assert.equal(method, 'statusBar.update')
+    if (statusFails) throw new Error('status unavailable')
     status = params.text
   } }
   t.after(deactivate)
   await activate({
     host, log() {}, commands: { register(name, fn) { if (name === 'tracker.open') openPanel = fn } },
     events: { on(name, fn) { if (name === 'workspace.changed') refresh = fn } },
-    panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() {} }
+    panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() { posts++ } }
   })
   assert.equal(status, 'ASS3M · Planned')
   assert.deepEqual(snapshot().rows.map(row => row.name), ['a', 'b', 'c'])
@@ -155,9 +260,29 @@ test('one phase per local worktree, including selection from a second layout', a
   assert.equal(status, 'ASS3M')
   await select('r2', 'r2')
   await select('r3', 'r3')
+  assert.equal(snapshot().lastSelected.projectId, 'r3', 'a repo without tasks remains the default scope')
   await select(null, null)
   await select('ambiguous', null)
+  assert.equal(snapshot().lastSelected.projectId, null)
   await select('remote', null)
+  assert.equal(snapshot().lastSelected.projectId, null)
+  const tabPath = join(fixtureHome, '.local/state/mergecraft/ASS3M')
+  const oldState = process.env.XDG_STATE_HOME
+  delete process.env.XDG_STATE_HOME
+  t.after(() => {
+    if (oldState === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = oldState
+  })
+  rows.push({ id: 'tab', kind: 'folder', hostId: null, path: tabPath })
+  selected = 'tab'
+  await Promise.all([refresh({ context: { workspaceId: 'b' } }), refresh({ context: { workspaceId: 'tab' } })])
+  assert.equal(snapshot().projectId, null)
+  assert.deepEqual(snapshot().lastSelected, { workspaceId: 'b', projectId: 'r2', project: 'same repo name' })
+  const priorPosts = posts
+  statusFails = true
+  await select('a', 'r1', 'a')
+  assert.ok(posts > priorPosts, 'status update failure does not suppress the snapshot')
+  statusFails = false
   await select('b', 'r2', 'b')
   assert.equal(status, 'ASS3M · Built')
   await writeFile(join(root, 'b/.flow/new'), 'Status: review-pass\n')
@@ -338,8 +463,8 @@ test('live agent status and focus span tracked worktrees in different repositori
   assert.deepEqual(agentRequests, ['one', 'two', 'one', 'two', 'one', 'two'], 'a new transition still refreshes')
   assert.deepEqual(snapshot().rows[0].agents.map(a => a.label), ['Needs you', 'Failed'])
   assert.deepEqual(snapshot().agents.counts, { needs: 2, failed: 1, working: 0, done: 1, stopped: 0 })
-  assert.deepEqual(status, { id: 'phase', text: 'ASS3M · Built · 3 need you', tone: 'danger',
-    tooltip: 'ASS3M — 2 need you · 1 failed · 1 done' })
+  assert.deepEqual(status, { id: 'phase', text: 'ASS3M · Built · 2 need you', tone: 'danger',
+    tooltip: 'ASS3M — 2 tasks need you · Agents: 2 need you · 1 failed · 1 done' })
 
   for (const input of [null, [], {}, { terminalId: 'unknown' }, { terminalId: 1 },
     { terminalId: 'wait', extra: true }, { workspaceId: 'unknown' }, { workspaceId: 'one', extra: true }]) {
@@ -404,13 +529,13 @@ test('live agent status and focus span tracked worktrees in different repositori
     'tracker.next: Orca did not move to that pane. Try again.',
     'tracker.next: No agent needs you.'
   ])
-  assert.deepEqual(status, { id: 'phase', text: 'ASS3M · Built', tone: 'neutral', tooltip: 'ASS3M — 1 done' })
+  assert.deepEqual(status, { id: 'phase', text: 'ASS3M · Built', tone: 'neutral', tooltip: 'ASS3M — Agents: 1 done' })
   lists.one = [failed]
   await tick()
   assert.equal(snapshot().rows[0].agents[0].label, 'Done', 'a removed pane does not retain its outcome')
 })
 
-test('panel actions validate the selected local repository and stop unsafe or duplicate launches', async t => {
+test('Tracker actions validate named local targets and stop unsafe or duplicate launches', async t => {
   const { registerActions } = await import('../plugins/mergecraft-tracker/actions.mjs')
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-actions-')))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -426,12 +551,19 @@ test('panel actions validate the selected local repository and stop unsafe or du
     { id: 'repo', kind: 'worktree', hostId: 'local', projectId: 'project', path: repo, name: 'Repo' },
     { id: 'task', kind: 'worktree', hostId: 'local', projectId: 'project', path: task, name: 'task' }
   ]
-  let selected = 'task'
+  let selected = 'folder'
+  let projectPath = repo
+  let projectKind = 'git'
   let terminals = []
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
   let editorAvailable = true
-  let switchAfterReservation = false
+  let afterReservation
+  let afterOpen
+  let canOpen = true
+  let listError = false
+  let listTruncated = false
+  const workspaceOpens = []
   let finish, started
   const calls = []
   const opened = []
@@ -439,9 +571,19 @@ test('panel actions validate the selected local repository and stop unsafe or du
   const handlers = {}
   const host = { call: async (method, params) => {
     switch (method) {
-      case 'workspace.list': return { workspaces: rows }
-      case 'workspace.readContext': return selected ? { workspaceId: selected } : null
-      case 'project.list': return { projects: [{ id: 'project', kind: 'git', hostId: 'local', path: repo }] }
+      case 'workspace.list':
+        if (listError) throw new Error('list unavailable')
+        return { workspaces: rows, truncated: listTruncated }
+      case 'workspace.readContext': return { workspaceId: selected }
+      case 'project.list': return { projects: [
+        { id: 'project', kind: projectKind, hostId: 'local', path: projectPath, name: 'Repo' },
+        { id: 'folder', kind: 'folder', hostId: 'local', name: 'Folder' },
+        { id: 'remote', kind: 'git', hostId: 'ssh:test', name: 'Remote' }
+      ] }
+      case 'workspace.open':
+        workspaceOpens.push([selected, params])
+        await afterOpen?.()
+        return { opened: canOpen }
       case 'terminal.list': return { terminals, truncated: false }
       case 'editor.open':
         opened.push(params)
@@ -449,7 +591,7 @@ test('panel actions validate the selected local repository and stop unsafe or du
       case 'storage.get': return { value: storage.get(params.key) ?? null }
       case 'storage.set':
         storage.set(params.key, params.value)
-        if (switchAfterReservation) selected = 'repo'
+        afterReservation?.()
         return { ok: true }
       case 'storage.delete': storage.delete(params.key); return { ok: true }
       default: assert.fail(method)
@@ -462,7 +604,9 @@ test('panel actions validate the selected local repository and stop unsafe or du
     started?.()
   })
   registerActions(orca, runMergecraft)
-  const request = (kind, fields) => handlers['tracker.action']({ kind, workspaceId: 'task', projectId: 'project', ...fields })
+  const request = (kind, fields, context) => handlers['tracker.action'](
+    { kind, ...(kind === 'new' ? {} : { workspaceId: 'task' }), projectId: 'project', ...fields }, context)
+  assert.deepEqual(await handlers['tracker.projects'](), [{ id: 'project', name: 'Repo' }])
 
   assert.match((await request('plan')).message, /plan.*unavailable/i)
   await symlink(join(repo, '.git/config'), plan)
@@ -471,17 +615,37 @@ test('panel actions validate the selected local repository and stop unsafe or du
   await writeFile(plan, 'Status: built\n')
   assert.deepEqual(await request('plan'), { ok: true })
   assert.deepEqual(opened, [{ workspaceId: 'task', path: '.flow/plan.md' }])
+  assert.deepEqual(workspaceOpens, [['folder', { workspaceId: 'task' }]])
   editorAvailable = false
   assert.match((await request('plan')).message, /could not open/)
+  const editorCalls = opened.length
+  canOpen = false
+  assert.equal((await request('plan')).ok, false)
+  canOpen = true
+  afterOpen = () => rm(plan)
+  assert.equal((await request('plan')).ok, false)
+  await writeFile(plan, 'Status: built\n')
+  afterOpen = () => { rows[1].id = 'removed' }
+  assert.equal((await request('plan')).ok, false)
+  assert.equal(opened.length, editorCalls)
+  rows[1].id = 'task'
+  afterOpen = undefined
   assert.equal((await request('plan', { projectId: 'other' })).ok, false)
-  selected = 'repo'
-  assert.equal((await request('layout')).ok, false)
+  assert.equal((await request('layout', { workspaceId: 'unknown' })).ok, false)
   assert.deepEqual(await request('layout', { workspaceId: 'repo' }), {
     ok: false, message: 'Layout requires a linked worktree.', tone: 'danger'
   })
-  selected = null
+  projectPath = task
   assert.equal((await request('new', { name: 'FNX-27-fix-panel' })).ok, false)
-  selected = 'task'
+  projectPath = join(repo, '.git')
+  assert.equal((await request('new', { name: 'FNX-27-fix-panel' })).ok, false)
+  projectPath = repo
+  projectKind = 'folder'
+  assert.equal((await request('new', { name: 'FNX-27-fix-panel' })).ok, false)
+  projectKind = 'git'
+  listTruncated = true
+  assert.match((await request('new', { name: 'FNX-27-fix-panel' })).message, /partial worktree list/)
+  listTruncated = false
   rows[1].hostId = 'ssh:host'
   assert.equal((await request('layout')).ok, false)
   rows[1].hostId = 'local'
@@ -498,12 +662,22 @@ test('panel actions validate the selected local repository and stop unsafe or du
     })
   }
   terminals = []
-  switchAfterReservation = true
-  assert.equal((await request('layout')).ok, false)
-  assert.equal(calls.length, 0)
-  assert.equal(storage.size, 0)
-  switchAfterReservation = false
-  selected = 'task'
+  const abort = new AbortController()
+  for (const change of [
+    () => { rows[1].path = repo },
+    () => { rows[1].projectId = 'other' },
+    () => { listError = true },
+    () => abort.abort()
+  ]) {
+    afterReservation = change
+    assert.equal((await request('layout', {}, { signal: abort.signal })).ok, false)
+    assert.equal(calls.length, 0)
+    assert.equal(storage.size, 0)
+    rows[1].path = task
+    rows[1].projectId = 'project'
+    listError = false
+  }
+  afterReservation = () => { selected = 'repo' }
   let waiting = new Promise(resolve => { started = resolve })
   const layout = request('layout')
   await waiting
@@ -511,6 +685,8 @@ test('panel actions validate the selected local repository and stop unsafe or du
   assert.match((await request('layout')).message, /in progress/i)
   finish({ stdout: 'lead=term_1 builder=term_2 tracker=plugin\n' })
   assert.equal((await layout).ok, true)
+  afterReservation = undefined
+  selected = 'folder'
   assert.match((await request('layout')).message, /already open or starting/)
   terminals = [{ id: 'term_2', title: 'Renamed pane' }]
   now += 600_000
@@ -565,6 +741,98 @@ test('panel actions validate the selected local repository and stop unsafe or du
   registerActions({ ...orca, host: legacyHost }, retryLayout)
   assert.equal((await request('layout')).ok, true)
   assert.equal(attempts, 4)
+})
+
+test('Tracker switches from ASS3M after opening New and Layout locally', async t => {
+  const { registerActions } = await import('../plugins/mergecraft-tracker/actions.mjs')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracker-switch-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const repo = join(root, 'repo')
+  const task = join(root, 'task')
+  const git = (...args) => execFileSync('git', args, { stdio: 'pipe' })
+  git('init', '-q', '-b', 'main', repo)
+  git('-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init', '--allow-empty')
+  git('-C', repo, 'worktree', 'add', '-qb', 'task', task)
+  const row = (id, path, projectId = 'project') => ({ id, path, projectId, kind: 'worktree', hostId: 'local' })
+  for (const kind of ['layout', 'new']) {
+    await t.test(kind + ' selects the worktree after launch', async () => {
+      const storage = new Map()
+      const calls = []
+      const rows = [row('task', task)]
+      let active = 'ass3m'
+      let launches = 0
+      let opens = true
+      let listNew = true
+      let action
+      const host = { call: async (method, params) => {
+        switch (method) {
+          case 'workspace.list': return { workspaces: rows }
+          case 'project.list': return { projects: [{ id: 'project', kind: 'git', hostId: 'local', path: repo }] }
+          case 'workspace.readContext': return { workspaceId: active }
+          case 'workspace.open':
+            calls.push(params.workspaceId)
+            if (opens) active = params.workspaceId
+            return { opened: opens }
+          case 'terminal.list': return { terminals: [], truncated: false }
+          case 'storage.get': return { value: storage.get(params.key) ?? null }
+          case 'storage.set': storage.set(params.key, params.value); return { ok: true }
+          case 'storage.delete': storage.delete(params.key); return { ok: true }
+          default: assert.fail(method)
+        }
+      } }
+      const register = () => registerActions({ host, panels: { handle(name, fn) { if (name === 'tracker.action') action = fn } } },
+        async args => {
+          launches++
+          if (args[0] === 'open') return { stdout: 'lead=lead builder=builder tracker=plugin\n' }
+          const created = join(root, 'created-' + launches)
+          git('-C', repo, 'worktree', 'add', '-qb', 'created-' + launches, created)
+          rows.push({ ...row('wrong-project', created, 'other'), name: args[1] })
+          rows.push({ ...row('remote', created), hostId: 'ssh:remote', name: args[1] })
+          if (listNew) rows.push({ ...row('created', created), name: 'Different display name' })
+          return { stdout: 'worktree: ' + created + '\nlead=lead builder=builder tracker=plugin\n' }
+        })
+      const request = (name = 'fresh') => action({ kind, projectId: 'project', ...(
+        kind === 'new' ? { name } : { workspaceId: 'task' }
+      ) })
+      register()
+      assert.equal((await request()).ok, true)
+      assert.equal(active, kind === 'new' ? 'created' : 'task')
+      assert.deepEqual(calls, [active])
+      assert.equal(launches, 1)
+      if (kind === 'layout') {
+        active = 'ass3m'
+        assert.equal((await request()).ok, false)
+        assert.equal(active, 'ass3m')
+        assert.deepEqual(calls, ['task'])
+      }
+
+      storage.clear()
+      register()
+      active = 'ass3m'
+      opens = false
+      listNew = false
+      calls.length = 0
+      const result = await request('another')
+      assert.equal(result.ok, true)
+      assert.equal(result.tone, 'warning')
+      assert.match(result.message, /layout opened.*could not switch/i)
+      assert.equal(active, 'ass3m')
+      assert.deepEqual(calls, kind === 'new' ? [] : ['task'])
+      assert.equal(storage.size, kind === 'new' ? 2 : 1)
+      assert.equal((await request('another')).ok, false)
+      assert.equal(launches, 2)
+
+      if (kind === 'layout') {
+        storage.clear()
+        register()
+        calls.length = 0
+        active = 'task'
+        const sidebarResult = await request()
+        assert.deepEqual(sidebarResult, { ok: true, message: 'Layout opened.' })
+        assert.deepEqual(calls, [], 'the selected task stays selected')
+      }
+    })
+  }
 })
 
 test('Review passed requires this checkout’s exact reviewed HEAD, including a warm Current/Base pair', async t => {
@@ -692,7 +960,23 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   await writeFile(trace, '')
   await tick()
   assert.equal(row('base').label, 'Built')
-  assert.equal(await readFile(trace, 'utf8'), '', 'warm non-review and unusable review rows should not invoke Git')
+  assert.equal(row('base').review.state, 'outdated')
+  assert.equal(reviewReport(row('base').review), 'Outdated')
+  const builtReviewCommands = (await readFile(trace, 'utf8')).split('\n').filter(line => line.includes('rev-parse'))
+  assert.equal(builtReviewCommands.length, 1, 'verify the built Base PASS once and skip the CHANGES row')
+  assert.ok(builtReviewCommands[0].includes('HEAD^{commit}') && builtReviewCommands[0].includes(oldBase))
+
+  const baseHead = head(repo)
+  await writeFile(basePlan, 'Status: building\n')
+  await writeFile(join(repo, '.flow/review.md'), evidence(baseHead))
+  await writeFile(trace, '')
+  await tick()
+  assert.equal(row('base').label, 'Building')
+  assert.equal(row('base').stage, 'build')
+  assert.equal(reviewReport(row('base').review), 'Passed')
+  const buildingReviewCommands = (await readFile(trace, 'utf8')).split('\n').filter(line => line.includes('rev-parse'))
+  assert.equal(buildingReviewCommands.length, 1, 'verify the building Base PASS once and skip the CHANGES row')
+  assert.ok(buildingReviewCommands[0].includes('HEAD^{commit}') && buildingReviewCommands[0].includes(baseHead))
 
   await rm(join(task, '.flow/plan.md'))
   const tester = () => snapshot().rows.find(row => row.id === 'current').tester
@@ -726,6 +1010,56 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   await rm(older)
   await tick()
   assert.equal(tester(), undefined)
+})
+
+test('built rows never show Passed or Ship for a malformed review', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-built-review-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, '.flow'))
+  const file = join(root, '.flow', 'review.md')
+  const sha = '1'.repeat(40)
+  const trace = join(root, 'trace')
+  const oldTrace = process.env.GIT_TRACE
+  process.env.GIT_TRACE = trace
+  t.after(() => {
+    if (oldTrace === undefined) delete process.env.GIT_TRACE
+    else process.env.GIT_TRACE = oldTrace
+  })
+  for (const content of [
+    'Verdict: PASS\nReviewed SHA: ' + sha.slice(0, 9),
+    'Verdict: PASS\nVerdict: CHANGES\nReviewed SHA: ' + sha,
+    'Verdict: CHANGES\nReviewed SHA: ' + sha
+  ]) {
+    await writeFile(file, content)
+    const review = await latestReview(root)
+    assert.notEqual(reviewReport(review), 'Passed')
+    assert.equal(stageFor({ phase: 'built', review, tester: 'PASS' }), 'review')
+  }
+  await assert.rejects(readFile(trace), { code: 'ENOENT' })
+})
+
+test('unverified review evidence explains the reason without changing its phase', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-review-reasons-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const { reviewPhase } = await import('../plugins/mergecraft-tracker/flow.mjs')
+  const sha = '1'.repeat(40)
+  const file = join(root, '.flow', 'review.md')
+  await mkdir(join(root, '.flow'))
+  execFileSync('git', ['-C', root, 'init', '-q'])
+  execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'initial', '--allow-empty'])
+  for (const [body, reason] of [
+    [null, 'No review report found.'],
+    ['Verdict: PASS\nVerdict: CHANGES\nReviewed SHA: ' + sha, 'The report needs exactly one Verdict: PASS.'],
+    ['Verdict: PASS\n', 'The report needs exactly one Reviewed SHA.'],
+    ['Verdict: PASS\nReviewed SHA: ' + sha + '\nReviewed SHA: ' + sha, 'The report needs exactly one Reviewed SHA.'],
+    ['Verdict: PASS\nReviewed SHA: 1234567 + working tree', 'The Reviewed SHA is not a full commit SHA.'],
+    ['Verdict: PASS\nReviewed SHA: ' + sha, 'The reviewed commit could not be found in this checkout.']
+  ]) {
+    if (body !== null) await writeFile(file, body)
+    const review = await latestReview(root)
+    assert.equal(review?.reason, reason)
+    assert.equal(await reviewPhase(root, review), 'review-unverified')
+  }
 })
 
 test('Tracker launches locally and verifies live tab titles through the installed CLI boundary', async t => {
@@ -787,20 +1121,24 @@ console.log('lead=term_1 builder=term_2 tracker=plugin')
   const identityId = 'identity:wt2:local:5a6370ba-5f06-4de8-955b-a8143848c0bb'
   const physicalId = 'afb4147b-dad3-4487-8037-cae890c3989a::' + task
   let workspaceId = physicalId
-  let selected = workspaceId
   let terminals = []
   let truncated = false
-  let selectAfterMetadata = false
+  let removeAfterMetadata = false
   let action
   const host = { call: async (method, params) => {
     switch (method) {
-      case 'workspace.list': return { workspaces: [
-        { id: workspaceId, kind: 'worktree', hostId: 'local', projectId: 'project', path: task }
-      ] }
-      case 'workspace.readContext':
-        if (selectAfterMetadata && (await readCalls()).some(call => call.argv[0] === 'terminal')) selected = 'changed'
-        return { workspaceId: selected }
+      case 'workspace.list':
+        const calls = await readCalls()
+        if (removeAfterMetadata && calls.some(call => call.argv[0] === 'terminal')) return { workspaces: [] }
+        return { workspaces: [
+          { id: workspaceId, kind: 'worktree', hostId: 'local', projectId: 'project', path: task },
+          ...(calls.some(call => call.argv[0] === 'new') ? [
+            { id: 'fresh', kind: 'worktree', hostId: 'local', projectId: 'project', path: fresh }
+          ] : [])
+        ] }
       case 'project.list': return { projects: [{ id: 'project', kind: 'git', hostId: 'local', path: repo }] }
+      case 'workspace.readContext': return { workspaceId }
+      case 'workspace.open': return { opened: params.workspaceId === 'fresh' }
       case 'terminal.list':
         assert.deepEqual(params, { workspaceId })
         return { terminals, truncated }
@@ -811,10 +1149,9 @@ console.log('lead=term_1 builder=term_2 tracker=plugin')
     }
   } }
   const register = () => registerActions({ host, panels: { handle: (_, fn) => { action = fn } } })
-  const request = (kind, fields) => action({ kind, workspaceId, projectId: 'project', ...fields })
+  const request = (kind, fields) => action({ kind, ...(kind === 'new' ? {} : { workspaceId }), projectId: 'project', ...fields })
   const reset = async () => {
     storage.clear()
-    selected = workspaceId
     writes = 0
     register()
     await writeFile(capture, '')
@@ -893,9 +1230,9 @@ console.log('lead=term_1 builder=term_2 tracker=plugin')
 
     await reset()
     await metadata([row])
-    selectAfterMetadata = true
-    assert.match((await request('layout')).message, /original local worktree/)
-    selectAfterMetadata = false
+    removeAfterMetadata = true
+    assert.match((await request('layout')).message, /target.*changed/i)
+    removeAfterMetadata = false
     assert.equal(writes, 0)
     await assertCalls([identityScoped, task])
 

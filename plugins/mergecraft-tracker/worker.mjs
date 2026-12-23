@@ -1,119 +1,28 @@
-import { execFile } from 'node:child_process'
-import { constants } from 'node:fs'
-import { lstat, open, readdir, realpath } from 'node:fs/promises'
-import { basename, isAbsolute, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
+import { realpath } from 'node:fs/promises'
+import { basename, isAbsolute, resolve } from 'node:path'
+import { latestReview, progress, reviewPhase, testerResult } from './flow.mjs'
 import { classify } from './checkout.mjs'
 import { registerActions, safePlan } from './actions.mjs'
 import { attentionQueue, counts, nextTarget, rowAgents, statusItem } from './agents.mjs'
+import { ownerItems, stageFor } from './stages.mjs'
+import { openTab, runOrca, tabFolder } from './tab.mjs'
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
-const phases = new Set(['planned', 'building', 'built', 'review-pass', 'changes'])
 const phaseLabel = {
   planned: 'Planned', building: 'Building', built: 'Built', changes: 'Changes requested',
   'review-pass': 'Review passed', 'review-outdated': 'Review outdated', 'review-unverified': 'Review unverified',
   'no plan': 'No plan', unavailable: 'Unavailable', unknown: 'Unknown'
 }
-const run = promisify(execFile)
 let timer
 
-async function header(file, boundary = /^## /m, requireComplete = false) {
-  let handle
-  try {
-    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    const stat = await handle.stat()
-    if (!stat.isFile()) throw new Error('Invalid flow file')
-    const bytes = Buffer.alloc(16384)
-    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
-    const text = bytes.toString('utf8', 0, bytesRead)
-    const complete = bytesRead < stat.size ? text.slice(0, text.lastIndexOf('\n') + 1) : text
-    if (requireComplete && bytesRead < stat.size && !boundary.test(complete)) return ''
-    return complete.split(boundary, 1)[0]
-  } catch (error) {
-    if (error.code === 'ENOENT') return ''
-    throw error
-  } finally {
-    await handle?.close()
-  }
-}
-
-async function progress(path, selected) {
-  const flow = join(path, '.flow')
-  try {
-    if (!(await lstat(flow)).isDirectory()) return null
-  } catch {
-    return null
-  }
-  try {
-    const plan = await header(join(flow, 'plan.md'))
-    const phase = /^Status:[ \t]*(.*)$/m.exec(plan)?.[1].trim()
-    const baseHeaders = selected ? [...plan.matchAll(/^Base branch:[ \t]*(.*)$/gm)] : []
-    const base = baseHeaders.length === 1 ? baseHeaders[0][1].trim().replace(/^refs\/heads\//, '') : ''
-    return { phase: phases.has(phase) ? phase : plan ? 'unknown' : 'no plan', base }
-  } catch {
-    return { phase: 'unavailable' }
-  }
-}
-
-async function latestReport(root, pattern, fallback) {
-  const flow = join(root, '.flow')
-  if (await realpath(flow) !== flow) throw new Error('Invalid flow directory')
-  let latest = fallback
-  for (const name of await readdir(flow)) {
-    if (pattern.test(name) && (!latest || name.length > latest.length ||
-        (name.length === latest.length && name > latest))) latest = name
-  }
-  return latest && join(flow, latest)
-}
-
-async function commitState(root, sha) {
-  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) return 'unverified'
-  // A commit or amend can move a branch without changing its symbolic HEAD file.
-  const { stdout } = await run('git', ['rev-parse', '--show-toplevel', '--revs-only',
-    'HEAD^{commit}', sha + '^{commit}'], { cwd: root, timeout: 2000 })
-  const [top, head, verified] = stdout.trimEnd().split('\n')
-  if (top !== root || verified !== sha) return 'unverified'
-  return head === sha ? 'current' : 'outdated'
-}
-
-async function reviewPhase(root) {
-  try {
-    const latest = await latestReport(root, /^review-r[1-9][0-9]*\.md$/, 'review.md')
-    const review = await header(latest, /^ {0,3}##(?:[ \t]|$)|^Blocking findings:[ \t]*\r?$/m)
-    const verdicts = [...review.matchAll(/^Verdict:[ \t]*(.*)$/gm)]
-    const shas = [...review.matchAll(/^Reviewed SHA:[ \t]*(.*)$/gm)]
-    const reviewed = shas.length === 1 ? shas[0][1].trim().toLowerCase() : ''
-    if (verdicts.length !== 1 || verdicts[0][1].trim() !== 'PASS') return 'review-unverified'
-    const state = await commitState(root, reviewed)
-    return state === 'current' ? 'review-pass' : 'review-' + state
-  } catch {
-    return 'review-unverified'
-  }
-}
-
-async function testerResult(root) {
-  try {
-    const latest = await latestReport(root, /^test-report-[1-9][0-9]*\.md$/)
-    if (!latest) return undefined
-    const report = await header(latest, /^ {0,3}##(?:[ \t]|$)/m, true)
-    const results = [...report.matchAll(/^Result:[ \t]*(.*)$/gm)]
-    const shas = [...report.matchAll(/^Tested SHA:[ \t]*(.*)$/gm)]
-    const result = results[0]?.[1].trim()
-    if (results.length !== 1 || !['PASS', 'FAIL', 'BLOCKED'].includes(result) || shas.length !== 1) return 'unverified'
-    const state = await commitState(root, shas[0][1].trim().toLowerCase())
-    if (state === 'current') return result
-    return state === 'outdated' ? result + ' (outdated)' : 'unverified'
-  } catch {
-    return 'unverified'
-  }
-}
-
-export default async function activate(orca) {
-  let snapshot = { rows: [], note: 'Loading worktrees…' }
+export default async function activate(orca, runCli = runOrca) {
+  let snapshot = { rows: [], note: 'Loading worktrees…', loading: true }
   const classifications = new Map()
   const outcomes = new Map()
   let lastStatus
   let cursor
+  let lastSelected = null
+  const selectionEvents = []
 
   function publish(next) {
     if (JSON.stringify(snapshot) !== JSON.stringify(next)) {
@@ -127,10 +36,25 @@ export default async function activate(orca) {
     let unavailable = false
     const observedOutcomes = new Map(outcomes)
     const listedTerminals = new Set()
+    const recentSelections = selectionEvents.splice(0)
     try {
       const [list, context] = await Promise.all([
         orca.host.call('workspace.list'), orca.host.call('workspace.readContext')
       ])
+      const folder = tabFolder()
+      const activeId = context?.workspaceId ?? null
+      for (const id of [activeId, ...recentSelections.reverse()]) {
+        const workspace = list.workspaces.find(ws => ws.id === id)
+        if (workspace?.kind === 'folder' && (workspace.hostId === 'local' || workspace.hostId === null) &&
+            (workspace.path === folder || workspace.path === await realpath(folder).catch(() => null))) continue
+        if (id && !workspace && list.truncated) continue
+        const local = workspace?.kind === 'worktree' && workspace.hostId === 'local'
+        lastSelected = {
+          workspaceId: id, projectId: local ? workspace.projectId || null : null,
+          project: local ? workspace.project?.trim() || null : null
+        }
+        break
+      }
       const worktrees = new Map()
       let selectedPath
       let projectId = null
@@ -169,15 +93,20 @@ export default async function activate(orca) {
         }
         if (!plan || !checkout || (!checkout.linked && !checkout.branch.startsWith('feature/'))) continue
         const name = checkout.linked ? ws.name || basename(path) : checkout.branch
-        const phase = plan.phase === 'review-pass' ? await reviewPhase(checkout.root) : plan.phase
+        const review = await latestReview(checkout.root)
+        const phase = plan.phase === 'review-pass' ? await reviewPhase(checkout.root, review) : plan.phase
         const row = { id: ws.id, name, branch: checkout.branch, phase, label: phaseLabel[phase],
-          project: ws.project?.trim() || null, projectId: ws.projectId ?? null, selected }
+          project: ws.project?.trim() || null, projectId: ws.projectId ?? null, selected, review,
+          title: plan.facts?.title ?? name, next: plan.facts?.next ?? null, owner: plan.facts?.owner ?? false,
+          linked: checkout.linked, plan: phase !== 'no plan' && await safePlan(checkout.root) }
         const tester = await testerResult(checkout.root)
         if (tester) row.tester = tester
+        row.stage = stageFor(row)
         if (selected) selectedBase = plan.base
         rows.push(row)
       }
       rows.sort((a, b) => collator.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      const previousRows = new Map(snapshot.rows.map(row => [row.id, row]))
       await Promise.all(rows.map(async row => {
         try {
           const { agents } = await orca.host.call('agents.list', { workspaceId: row.id })
@@ -185,6 +114,8 @@ export default async function activate(orca) {
           for (const agent of row.agents) listedTerminals.add(agent.terminalId)
         } catch {
           row.agents = null
+          const previous = previousRows.get(row.id)
+          row.lastAgents = previous?.agents ?? previous?.lastAgents ?? null
           unavailable = true
         }
       }))
@@ -193,6 +124,7 @@ export default async function activate(orca) {
         if (matches.length === 1 && !matches[0].selected) matches[0].base = true
       }
       next = { selection: selection ?? null, projectId, project: worktrees.get(selectedPath)?.project ?? null, rows,
+        lastSelected,
         note: list.truncated ? 'Orca returned a partial workspace list.' : '' }
       if (!unavailable && !list.truncated) {
         // Keep events received after the scan started for the next refresh.
@@ -201,14 +133,19 @@ export default async function activate(orca) {
         }
       }
     } catch {
-      next = { rows: [], note: 'Orca workspace list unavailable.' }
+      next = { rows: [], lastSelected, note: 'Orca workspace list unavailable.' }
     }
     const total = counts(next.rows)
-    const status = statusItem(next.rows.find(row => row.selected) ?? null, total)
+    const status = statusItem(next.rows.find(row => row.selected) ?? null, total,
+      ownerItems(next.rows).length, unavailable || Boolean(next.note))
     const serialized = JSON.stringify(status)
     if (serialized !== lastStatus) {
-      await orca.host.call('statusBar.update', { id: 'phase', ...status })
-      lastStatus = serialized
+      try {
+        await orca.host.call('statusBar.update', { id: 'phase', ...status })
+        lastStatus = serialized
+      } catch (error) {
+        orca.log(String(error))
+      }
     }
     const queue = attentionQueue(next.rows)
     if (queue[0]?.terminalId !== cursor?.head) cursor = null
@@ -276,7 +213,19 @@ export default async function activate(orca) {
   }
 
   registerActions(orca)
-  orca.panels.handle('tracker.get', () => snapshot)
+  async function showTab() {
+    try {
+      await openTab(runCli)
+      return { ok: true }
+    } catch (error) {
+      const message = error.message || String(error)
+      orca.log('tracker.openTab: ' + message)
+      return { ok: false, message }
+    }
+  }
+  orca.panels.handle('tracker.openTab', showTab)
+  orca.commands.register('tracker.openTab', async () => (await showTab()).message)
+  orca.panels.handle('tracker.get', input => input?.refresh === true ? schedule().then(() => snapshot) : snapshot)
   orca.panels.handle('tracker.focus', focusAgent)
   orca.panels.handle('tracker.next', focusNext)
   orca.commands.register('tracker.next', async () => {
@@ -286,14 +235,12 @@ export default async function activate(orca) {
     return result.message
   })
   orca.commands.register('tracker.open', async () => {
-    // Orca 1.4.311 exposes opening a named plugin panel through its CLI.
-    const cli = process.env.ORCA_CLI_COMMAND || (process.platform === 'darwin' && process.resourcesPath
-      ? join(process.resourcesPath, 'bin', 'orca') : process.platform === 'linux' ? 'orca-ide' : 'orca')
-    await run(cli,
-      ['plugin', 'open', 'local.mergecraft-tracker', '--panel', 'tracker', '--environment', 'local', '--json'],
-      { timeout: 10000 })
+    await runCli(['plugin', 'open', 'local.mergecraft-tracker', '--panel', 'tracker', '--environment', 'local', '--json'])
   })
-  orca.events.on('workspace.changed', schedule)
+  orca.events.on('workspace.changed', event => {
+    if (event && Object.hasOwn(event, 'context')) selectionEvents.push(event.context?.workspaceId ?? null)
+    return schedule()
+  })
   // shortcut: an agent event reruns the full refresh; split an agents-only refresh if events become frequent.
   orca.events.on('agent.status.changed', event => {
     const { terminalId, state: paneState, mainAgent, receivedAt, sessionId } = event
