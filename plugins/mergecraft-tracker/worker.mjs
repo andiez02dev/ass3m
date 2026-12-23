@@ -86,22 +86,15 @@ export default async function activate(orca, runCli = runOrca) {
       const now = Date.now()
       const rows = []
       let selectedBase
-      let selection
       for (const [path, ws] of worktrees) {
         const selected = path === selectedPath
         const plan = await progress(path, selected)
-        if (!plan && (!selected || ws.hostId !== 'local' || !projectId)) {
+        if (!plan) {
           classifications.delete(path)
           continue
         }
         const checkout = await classify(path, classifications, now)
-        if (selected && ws.hostId === 'local' && projectId && checkout &&
-            checkout.root === await realpath(path).catch(() => null)) {
-          const eligible = plan && (checkout.linked || checkout.branch.startsWith('feature/'))
-          selection = { workspaceId: ws.id, projectId, project: ws.project?.trim() || null,
-            linked: checkout.linked, plan: Boolean(eligible && await safePlan(checkout.root)) }
-        }
-        if (!plan || !checkout || (!checkout.linked && !checkout.branch.startsWith('feature/'))) continue
+        if (!checkout || (!checkout.linked && !checkout.branch.startsWith('feature/'))) continue
         const name = checkout.linked ? ws.name || basename(path) : checkout.branch
         const review = await latestReview(checkout.root)
         const phase = plan.phase === 'review-pass' ? await reviewPhase(checkout.root, review) : plan.phase
@@ -138,9 +131,7 @@ export default async function activate(orca, runCli = runOrca) {
         const matches = rows.filter(row => row.projectId === projectId && row.branch === selectedBase)
         if (matches.length === 1 && !matches[0].selected) matches[0].base = true
       }
-      next = { selection: selection ?? null, projectId, project: worktrees.get(selectedPath)?.project ?? null, rows,
-        lastSelected,
-        note: list.truncated ? 'Orca returned a partial workspace list.' : '' }
+      next = { rows, lastSelected, note: list.truncated ? 'Orca returned a partial workspace list.' : '' }
       if (!unavailable && !list.truncated) {
         // Keep events received after the scan started for the next refresh.
         for (const [id, event] of observedOutcomes) {
@@ -175,7 +166,7 @@ export default async function activate(orca, runCli = runOrca) {
     }
     if (requested !== taskId) return
     if (!row) taskId = null
-    publish({ ...next, task, agents: { counts: total, next: nextTarget(queue, cursor).target, queued: queue.length, unavailable } })
+    publish({ ...next, task, agents: { counts: total, next: nextTarget(queue, cursor).target, unavailable } })
   }
 
   let running
@@ -282,18 +273,16 @@ export default async function activate(orca, runCli = runOrca) {
   }
 
   registerActions(orca)
-  async function showTab() {
+  orca.commands.register('tracker.open', async () => {
+    showTracker()
     try {
       await openTab(runCli)
-      return showTracker()
     } catch (error) {
       const message = error.message || String(error)
-      orca.log('tracker.openTab: ' + message)
-      return { ok: false, message }
+      orca.log('tracker.open: ' + message)
+      return message
     }
-  }
-  orca.panels.handle('tracker.openTab', showTab)
-  orca.commands.register('tracker.openTab', async () => (await showTab()).message)
+  })
   orca.panels.handle('tracker.get', input => input?.refresh === true ? schedule().then(() => snapshot) : snapshot)
   orca.panels.handle('tracker.task', showTask)
   orca.panels.handle('tracker.openFile', openFile)
@@ -304,9 +293,6 @@ export default async function activate(orca, runCli = runOrca) {
     if (result.ok) return
     orca.log('tracker.next: ' + result.message)
     return result.message
-  })
-  orca.commands.register('tracker.open', async () => {
-    await runCli(['plugin', 'open', 'local.mergecraft-tracker', '--panel', 'tracker', '--environment', 'local', '--json'])
   })
   orca.events.on('workspace.changed', event => {
     if (event && Object.hasOwn(event, 'context')) selectionEvents.push(event.context?.workspaceId ?? null)

@@ -105,6 +105,3 @@ jobs:
 
       - name: Check Tracker plugin
         run: '"$RUNNER_TEMP/extracted/Orca.app/Contents/Resources/bin/orca" plugin check plugins/mergecraft-tracker'
-
-      - name: Test Tracker panel
-        run: '"$RUNNER_TEMP/extracted/Orca.app/Contents/Resources/bin/orca" plugin test plugins/mergecraft-tracker --json'

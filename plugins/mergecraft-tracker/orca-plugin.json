@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "mergecraft-tracker",
   "name": "ASS3M",
-  "description": "ASS3M phases for linked worktrees and their agents' live status.",
+  "description": "Full-width ASS3M Tracker with task stages, records and live agent status.",
   "version": "0.2.0",
   "engines": { "orca": ">=1.4.312" },
   "execution": "trusted-worker",
@@ -16,7 +16,6 @@
   ],
   "contributes": {
     "events": [{ "on": "workspace.changed" }, { "on": "agent.status.changed" }],
-    "panels": [{ "id": "tracker", "title": "ASS3M", "icon": "hammer", "entry": "panel.jsx", "ui": "components" }],
     "customEditors": [{
       "id": "view",
       "title": "ASS3M",
@@ -27,7 +26,6 @@
     }],
     "commands": [
       { "id": "tracker.open", "title": "Open ASS3M Tracker" },
-      { "id": "tracker.openTab", "title": "ASS3M: Open full-width Tracker" },
       { "id": "tracker.next", "title": "ASS3M: Jump to next agent that needs you" }
     ],
     "statusBarItems": [{ "id": "phase", "text": "ASS3M", "icon": "hammer", "tooltip": "ASS3M", "command": "tracker.open" }]

@@ -93,7 +93,7 @@ test('the shared editor link is created once, ignored by Git, and opened by exac
   await assert.rejects(readFile(join(outside, '.gitignore')), { code: 'ENOENT' })
 })
 
-test('the tab palette command and panel request share the same isolated opener', async t => {
+test('the status bar and sole Tracker palette command share the isolated editor opener', async t => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'tracker opener ')))
   const previous = { HOME: process.env.HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME }
   process.env.HOME = home
@@ -117,14 +117,19 @@ test('the tab palette command and panel request share the same isolated opener',
     calls.push(args)
     if (fail) throw new Error('Editor unavailable')
   })
-  assert.equal(await commands.get('tracker.openTab')(), undefined)
-  assert.deepEqual(await requests.get('tracker.openTab')(), { ok: true })
-  assert.equal(calls.length, 2)
-  assert.deepEqual(calls[0], calls[1])
-  assert.equal(calls[0][4], join(home, '.local/state/mergecraft/ASS3M/ASS3M Tracker'))
+  const { contributes } = JSON.parse(await readFile(new URL('../plugins/mergecraft-tracker/orca-plugin.json', import.meta.url), 'utf8'))
+  const opener = contributes.statusBarItems.find(item => item.id === 'phase').command
+  assert.equal(opener, 'tracker.open')
+  assert.deepEqual(contributes.commands.map(({ id }) => id), [opener, 'tracker.next'])
+  assert.equal(contributes.panels, undefined)
+  assert.equal(requests.has('tracker.openTab'), false)
+  assert.equal(await commands.get(opener)(), undefined)
+  assert.deepEqual(calls, [[
+    'plugin', 'open', 'local.mergecraft-tracker', '--editor', join(home, '.local/state/mergecraft/ASS3M/ASS3M Tracker'),
+    '--environment', 'local', '--json'
+  ]])
   fail = true
-  assert.equal(await commands.get('tracker.openTab')(), 'Editor unavailable')
-  assert.deepEqual(await requests.get('tracker.openTab')(), { ok: false, message: 'Editor unavailable' })
+  assert.equal(await commands.get(opener)(), 'Editor unavailable')
 })
 
 test('one phase per local worktree, including selection from a second layout', async t => {
@@ -158,7 +163,7 @@ test('one phase per local worktree, including selection from a second layout', a
     tick = fn
     return { unref() {} }
   })
-  let openPanel
+  let openTracker
   let selected = 'a'
   let status
   let statusFails = false
@@ -175,14 +180,14 @@ test('one phase per local worktree, including selection from a second layout', a
   } }
   t.after(deactivate)
   await activate({
-    host, log() {}, commands: { register(name, fn) { if (name === 'tracker.open') openPanel = fn } },
+    host, log() {}, commands: { register(name, fn) { if (name === 'tracker.open') openTracker = fn } },
     events: { on(name, fn) { if (name === 'workspace.changed') refresh = fn } },
     panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() { posts++ } }
   })
   assert.equal(status, 'ASS3M · Planned')
   assert.deepEqual(snapshot().rows.map(row => row.name), ['a', 'b', 'c'])
-  assert.deepEqual(snapshot().selection, {
-    workspaceId: 'a', projectId: 'r1', project: 'same repo name', linked: true, plan: true
+  assert.deepEqual(snapshot().lastSelected, {
+    workspaceId: 'a', projectId: 'r1', project: 'same repo name'
   })
   const names = () => snapshot().rows.map(row => row.name)
   const current = () => snapshot().rows.find(row => row.selected)
@@ -196,7 +201,7 @@ test('one phase per local worktree, including selection from a second layout', a
     selected = id
     await refresh({ context: id ? { workspaceId: id } : null })
     const state = snapshot()
-    assert.equal(state.projectId, projectId)
+    assert.equal(state.lastSelected.projectId, projectId)
     assert.equal(current()?.name, currentName)
     assert.equal(state.rows.filter(row => row.selected).length, currentName ? 1 : 0)
   }
@@ -286,7 +291,7 @@ test('one phase per local worktree, including selection from a second layout', a
   rows.push({ id: 'tab', kind: 'folder', hostId: null, path: tabPath })
   selected = 'tab'
   await Promise.all([refresh({ context: { workspaceId: 'b' } }), refresh({ context: { workspaceId: 'tab' } })])
-  assert.equal(snapshot().projectId, null)
+  assert.equal(current(), undefined)
   assert.deepEqual(snapshot().lastSelected, { workspaceId: 'b', projectId: 'r2', project: 'same repo name' })
   const priorPosts = posts
   statusFails = true
@@ -371,9 +376,9 @@ test('one phase per local worktree, including selection from a second layout', a
   try {
     await writeFile(cli, '#!/bin/sh\nprintf "%s\\n" "$@" > "$0.args"\n', { mode: 0o700 })
     process.env.ORCA_CLI_COMMAND = cli
-    await openPanel()
+    await openTracker()
     assert.deepEqual((await readFile(cli + '.args', 'utf8')).trim().split('\n'),
-      ['plugin', 'open', 'local.mergecraft-tracker', '--panel', 'tracker', '--environment', 'local', '--json'])
+      ['plugin', 'open', 'local.mergecraft-tracker', '--editor', join(await realpath(tabPath), 'ASS3M Tracker'), '--environment', 'local', '--json'])
   } finally {
     if (original === undefined) delete process.env.ORCA_CLI_COMMAND
     else process.env.ORCA_CLI_COMMAND = original
@@ -846,8 +851,7 @@ test('Tracker switches from ASS3M after opening New and Layout locally', async t
         register()
         calls.length = 0
         active = 'task'
-        const sidebarResult = await request()
-        assert.deepEqual(sidebarResult, { ok: true, message: 'Layout opened.' })
+        assert.deepEqual(await request(), { ok: true, message: 'Layout opened.' })
         assert.deepEqual(calls, [], 'the selected task stays selected')
       }
     })
@@ -1340,6 +1344,7 @@ test('Task requests keep a current page and open only safe records in the same t
   let opened = []
   let posts = 0
   const panels = new Map()
+  const commands = new Map()
   const events = new Map()
   t.after(deactivate)
   const launchCalls = []
@@ -1358,10 +1363,13 @@ test('Task requests keep a current page and open only safe records in the same t
       }
     } },
     events: { on: (name, handler) => events.set(name, handler) },
-    commands: { register() {} },
+    commands: { register: (name, handler) => commands.set(name, handler) },
     panels: { handle: (name, handler) => panels.set(name, handler), post() { posts++ } },
     log() {}
-  }, args => { launchCalls.push(args) })
+  }, args => {
+    assert.equal(panels.get('tracker.get')().task ?? null, null, 'page resets before the tab opener runs')
+    launchCalls.push(args)
+  })
 
   const task = panels.get('tracker.task')
   const get = panels.get('tracker.get')
@@ -1435,9 +1443,12 @@ test('Task requests keep a current page and open only safe records in the same t
   git('worktree', 'move', moved, path)
   workspace.path = path
 
-  assert.equal((await panels.get('tracker.openTab')()).ok, true)
-  assert.equal(get().task ?? null, null, 'a fresh palette or Full view open starts on Tracker')
+  const beforeReset = posts
+  assert.equal(await commands.get('tracker.open')(), undefined)
+  assert.ok(posts > beforeReset, 'the existing frame is notified of the page reset')
+  assert.equal(get().task ?? null, null, 'a status bar or palette open starts on Tracker')
   assert.equal(launchCalls.length, 1)
+  assert.equal(launchCalls[0][3], '--editor')
   assert.equal((await task(input)).ok, true)
   assert.equal((await task({ workspaceId: null })).ok, true)
   assert.equal(get().task ?? null, null, 'Back returns to Tracker')
