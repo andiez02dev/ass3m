@@ -149,7 +149,9 @@ Nếu bật [ASS3M Tracker](README.md#optional-orca-tracker), bấm **ASS3M** tr
 
 Bấm **Full view** trong bảng hoặc chọn **ASS3M: Open full-width Tracker** trong bảng lệnh của Orca để mở tab **ASS3M Tracker** trong dự án thư mục **ASS3M**. Tab mặc định hiển thị repo được chọn gần nhất và liệt kê các task đang cần bạn ở tất cả repo. Chọn **All worktrees** để xem task ở các repo khác, hoặc chọn **New** để tạo task trong một repo Git cục bộ. Khi nâng cấp plugin, hãy xem quyền của trình chỉnh sửa và phê duyệt dấu vân tay mới nếu Orca yêu cầu.
 
-Tracker hiển thị trạng thái trực tiếp của từng agent trong worktree, cùng thanh **Agents** có thể thu gọn và mở rộng để xem các agent đang hoạt động trong khi nút **Next** luôn hiện. Bấm vào tên worktree để mở worktree đó, bấm vào chip agent để chuyển đến pane tương ứng, hoặc bấm **Next** để lần lượt đến các agent đang cần bạn.
+Bấm vào một dòng task để mở trang Task, xem thông tin Git, trạng thái các vai trò, hồ sơ theo giai đoạn, kết quả review kèm lý do và hoạt động gần đây. Bấm vào vai trò có pane đang mở để chuyển đến terminal tương ứng. Hồ sơ mở trong trình chỉnh sửa của Orca, tại worktree của task. Dùng **Open worktree** để chuyển thẳng đến worktree, hoặc **‹ Tracker** để quay về danh sách. Khi plugin còn chạy, chọn dự án thư mục **ASS3M** để trở lại trang đang xem. Trang Task dùng [ảnh đại diện Humation theo giấy phép MIT](plugins/mergecraft-tracker/assets/avatars/LICENSE.md).
+
+Tracker hiển thị trạng thái trực tiếp của từng agent trong worktree, cùng thanh **Agents** có thể thu gọn và mở rộng để xem các agent đang hoạt động trong khi nút **Next** luôn hiện. Trong bảng bên phải, bấm tên worktree để mở worktree, bấm vào chip agent để chuyển đến pane tương ứng, hoặc bấm **Next** để lần lượt đến các agent đang cần bạn.
 
 Bạn giao việc → Tech Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Code Reviewer** (hoặc Tech Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Claude, Codex và Antigravity do bạn tự chọn/chuyển trong Orca; ASS3M không chọn tài khoản.
 
