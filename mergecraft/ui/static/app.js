@@ -1430,7 +1430,7 @@ function renderDoctorView(data) {
         <span class="badge badge-neutral">${escapeHtml(orcaVersion || 'Unavailable')}</span>
       </div>
       <div class="diag-row">
-        <span class="diag-key">Tracker panel</span>
+        <span class="diag-key">Tracker</span>
         <span class="badge status-badge ${pluginRunning || plug.valid ? 'badge-success' : 'badge-neutral'}">${pluginRunning || plug.valid ? 'Available' : 'Unavailable'}</span>
       </div>
     </div>
@@ -1457,7 +1457,7 @@ function renderDoctorView(data) {
     <section class="diag-card">
       <div class="diag-header">
         <h2 class="diag-title">Orca Tracker</h2>
-        <p class="diag-subtitle">Plugin and panel status</p>
+        <p class="diag-subtitle">Plugin status</p>
       </div>
       ${pluginBodyHtml}
     </section>
