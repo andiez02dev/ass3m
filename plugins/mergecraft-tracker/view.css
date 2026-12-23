@@ -32,6 +32,7 @@ body { font: 13px/1.45 var(--orca-font-sans, system-ui, -apple-system, "Segoe UI
 .mono { font-family: var(--orca-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; }
 .muted { color: var(--muted-fg); }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 button { font: inherit; color: inherit; }
 
 
@@ -158,6 +159,7 @@ svg { flex: none; }
 .feedback[data-tone="danger"] { border-color: var(--bad); }
 .feedback[data-tone="warning"] { border-color: var(--warn); }
 button:disabled { opacity: .55; cursor: default; }
+button[aria-busy="true"] { cursor: progress; opacity: .7; }
 :is(button, select, input, [tabindex="0"]):focus-visible { outline: 2px solid var(--orca-ring, var(--primary)); outline-offset: 2px; }
 .tname:focus-visible { outline-offset: -1px; }
 @media (max-width: 1127px) {

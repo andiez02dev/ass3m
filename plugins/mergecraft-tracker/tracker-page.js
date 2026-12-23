@@ -33,7 +33,14 @@ export function button(label, click, { path, className = 'btn sm', key = label, 
     control.title = label
     control.setAttribute('aria-label', label)
   }
-  if (click) control.addEventListener('click', click)
+  if (click) control.addEventListener('click', event => {
+    if (control.getAttribute('aria-busy') === 'true') return
+    const action = click(event)
+    if (!(action instanceof Promise)) return
+    // shortcut: a refresh replaces this button, restore busy by focus key if that becomes disruptive.
+    control.setAttribute('aria-busy', 'true')
+    action.finally(() => control.removeAttribute('aria-busy'))
+  })
   else control.disabled = true
   return control
 }
@@ -255,7 +262,7 @@ export function renderTracker(state, actions) {
       icon(UI_ICONS.alert),
       element('div', '', element('strong', '', snapshot.note ? snapshot.note : 'Partial data'),
         snapshot.agents?.unavailable ? element('div', 'muted', 'Agent status unavailable. Showing last known roles where available.') : null),
-      button('Retry', () => actions.refresh(true))))
+      button('Retry', () => void actions.refresh(true))))
   }
   const needs = attention(model, snapshot, actions.run)
   if (needs) view.append(needs)

@@ -5,6 +5,7 @@ import { relativeTime } from './stages.mjs'
 
 const tracker = document.querySelector('#tracker')
 const feedback = document.querySelector('#feedback')
+const status = document.querySelector('#status')
 const updated = document.querySelector('#updated')
 const refreshButton = document.querySelector('#refresh')
 const pageTitle = document.querySelector('#page-title')
@@ -119,10 +120,17 @@ async function openNew() {
 async function run(method, input) {
   if (state.pending) return
   state.pending = true
-  announce('Running Tracker action…')
+  // Keep progress and routine confirmations out of the banner so the page stays still.
+  status.textContent = 'Running Tracker action…'
   try {
     const result = await orca.plugin.request(method, input, { timeoutMs: 120000 })
-    announce(result.message || '', result.tone || (result.ok ? 'neutral' : 'danger'))
+    if (result.ok && !result.tone) {
+      announce('')
+      status.textContent = result.message || ''
+    } else {
+      status.textContent = ''
+      announce(result.message || '', result.tone || 'danger')
+    }
     if (result.ok && method === 'tracker.task') await refresh()
     if (result.ok && input?.kind === 'new') {
       state.draft = null
@@ -130,6 +138,7 @@ async function run(method, input) {
       tracker.querySelector('[data-focus-key="new"]')?.focus()
     }
   } catch {
+    status.textContent = ''
     announce('Orca could not confirm the action. Check the worktree before trying again.', 'danger')
   } finally {
     state.pending = false
