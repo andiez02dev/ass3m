@@ -10,14 +10,14 @@ Khi dùng nhiều phiên agent, bạn phải chuyển kế hoạch qua lại, t�
 
 - **Giao việc qua lại mà không phải chép lịch sử chat.** Mặc định Claude lập kế hoạch và review, Codex viết mã và kiểm thử. Hai bên đọc tệp trong cùng một worktree. Khi cần sửa, Tech Lead giao lại cho phiên Builder đã quen với thay đổi đó. [Cấu hình từng vai trò](README.md#models).
 - **Biết khi nào kết quả review đã cũ.** PASS gắn với mã SHA của commit. Nếu có commit mới, PASS cũ hết hiệu lực. Lệnh cục bộ `ass3m set-status review-pass` còn kiểm tra worktree sạch và báo cáo không có lỗi chặn.
-- **Quay lại task đang dở và biết đang chờ ai.** [Orca Tracker](README.md#optional-orca-tracker) cho biết agent nào cần bạn và mở đúng pane. `ass3m ui` cho xem kế hoạch, các vòng review, báo cáo test và ảnh chụp ngay trên trình duyệt. Các tệp nằm trong `.flow/` của worktree và không xuất hiện trong diff của PR.
+- **Biết task nào đang chờ bạn ở nhiều repo.** Plugin [Orca Tracker](README.md#optional-orca-tracker) tùy chọn liệt kê các task cần bạn xử lý. Bấm vào dòng task để xem bước tiếp theo và kết quả review. Dùng `ass3m ui` để chuyển giữa các repo Git cục bộ đã đăng ký trong Orca và xem kế hoạch, báo cáo cùng ảnh chụp trên trình duyệt. Các tệp này nằm trong thư mục `.flow/` mà Git bỏ qua ở từng worktree.
 
 ## Quy trình
 
 1. **Intake** — Tech Lead làm rõ yêu cầu và ghi lại các quyết định.
 2. **Plan** — Tech Lead xác định phạm vi, tiêu chí chấp nhận và các bước kiểm tra.
 3. **Build** — Builder triển khai và commit thay đổi.
-4. **Verify** — Builder ghi kết quả kiểm tra và QA Tester lưu bằng chứng từ ứng dụng đang chạy khi cần.
+4. **Verify** — Builder ghi kết quả kiểm tra và QA Tester lưu bằng chứng từ ứng dụng đang chạy khi cần. Khi có nhiều ca hoặc nhiều vòng kiểm tra, [bảng Acceptance](docs/handoffs.md#acceptance-evidence) trong kế hoạch ghi kết quả, commit đã kiểm tra và liên kết đến bằng chứng cho từng tiêu chí.
 5. **Review** — Code Reviewer hoặc Tech Lead ghi kết luận cho commit được review.
 6. **Ship** — Tech Lead chuẩn bị PR và xin phép trước khi push hoặc mở PR.
 
@@ -88,7 +88,7 @@ Cần có Git, zsh, Python 3, Orca với lệnh `orca` có trong PATH, các CLI 
    ```sh
    ass3m ui
    ```
-   Console mở tại `http://127.0.0.1:4173` cho repo nơi bạn chạy lệnh. Chọn worktree của task để đọc `.flow/plan.md`. Nếu thấy “No flow plan yet”, Tech Lead vẫn chưa ghi kế hoạch. Dùng `--port 0 --no-open` để chọn cổng trống mà không mở trình duyệt, rồi nhấn Ctrl-C khi muốn dừng Console. Xem thêm ở phần [Lệnh](#lệnh).
+   Trong Console tại `http://127.0.0.1:4173`, chọn repo của sản phẩm rồi mở `fix-checkout-retry` ở mục **Worktrees** để đọc `.flow/plan.md`. Nếu thấy “No flow plan yet”, Tech Lead vẫn chưa ghi kế hoạch. Nhấn Ctrl-C để dừng Console. Xem tùy chọn cổng và trình duyệt ở phần [Lệnh](#lệnh).
 
 ## Cài đặt
 
@@ -115,13 +115,13 @@ Lệnh ngắn `ass3m` (cài ở `~/.local/bin/ass3m`), dùng cho mọi repo đã
 ass3m new FNX-60-prevent-duplicate-invitations [-b base] [-r repo]  # tạo worktree và mở ASS3M
 ass3m open [worktree]                           # mở ASS3M trong worktree của task; worktree = tên trong `ass3m ls` hoặc đường dẫn, mặc định thư mục hiện tại
 ass3m track [worktree]                          # tracker ngay trong terminal này
-ass3m ui [--port <port>] [--no-open]            # mở giao diện Web cục bộ cho repo hiện tại (127.0.0.1, mặc định cổng 4173)
+ass3m ui [--port <port>] [--no-open]            # mở Console cục bộ với bộ chọn repo (127.0.0.1, mặc định cổng 4173)
 ass3m start [--keep-open] <role> <request.md> [worktree]   # mở worker mới cho một vai trò; Code Reviewer chỉ sau khi bạn đồng ý; --keep-open giữ worker mở sau khi báo kết quả (Builder thứ hai)
 ass3m ls [-r repo]                              # liệt kê worktree
 ass3m set-status <status> [worktree]            # đổi dòng Status trong plan; từ chối bước chuyển không hợp lệ (không có status: in bảng)
 ass3m model <role> [--for cli|worker-start]     # in lệnh agent hoặc cờ worker-start của một vai trò: MERGECRAFT_<ROLE>, git config, rồi models.conf (xem phần Model)
 ass3m status                                    # kiểm tra bản cài bằng liên kết (nếu cài bằng bản chép, chạy ./install.sh --status từ checkout)
-ass3m doctor                                     # kiểm tra công cụ và thiết bị E2E
+ass3m doctor                                    # kiểm tra công cụ và thiết bị E2E, kể cả trình mô phỏng iOS đang chạy
 ```
 
 `ass3m set-status review-pass` yêu cầu worktree sạch và kết quả PASS cho mã SHA đầy đủ của HEAD hiện tại, không còn vấn đề cản trở. Mỗi vòng lưu một báo cáo mới ở `.flow/review-r<n>.md`. Lệnh này và cả hai Tracker đọc báo cáo có số vòng lớn nhất, chỉ dùng `.flow/review.md` khi chưa có báo cáo đánh số.
@@ -143,7 +143,9 @@ Mở ASS3M cho một worktree bất kỳ đã có trong Orca:
 
 Mặc định mở **một tab: Tech Lead bên trái, Builder (mặc định là Codex) bên phải**, tên `ASS3M · <tên thư mục>`. Agent, model và effort của từng vai trò xem ở phần Model. Tech Lead dùng luật trong `~/.agents/mergecraft/lead.md`. Hai CLI khởi động sẵn, chưa có task thì chờ bạn giao việc. Mở ASS3M cũng thêm `/.flow/` vào file `info/exclude` dùng chung của repo (nếu `.flow/` chưa bị bỏ qua) để ghi chú riêng trong `.flow/` không lọt vào git; `.gitignore` của repo không bị sửa. Mở ASS3M không tự chuyển focus; các terminal cũ không bị đóng hoặc đổi cấu hình.
 
-Bấm **ASS3M** trên thanh trạng thái hoặc chọn **Open ASS3M Tracker** trong bảng lệnh của Orca để mở tab **ASS3M Tracker** trong dự án thư mục **ASS3M**. Tracker mặc định hiển thị repo được chọn gần nhất và liệt kê các task đang cần bạn ở tất cả repo. Chọn **All worktrees** để xem task ở các repo khác, hoặc **New** để tạo task trong một repo Git cục bộ. Khi nâng cấp plugin, hãy xem phần đóng góp của plugin và phê duyệt dấu vân tay mới nếu Orca yêu cầu. [Hướng dẫn bật ASS3M Tracker](README.md#optional-orca-tracker).
+Bấm **ASS3M** trên thanh trạng thái hoặc chọn **Open ASS3M Tracker** trong bảng lệnh của Orca để mở tab **ASS3M Tracker** trong dự án thư mục **ASS3M**. Tracker mặc định hiển thị repo được chọn gần nhất và liệt kê các task đang cần bạn ở tất cả repo. Chọn **All worktrees** để xem task ở các repo khác, hoặc **New** để tạo task trong một repo Git cục bộ. [Hướng dẫn bật ASS3M Tracker](README.md#optional-orca-tracker).
+
+**Nâng cấp từ plugin ở thanh bên?** Tracker nay mở trong một tab trình chỉnh sửa. Từ bản checkout đã cập nhật, chạy `orca plugin dev reload plugins/mergecraft-tracker --json`. Xem lại thông tin về tab mới và phê duyệt dấu vân tay mới nếu Orca yêu cầu.
 
 Khi bản checkout chính của repo có tệp `.flow/plan.md` an toàn trên một nhánh có tên, Tracker hiển thị nhãn **Primary checkout** cho bản đó và **Layout** vẫn chỉ dùng được với worktree liên kết.
 
@@ -172,7 +174,7 @@ Khi cần QA Tester, Tech Lead mở phiên bằng `ass3m start tester <request-p
 Từ thư mục gốc của repo:
 
 ```sh
-for f in install.sh bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw; do zsh -n "$f" || exit 1; done
+for f in install.sh bin/ass3m bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw; do zsh -n "$f" || exit 1; done
 python3 tests/verify_mergecraft.py
 node --test tests/tracker.test.mjs
 node --test tests/agents.test.mjs
