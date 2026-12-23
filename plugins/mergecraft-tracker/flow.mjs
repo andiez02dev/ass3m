@@ -7,6 +7,22 @@ import { promisify } from 'node:util'
 const run = promisify(execFile)
 const phases = new Set(['planned', 'building', 'built', 'review-pass', 'changes'])
 
+export function planFacts(text) {
+  const field = name => new RegExp('^' + name + ':[ \\t]*(.*)$', 'm').exec(text)?.[1].trim() || null
+  const next = field('Next')
+  return {
+    title: /^# (.+)$/m.exec(text)?.[1].trim() || null,
+    next,
+    owner: next?.split(' — ', 1)[0] === 'Owner',
+    ticket: field('Ticket'),
+    baseBranch: field('Base branch'),
+    baseSha: field('Base SHA'),
+    round: field('Round'),
+    dispatch: field('Dispatch'),
+    lastReviewedSha: field('Last reviewed SHA')
+  }
+}
+
 async function header(file, boundary = /^## /m, requireComplete = false) {
   let handle
   try {
@@ -39,7 +55,7 @@ export async function progress(path, selected) {
     const phase = /^Status:[ \t]*(.*)$/m.exec(plan)?.[1].trim()
     const baseHeaders = selected ? [...plan.matchAll(/^Base branch:[ \t]*(.*)$/gm)] : []
     const base = baseHeaders.length === 1 ? baseHeaders[0][1].trim().replace(/^refs\/heads\//, '') : ''
-    return { phase: phases.has(phase) ? phase : plan ? 'unknown' : 'no plan', base }
+    return { phase: phases.has(phase) ? phase : plan ? 'unknown' : 'no plan', base, facts: planFacts(plan) }
   } catch {
     return { phase: 'unavailable' }
   }
@@ -56,8 +72,10 @@ async function latestReport(root, pattern, fallback) {
   return latest && join(flow, latest)
 }
 
+const fullSha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+
 async function commitState(root, sha) {
-  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sha)) return 'unverified'
+  if (!fullSha.test(sha)) return 'unverified'
   // A commit or amend can move a branch without changing its symbolic HEAD file.
   const { stdout } = await run('git', ['rev-parse', '--show-toplevel', '--revs-only',
     'HEAD^{commit}', sha + '^{commit}'], { cwd: root, timeout: 2000 })
@@ -67,6 +85,7 @@ async function commitState(root, sha) {
 }
 
 export async function latestReview(root) {
+  const missing = { verdict: null, sha: null, state: 'missing', reason: 'No review report found.' }
   try {
     const latest = await latestReport(root, /^review-r[1-9][0-9]*\.md$/, 'review.md')
     const review = await header(latest, /^ {0,3}##(?:[ \t]|$)|^Blocking findings:[ \t]*\r?$/m)
@@ -74,20 +93,30 @@ export async function latestReview(root) {
     const shas = [...review.matchAll(/^Reviewed SHA:[ \t]*(.*)$/gm)]
     const sha = shas.length === 1 ? shas[0][1].trim().toLowerCase() || null : null
     const verdict = verdicts.length === 1 ? verdicts[0][1].trim() || null : null
-    const state = verdict === 'PASS' && sha ? await commitState(root, sha) : 'unverified'
     if (!review && !(await lstat(latest).catch(error => {
       if (error.code === 'ENOENT') return null
       throw error
-    }))) return null
-    return { verdict, sha, state }
-  } catch {
-    return { verdict: null, sha: null, state: 'unverified' }
+    }))) return missing
+    let state = 'unverified'
+    let reason = null
+    if (verdict !== 'PASS') reason = 'The report needs exactly one Verdict: PASS.'
+    else if (!sha) reason = 'The report needs exactly one Reviewed SHA.'
+    else if (!fullSha.test(sha)) reason = 'The Reviewed SHA is not a full commit SHA.'
+    else {
+      state = await commitState(root, sha).catch(() => 'unverified')
+      if (state === 'unverified') reason = 'The reviewed commit could not be found in this checkout.'
+    }
+    return { verdict, sha, state, reason }
+  } catch (error) {
+    if (error.code === 'ENOENT') return missing
+    return { verdict: null, sha: null, state: 'unverified', reason: 'The review report could not be read.' }
   }
 }
 
 export async function reviewPhase(root, review) {
-  const state = (review === undefined ? await latestReview(root) : review)?.state ?? 'unverified'
-  return state === 'current' ? 'review-pass' : 'review-' + state
+  const state = (review === undefined ? await latestReview(root) : review)?.state
+  if (state === 'current') return 'review-pass'
+  return state === 'outdated' ? 'review-outdated' : 'review-unverified'
 }
 
 export async function testerResult(root) {

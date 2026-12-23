@@ -5,6 +5,8 @@ import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } fr
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import activate, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
+import { latestReview, planFacts } from '../plugins/mergecraft-tracker/flow.mjs'
+import { reviewReport, stageFor } from '../plugins/mergecraft-tracker/stages.mjs'
 
 const fixtureHome = await mkdtemp(join(tmpdir(), 'mergecraft-fixture-home-'))
 after(() => rm(fixtureHome, { recursive: true, force: true }))
@@ -23,6 +25,20 @@ test('fixture Git uses a disposable HOME and disables hooks', () => {
     encoding: 'utf8'
   }).trim()
   assert.deepEqual([process.env.HOME, hooksPath], [fixtureHome, '/dev/null'])
+})
+
+test('plan facts read header fields and require the exact Owner role', () => {
+  assert.deepEqual(planFacts('# Export reports\n\nNext: Owner — approve review\nTicket: AND-22\n' +
+    'Base branch: main\nBase SHA: abc\nRound: 3\nDispatch: active\nLast reviewed SHA: old\n'), {
+    title: 'Export reports', next: 'Owner — approve review', owner: true,
+    ticket: 'AND-22', baseBranch: 'main', baseSha: 'abc',
+    round: '3', dispatch: 'active', lastReviewedSha: 'old'
+  })
+  assert.equal(planFacts('Next: Owner').owner, true)
+  for (const text of ['Next: Owners — wait', 'Next: Tech Lead — ask Owner', '']) {
+    assert.equal(planFacts(text).owner, false)
+    assert.equal(planFacts(text).ticket, null)
+  }
 })
 
 test('one phase per local worktree, including selection from a second layout', async t => {
@@ -59,6 +75,8 @@ test('one phase per local worktree, including selection from a second layout', a
   let openPanel
   let selected = 'a'
   let status
+  let statusFails = false
+  let posts = 0
   let refresh
   let snapshot
   const host = { call: async (method, params) => {
@@ -66,13 +84,14 @@ test('one phase per local worktree, including selection from a second layout', a
     if (method === 'workspace.readContext') return selected ? { workspaceId: selected } : null
     if (method === 'agents.list') return { agents: [] }
     assert.equal(method, 'statusBar.update')
+    if (statusFails) throw new Error('status unavailable')
     status = params.text
   } }
   t.after(deactivate)
   await activate({
     host, log() {}, commands: { register(name, fn) { if (name === 'tracker.open') openPanel = fn } },
     events: { on(name, fn) { if (name === 'workspace.changed') refresh = fn } },
-    panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() {} }
+    panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() { posts++ } }
   })
   assert.equal(status, 'ASS3M · Planned')
   assert.deepEqual(snapshot().rows.map(row => row.name), ['a', 'b', 'c'])
@@ -155,9 +174,29 @@ test('one phase per local worktree, including selection from a second layout', a
   assert.equal(status, 'ASS3M')
   await select('r2', 'r2')
   await select('r3', 'r3')
+  assert.equal(snapshot().lastSelected.projectId, 'r3', 'a repo without tasks remains the default scope')
   await select(null, null)
   await select('ambiguous', null)
+  assert.equal(snapshot().lastSelected.projectId, null)
   await select('remote', null)
+  assert.equal(snapshot().lastSelected.projectId, null)
+  const tabPath = join(fixtureHome, '.local/state/mergecraft/ASS3M')
+  const oldState = process.env.XDG_STATE_HOME
+  delete process.env.XDG_STATE_HOME
+  t.after(() => {
+    if (oldState === undefined) delete process.env.XDG_STATE_HOME
+    else process.env.XDG_STATE_HOME = oldState
+  })
+  rows.push({ id: 'tab', kind: 'folder', hostId: 'local', path: tabPath })
+  selected = 'tab'
+  await Promise.all([refresh({ context: { workspaceId: 'b' } }), refresh({ context: { workspaceId: 'tab' } })])
+  assert.equal(snapshot().projectId, null)
+  assert.deepEqual(snapshot().lastSelected, { workspaceId: 'b', projectId: 'r2', project: 'same repo name' })
+  const priorPosts = posts
+  statusFails = true
+  await select('a', 'r1', 'a')
+  assert.ok(posts > priorPosts, 'status update failure does not suppress the snapshot')
+  statusFails = false
   await select('b', 'r2', 'b')
   assert.equal(status, 'ASS3M · Built')
   await writeFile(join(root, 'b/.flow/new'), 'Status: review-pass\n')
@@ -338,8 +377,8 @@ test('live agent status and focus span tracked worktrees in different repositori
   assert.deepEqual(agentRequests, ['one', 'two', 'one', 'two', 'one', 'two'], 'a new transition still refreshes')
   assert.deepEqual(snapshot().rows[0].agents.map(a => a.label), ['Needs you', 'Failed'])
   assert.deepEqual(snapshot().agents.counts, { needs: 2, failed: 1, working: 0, done: 1, stopped: 0 })
-  assert.deepEqual(status, { id: 'phase', text: 'ASS3M · Built · 3 need you', tone: 'danger',
-    tooltip: 'ASS3M — 2 need you · 1 failed · 1 done' })
+  assert.deepEqual(status, { id: 'phase', text: 'ASS3M · Built · 2 need you', tone: 'danger',
+    tooltip: 'ASS3M — 2 tasks need you · Agents: 2 need you · 1 failed · 1 done' })
 
   for (const input of [null, [], {}, { terminalId: 'unknown' }, { terminalId: 1 },
     { terminalId: 'wait', extra: true }, { workspaceId: 'unknown' }, { workspaceId: 'one', extra: true }]) {
@@ -404,7 +443,7 @@ test('live agent status and focus span tracked worktrees in different repositori
     'tracker.next: Orca did not move to that pane. Try again.',
     'tracker.next: No agent needs you.'
   ])
-  assert.deepEqual(status, { id: 'phase', text: 'ASS3M · Built', tone: 'neutral', tooltip: 'ASS3M — 1 done' })
+  assert.deepEqual(status, { id: 'phase', text: 'ASS3M · Built', tone: 'neutral', tooltip: 'ASS3M — Agents: 1 done' })
   lists.one = [failed]
   await tick()
   assert.equal(snapshot().rows[0].agents[0].label, 'Done', 'a removed pane does not retain its outcome')
@@ -692,7 +731,11 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   await writeFile(trace, '')
   await tick()
   assert.equal(row('base').label, 'Built')
-  assert.equal(await readFile(trace, 'utf8'), '', 'warm non-review and unusable review rows should not invoke Git')
+  assert.equal(row('base').review.state, 'outdated')
+  assert.equal(reviewReport(row('base').review), 'Outdated')
+  const builtReviewCommands = (await readFile(trace, 'utf8')).split('\n').filter(line => line.includes('rev-parse'))
+  assert.equal(builtReviewCommands.length, 1, 'verify the built Base PASS once and skip the CHANGES row')
+  assert.ok(builtReviewCommands[0].includes('HEAD^{commit}') && builtReviewCommands[0].includes(oldBase))
 
   await rm(join(task, '.flow/plan.md'))
   const tester = () => snapshot().rows.find(row => row.id === 'current').tester
@@ -726,6 +769,56 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
   await rm(older)
   await tick()
   assert.equal(tester(), undefined)
+})
+
+test('built rows never show Passed or Ship for a malformed review', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-built-review-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, '.flow'))
+  const file = join(root, '.flow', 'review.md')
+  const sha = '1'.repeat(40)
+  const trace = join(root, 'trace')
+  const oldTrace = process.env.GIT_TRACE
+  process.env.GIT_TRACE = trace
+  t.after(() => {
+    if (oldTrace === undefined) delete process.env.GIT_TRACE
+    else process.env.GIT_TRACE = oldTrace
+  })
+  for (const content of [
+    'Verdict: PASS\nReviewed SHA: ' + sha.slice(0, 9),
+    'Verdict: PASS\nVerdict: CHANGES\nReviewed SHA: ' + sha,
+    'Verdict: CHANGES\nReviewed SHA: ' + sha
+  ]) {
+    await writeFile(file, content)
+    const review = await latestReview(root)
+    assert.notEqual(reviewReport(review), 'Passed')
+    assert.equal(stageFor({ phase: 'built', review, tester: 'PASS' }), 'review')
+  }
+  await assert.rejects(readFile(trace), { code: 'ENOENT' })
+})
+
+test('unverified review evidence explains the reason without changing its phase', async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-review-reasons-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const { reviewPhase } = await import('../plugins/mergecraft-tracker/flow.mjs')
+  const sha = '1'.repeat(40)
+  const file = join(root, '.flow', 'review.md')
+  await mkdir(join(root, '.flow'))
+  execFileSync('git', ['-C', root, 'init', '-q'])
+  execFileSync('git', ['-C', root, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'initial', '--allow-empty'])
+  for (const [body, reason] of [
+    [null, 'No review report found.'],
+    ['Verdict: PASS\nVerdict: CHANGES\nReviewed SHA: ' + sha, 'The report needs exactly one Verdict: PASS.'],
+    ['Verdict: PASS\n', 'The report needs exactly one Reviewed SHA.'],
+    ['Verdict: PASS\nReviewed SHA: ' + sha + '\nReviewed SHA: ' + sha, 'The report needs exactly one Reviewed SHA.'],
+    ['Verdict: PASS\nReviewed SHA: 1234567 + working tree', 'The Reviewed SHA is not a full commit SHA.'],
+    ['Verdict: PASS\nReviewed SHA: ' + sha, 'The reviewed commit could not be found in this checkout.']
+  ]) {
+    if (body !== null) await writeFile(file, body)
+    const review = await latestReview(root)
+    assert.equal(review?.reason, reason)
+    assert.equal(await reviewPhase(root, review), 'review-unverified')
+  }
 })
 
 test('Tracker launches locally and verifies live tab titles through the installed CLI boundary', async t => {

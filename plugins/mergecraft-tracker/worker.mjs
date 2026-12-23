@@ -1,11 +1,13 @@
 import { execFile } from 'node:child_process'
 import { realpath } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
-import { progress, reviewPhase, testerResult } from './flow.mjs'
+import { latestReview, progress, reviewPhase, testerResult } from './flow.mjs'
 import { classify } from './checkout.mjs'
 import { registerActions, safePlan } from './actions.mjs'
 import { attentionQueue, counts, nextTarget, rowAgents, statusItem } from './agents.mjs'
+import { ownerItems, stageFor } from './stages.mjs'
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 const phaseLabel = {
@@ -22,6 +24,8 @@ export default async function activate(orca) {
   const outcomes = new Map()
   let lastStatus
   let cursor
+  let lastSelected = null
+  const selectionEvents = []
 
   function publish(next) {
     if (JSON.stringify(snapshot) !== JSON.stringify(next)) {
@@ -35,10 +39,26 @@ export default async function activate(orca) {
     let unavailable = false
     const observedOutcomes = new Map(outcomes)
     const listedTerminals = new Set()
+    const recentSelections = selectionEvents.splice(0)
     try {
       const [list, context] = await Promise.all([
         orca.host.call('workspace.list'), orca.host.call('workspace.readContext')
       ])
+      const state = process.env.XDG_STATE_HOME || ''
+      const folder = join(isAbsolute(state) ? state : join(homedir(), '.local/state'), 'mergecraft', 'ASS3M')
+      const activeId = context?.workspaceId ?? null
+      for (const id of [activeId, ...recentSelections.reverse()]) {
+        const workspace = list.workspaces.find(ws => ws.id === id)
+        if (workspace?.kind === 'folder' && workspace.hostId === 'local' &&
+            (workspace.path === folder || workspace.path === await realpath(folder).catch(() => null))) continue
+        if (id && !workspace && list.truncated) continue
+        const local = workspace?.kind === 'worktree' && workspace.hostId === 'local'
+        lastSelected = {
+          workspaceId: id, projectId: local ? workspace.projectId || null : null,
+          project: local ? workspace.project?.trim() || null : null
+        }
+        break
+      }
       const worktrees = new Map()
       let selectedPath
       let projectId = null
@@ -77,15 +97,20 @@ export default async function activate(orca) {
         }
         if (!plan || !checkout || (!checkout.linked && !checkout.branch.startsWith('feature/'))) continue
         const name = checkout.linked ? ws.name || basename(path) : checkout.branch
-        const phase = plan.phase === 'review-pass' ? await reviewPhase(checkout.root) : plan.phase
+        const review = await latestReview(checkout.root)
+        const phase = plan.phase === 'review-pass' ? await reviewPhase(checkout.root, review) : plan.phase
         const row = { id: ws.id, name, branch: checkout.branch, phase, label: phaseLabel[phase],
-          project: ws.project?.trim() || null, projectId: ws.projectId ?? null, selected }
+          project: ws.project?.trim() || null, projectId: ws.projectId ?? null, selected, review,
+          title: plan.facts?.title ?? name, next: plan.facts?.next ?? null, owner: plan.facts?.owner ?? false,
+          linked: checkout.linked, plan: phase !== 'no plan' && await safePlan(checkout.root) }
         const tester = await testerResult(checkout.root)
         if (tester) row.tester = tester
+        row.stage = stageFor(row)
         if (selected) selectedBase = plan.base
         rows.push(row)
       }
       rows.sort((a, b) => collator.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      const previousRows = new Map(snapshot.rows.map(row => [row.id, row]))
       await Promise.all(rows.map(async row => {
         try {
           const { agents } = await orca.host.call('agents.list', { workspaceId: row.id })
@@ -93,6 +118,8 @@ export default async function activate(orca) {
           for (const agent of row.agents) listedTerminals.add(agent.terminalId)
         } catch {
           row.agents = null
+          const previous = previousRows.get(row.id)
+          row.lastAgents = previous?.agents ?? previous?.lastAgents ?? null
           unavailable = true
         }
       }))
@@ -101,6 +128,7 @@ export default async function activate(orca) {
         if (matches.length === 1 && !matches[0].selected) matches[0].base = true
       }
       next = { selection: selection ?? null, projectId, project: worktrees.get(selectedPath)?.project ?? null, rows,
+        lastSelected,
         note: list.truncated ? 'Orca returned a partial workspace list.' : '' }
       if (!unavailable && !list.truncated) {
         // Keep events received after the scan started for the next refresh.
@@ -109,14 +137,19 @@ export default async function activate(orca) {
         }
       }
     } catch {
-      next = { rows: [], note: 'Orca workspace list unavailable.' }
+      next = { rows: [], lastSelected, note: 'Orca workspace list unavailable.' }
     }
     const total = counts(next.rows)
-    const status = statusItem(next.rows.find(row => row.selected) ?? null, total)
+    const status = statusItem(next.rows.find(row => row.selected) ?? null, total,
+      ownerItems(next.rows).length, unavailable || Boolean(next.note))
     const serialized = JSON.stringify(status)
     if (serialized !== lastStatus) {
-      await orca.host.call('statusBar.update', { id: 'phase', ...status })
-      lastStatus = serialized
+      try {
+        await orca.host.call('statusBar.update', { id: 'phase', ...status })
+        lastStatus = serialized
+      } catch (error) {
+        orca.log(String(error))
+      }
     }
     const queue = attentionQueue(next.rows)
     if (queue[0]?.terminalId !== cursor?.head) cursor = null
@@ -201,7 +234,10 @@ export default async function activate(orca) {
       ['plugin', 'open', 'local.mergecraft-tracker', '--panel', 'tracker', '--environment', 'local', '--json'],
       { timeout: 10000 })
   })
-  orca.events.on('workspace.changed', schedule)
+  orca.events.on('workspace.changed', event => {
+    if (event && Object.hasOwn(event, 'context')) selectionEvents.push(event.context?.workspaceId ?? null)
+    return schedule()
+  })
   // shortcut: an agent event reruns the full refresh; split an agents-only refresh if events become frequent.
   orca.events.on('agent.status.changed', event => {
     const { terminalId, state: paneState, mainAgent, receivedAt, sessionId } = event

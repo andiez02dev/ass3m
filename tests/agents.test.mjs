@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from '../plugins/mergecraft-tracker/agents.mjs'
+import { ownerItems, reviewReport, stageFor } from '../plugins/mergecraft-tracker/stages.mjs'
 
 test('agent states and outcomes map to Tracker states', () => {
   for (const [outcome, finished] of [
@@ -83,15 +84,42 @@ test('Next walks focusable attention across worktrees, wraps, and restarts at a 
 test('status text, tone and tooltip describe attention and reset when cleared', () => {
   const zero = counts([])
   const selected = { label: 'Built' }
-  assert.deepEqual(statusItem(selected, zero), { text: 'ASS3M · Built', tone: 'neutral', tooltip: 'ASS3M' })
-  assert.deepEqual(statusItem(null, { ...zero, needs: 1 }), {
-    text: 'ASS3M · 1 needs you', tone: 'warning', tooltip: 'ASS3M — 1 needs you'
-  })
-  assert.deepEqual(statusItem(selected, { needs: 2, failed: 1, working: 3, done: 1, stopped: 1 }), {
+  assert.deepEqual(statusItem(selected, zero, 0), { text: 'ASS3M · Built', tone: 'neutral', tooltip: 'ASS3M' })
+  const rows = [
+    { id: 'one', projectId: 'local', owner: true, agents: [] },
+    { id: 'two', projectId: 'other', agents: [{ state: 'needs' }, { state: 'needs' }] },
+    { id: 'three', owner: true, agents: [{ terminalId: null, state: 'failed' }] }
+  ]
+  const items = ownerItems(rows)
+  assert.deepEqual(items.map(item => item.row.id), ['one', 'two', 'three'])
+  assert.deepEqual(attentionQueue(rows), [])
+  assert.deepEqual(statusItem(selected, counts(rows), items.length, true), {
     text: 'ASS3M · Built · 3 need you', tone: 'danger',
-    tooltip: 'ASS3M — 2 need you · 1 failed · 3 working · 1 done · 1 stopped'
+    tooltip: 'ASS3M — 3 tasks need you · Agents: 2 need you · 1 failed · status partial'
   })
-  assert.deepEqual(statusItem(null, { ...zero, failed: 1 }), {
-    text: 'ASS3M · 1 needs you', tone: 'danger', tooltip: 'ASS3M — 1 failed'
+  assert.deepEqual(statusItem(null, zero, 1), {
+    text: 'ASS3M · 1 needs you', tone: 'warning', tooltip: 'ASS3M — 1 task needs you'
   })
+  const bounded = statusItem({ label: 'x'.repeat(256) }, counts(rows), items.length, true)
+  assert.ok(bounded.text.length <= 64)
+  assert.ok(bounded.tooltip.length <= 256)
+})
+
+test('the stage and review label use independently verified evidence', () => {
+  const pass = { verdict: 'PASS', state: 'current' }
+  const outdated = { verdict: 'PASS', state: 'outdated' }
+  for (const review of [null, pass, outdated, { verdict: 'CHANGES', state: 'unverified' }]) {
+    for (const tester of [undefined, 'PASS', 'FAIL', 'PASS (outdated)', 'unverified']) {
+      for (const [phase, stage] of [
+        ['no plan', 'intake'], ['planned', 'plan'], ['building', 'build'], ['changes', 'build'],
+        ['built', tester && tester !== 'PASS' ? 'verify' : 'review'],
+        ['review-pass', review === pass ? 'ship' : 'review'],
+        ['review-unverified', 'review'], ['review-outdated', 'review'],
+        ['unknown', 'unknown'], ['unavailable', 'unknown']
+      ]) assert.equal(stageFor({ phase, review, tester }), stage)
+    }
+  }
+  assert.equal(reviewReport(pass), 'Passed')
+  assert.equal(reviewReport(outdated), 'Outdated')
+  assert.equal(reviewReport({ verdict: 'PASS', state: 'unverified' }), 'Unverified')
 })
