@@ -179,6 +179,8 @@ Click **ASS3M** in the status bar or choose **Open ASS3M Tracker** in Orca’s c
 
 Each row shows the task’s stage, agent status, next step and reports. **Passed** requires a PASS in that worktree’s review report for the full current commit SHA. Changes made outside Orca appear on the next 15-second refresh.
 
+When a repository’s primary checkout has a safe `.flow/plan.md` on a named branch, Tracker labels it **Primary checkout**, and **Layout** remains available only for linked worktrees.
+
 Click a task row to see its Task page, including Git facts, live roles, stage records, the review result and reason, and recent activity. Click an agent card to focus its terminal or, for an Orca chat, open the worktree. Open a record to read it in Orca’s editor in that task’s worktree. **Open worktree** switches workspaces directly. Use **‹ Tracker** to return to the list, or select the **ASS3M** folder project to return to the last page while the plugin is running. The Task role cards use [Humation avatars under the MIT license](plugins/mergecraft-tracker/assets/avatars/LICENSE.md).
 
 Each tracked worktree shows its agents’ live status. Click an agent chip to focus its terminal or, for an Orca chat, open the worktree. The status bar counts each tracked task once if its plan’s `Next:` line starts with `Owner —` (or reads `Next: Owner`), or if any agent is waiting, blocked or failed. The tooltip shows task and agent counts separately. Use **Next agent** in the Tracker or **ASS3M: Jump to next agent that needs you** in the command palette to cycle through panes that need you. Waiting and blocked agents come first, followed by failed agents, oldest first within each group. Finished agents appear as **Done** chips.

@@ -2,7 +2,7 @@ import { realpath } from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
 import { flowFiles, gitFacts, latestReview, planBody, planFacts, progress, reviewPhase, safeFlowFile, testerResult } from './flow.mjs'
 import { classify } from './checkout.mjs'
-import { actionTarget, registerActions, safePlan } from './actions.mjs'
+import { actionTarget, registerActions, safePlan, trackedCheckout } from './actions.mjs'
 import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from './agents.mjs'
 import { ownerItems, stageFor } from './stages.mjs'
 import { openTab, runOrca, tabFolder } from './tab.mjs'
@@ -92,7 +92,7 @@ export default async function activate(orca, runCli = runOrca) {
           continue
         }
         const checkout = await classify(path, classifications, now)
-        if (!checkout || (!checkout.linked && !checkout.branch.startsWith('feature/'))) continue
+        if (!checkout || !await trackedCheckout(checkout)) continue
         const name = checkout.linked ? ws.name || basename(path) : checkout.branch
         const review = await latestReview(checkout.root)
         const phase = plan.phase === 'review-pass' ? await reviewPhase(checkout.root, review) : plan.phase
@@ -302,13 +302,13 @@ export default async function activate(orca, runCli = runOrca) {
     const unavailable = { ok: false, message: 'Record unavailable or the target changed.' }
     try {
       const target = await actionTarget(host, expected)
-      if (!target || (!target.linked && !target.branch.startsWith('feature/')) ||
+      if (!target || !await trackedCheckout(target) ||
           !await safeFlowFile(target.path, name) || signal?.aborted) return unavailable
       const workspace = await host.call('workspace.open', { workspaceId })
       if (!workspace?.opened) return { ok: false, message: 'Orca could not open this worktree.' }
       const current = await actionTarget(host, expected)
       if (current?.path !== target.path || current.repo !== target.repo || current.linked !== target.linked ||
-          (!current.linked && !current.branch.startsWith('feature/')) ||
+          !await trackedCheckout(current) ||
           !await safeFlowFile(current.path, name) || signal?.aborted) return unavailable
       const editor = await host.call('editor.open', { workspaceId, path: '.flow/' + name })
       if (editor?.opened) return { ok: true }

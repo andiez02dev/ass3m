@@ -194,8 +194,10 @@ test('one phase per local worktree, including selection from a second layout', a
       const path = join(root, id)
       if (id !== projectId) git('-C', main, 'worktree', 'add', '-q', '--detach', path)
       await mkdir(join(path, '.flow'))
-      const phase = { a: 'planned', b: 'built', c: 'changes' }[id] ?? 'building'
-      await writeFile(join(path, '.flow/plan.md'), 'Status: ' + phase + '\n## Log\nStatus: changes')
+      if (id !== projectId) {
+        const phase = { a: 'planned', b: 'built', c: 'changes' }[id]
+        await writeFile(join(path, '.flow/plan.md'), 'Status: ' + phase + '\n## Log\nStatus: changes')
+      }
       rows.push({ id, kind: 'worktree', hostId: 'local', projectId, project: 'same repo name', branch: 'main', name: id, path })
     }
   }
@@ -266,6 +268,7 @@ test('one phase per local worktree, including selection from a second layout', a
   assert.equal(status, 'ASS3M')
   const primary = join(root, 'r1')
   git('-C', primary, 'switch', '-qc', 'feature/test')
+  await writeFile(join(primary, '.flow/plan.md'), 'Status: building\n## Log\nStatus: changes')
   await tick()
   assert.equal(status, 'ASS3M · Building')
   assert.equal(current()?.name, 'feature/test')
@@ -312,8 +315,8 @@ test('one phase per local worktree, including selection from a second layout', a
   await rename(join(primary, 'saved-flow'), join(primary, '.flow'))
   git('-C', primary, 'switch', '-q', 'main')
   await tick()
-  assert.equal(status, 'ASS3M')
-  assert.ok(!snapshot().rows.some(row => row.id === 'r1'))
+  assert.equal(status, 'ASS3M · Building')
+  assert.deepEqual([current().id, current().name, current().linked], ['r1', 'main', false])
   git('-C', primary, 'switch', '-q', '--detach', 'feature/test')
   await tick()
   assert.equal(status, 'ASS3M')
@@ -407,7 +410,7 @@ test('one phase per local worktree, including selection from a second layout', a
   await rename(marker, marker + '.saved')
   git('init', '-q', removed.path)
   await tick()
-  assert.ok(!snapshot().rows.some(row => row.id === 'b'), 'same path became a primary checkout')
+  assert.equal(snapshot().rows.find(row => row.id === 'b')?.linked, false, 'same path became a primary checkout')
   await rename(marker, marker + '.primary')
   await rename(marker + '.saved', marker)
   const gitdir = (await readFile(marker, 'utf8')).trim().slice('gitdir: '.length)
@@ -704,9 +707,32 @@ test('Tracker actions validate named local targets and stop unsafe or duplicate 
   afterOpen = undefined
   assert.equal((await request('plan', { projectId: 'other' })).ok, false)
   assert.equal((await request('layout', { workspaceId: 'unknown' })).ok, false)
+
+  const primaryPlan = join(repo, '.flow/plan.md')
+  const openPrimary = () => request('plan', { workspaceId: 'repo' })
+  await mkdir(join(repo, '.flow'))
+  assert.equal((await openPrimary()).ok, false)
+  await writeFile(primaryPlan, 'Status: planned\n')
+  editorAvailable = true
+  assert.deepEqual(await openPrimary(), { ok: true })
+  assert.deepEqual(opened.at(-1), { workspaceId: 'repo', path: '.flow/plan.md' })
   assert.deepEqual(await request('layout', { workspaceId: 'repo' }), {
     ok: false, message: 'Layout requires a linked worktree.', tone: 'danger'
   })
+  afterOpen = () => rm(primaryPlan)
+  assert.equal((await openPrimary()).ok, false)
+  afterOpen = undefined
+  await symlink(plan, primaryPlan)
+  assert.equal((await openPrimary()).ok, false)
+  await rm(primaryPlan)
+  await writeFile(primaryPlan, 'Status: planned\n')
+  afterOpen = () => git('-C', repo, 'switch', '-q', '--detach')
+  assert.equal((await openPrimary()).ok, false)
+  afterOpen = undefined
+  assert.equal((await openPrimary()).ok, false)
+  assert.equal(opened.length, editorCalls + 1)
+  git('-C', repo, 'switch', '-q', 'main')
+
   projectPath = task
   assert.equal((await request('new', { name: 'FNX-27-fix-panel' })).ok, false)
   projectPath = join(repo, '.git')
@@ -1439,6 +1465,7 @@ test('Task requests keep a current page and open only safe records in the same t
   const workspace = { id: 'task', path, projectId: 'repo', kind: 'worktree', hostId: 'local' }
   const base = { ...workspace, id: 'repo', path: repo }
   let workspaces = [workspace, base]
+  let expectedWorkspace = 'task'
   let afterOpen
   let canOpen = true
   let opened = []
@@ -1469,7 +1496,7 @@ test('Task requests keep a current page and open only safe records in the same t
         case 'terminal.focus': agentActions.push([method, input]); return { focused: true }
         case 'workspace.open':
           agentActions.push([method, input])
-          assert.equal(input.workspaceId, 'task')
+          assert.equal(input.workspaceId, expectedWorkspace)
           await afterOpen?.()
           return { opened: canOpen }
         case 'editor.open': opened.push(input); return { opened: true }
@@ -1625,6 +1652,31 @@ test('Task requests keep a current page and open only safe records in the same t
   assert.equal((await get({ refresh: true })).task ?? null, null, 'a removed task falls back to Tracker')
   workspaces = [workspace, base]
   assert.equal((await get({ refresh: true })).task ?? null, null, 'returning worktree does not reselect the task')
+
+  const primaryPlan = join(repo, '.flow/plan.md')
+  await mkdir(join(repo, '.flow'))
+  await writeFile(primaryPlan, 'Status: planned\n')
+  await writeFile(join(repo, '.flow/review-r1.md'), 'Verdict: CHANGES\n')
+  await get({ refresh: true })
+  assert.deepEqual(await task({ workspaceId: 'repo' }), { ok: true })
+  assert.equal(get().task.linked, false)
+  expectedWorkspace = 'repo'
+  afterOpen = undefined
+  const record = name => open({ workspaceId: 'repo', name })
+  for (const name of ['plan.md', 'review-r1.md']) assert.deepEqual(await record(name), { ok: true })
+  assert.deepEqual(opened.splice(0), [
+    { workspaceId: 'repo', path: '.flow/plan.md' },
+    { workspaceId: 'repo', path: '.flow/review-r1.md' }
+  ])
+  for (const name of ['../x', '.env', 'review-r01.md']) assert.equal((await record(name)).ok, false, name)
+  const beforeRemoval = agentActions.length
+  afterOpen = () => rm(primaryPlan)
+  assert.equal((await record('review-r1.md')).ok, false)
+  assert.equal(agentActions.length, beforeRemoval + 1)
+  afterOpen = undefined
+  assert.equal((await record('review-r1.md')).ok, false)
+  assert.equal(agentActions.length, beforeRemoval + 1)
+  assert.deepEqual(opened, [])
 })
 
 async function taskScanFixture(t) {
@@ -1648,7 +1700,7 @@ async function taskScanFixture(t) {
   const events = new Map()
   const published = []
   await activate({
-    host: { async call(method) {
+    host: { async call(method, params) {
       if (method === 'workspace.list') {
         if (state.failList) throw new Error('temporary list failure')
         return list
@@ -1656,6 +1708,7 @@ async function taskScanFixture(t) {
       if (method === 'workspace.readContext') return state.selected ? { workspaceId: state.selected } : null
       if (method === 'agents.list') return { agents: state.agents }
       assert.equal(method, 'statusBar.update')
+      state.status = params.text
       await state.beforeStatus?.()
     } },
     log() {},
@@ -1669,12 +1722,77 @@ async function taskScanFixture(t) {
   })
   const get = requests.get('tracker.get')
   return {
-    state, task, other, plan, get, published,
+    repo, git, state, task, other, plan, get, published,
     open: workspaceId => requests.get('tracker.task')({ workspaceId }),
     refresh: () => get({ refresh: true }),
     change: events.get('agent.status.changed')
   }
 }
+
+async function primaryFixture(t) {
+  const { repo, git, state, task, plan, refresh } = await taskScanFixture(t)
+  state.list.workspaces = [task, { ...task, id: 'repo', path: repo, name: 'Repo' }]
+  state.selected = 'repo'
+  const flow = join(repo, '.flow')
+  await mkdir(flow)
+  return { git, state, flow, plan: join(flow, 'plan.md'), linkedPlan: plan, refresh }
+}
+
+test('primary checkouts with a safe plan are tracked on any branch', async t => {
+  const { git, state, flow, plan, linkedPlan, refresh } = await primaryFixture(t)
+  const primary = async () => (await refresh()).rows.find(row => row.id === 'repo')
+  await writeFile(plan, 'Status: planned\nNext: Owner — approve\n')
+  const snapshot = await refresh()
+  assert.deepEqual(snapshot.rows.filter(row => row.id === 'repo').map(({ name, branch, linked, plan }) =>
+    [name, branch, linked, plan]), [['main', 'main', false, true]])
+  assert.equal(state.status, 'ASS3M · Planned · 1 needs you')
+  assert.deepEqual(trackerModel(snapshot, 'all').needs.map(item => item.row.id), ['repo'])
+  state.selected = 'task'
+  await writeFile(linkedPlan, 'Status: built\nBase branch: main\n')
+  const base = await primary()
+  assert.equal(base.base, true)
+  assert.equal(base.linked, false)
+
+  git('switch', '-qc', 'fix/x')
+  const fix = await primary()
+  assert.deepEqual([fix.name, fix.branch, fix.linked, fix.plan], ['fix/x', 'fix/x', false, true])
+  git('switch', '-q', '--detach')
+  assert.equal(await primary(), undefined)
+  git('switch', '-q', 'main')
+  await rm(plan)
+  await symlink(linkedPlan, plan)
+  assert.equal(await primary(), undefined)
+  await rm(plan)
+  await link(linkedPlan, plan)
+  assert.equal(await primary(), undefined)
+  await rm(plan)
+  assert.equal(await primary(), undefined)
+  await rename(flow, flow + '-real')
+  await symlink(flow + '-real', flow)
+  await writeFile(plan, 'Status: planned\n')
+  assert.equal(await primary(), undefined)
+  await rm(flow)
+  await mkdir(flow)
+  git('switch', '-qc', 'feature/y')
+  assert.equal((await primary()).phase, 'no plan')
+})
+
+test('primary review stays bound to HEAD across branch switches', async t => {
+  const { git, flow, plan, refresh } = await primaryFixture(t)
+  const reviewed = git('rev-parse', 'HEAD').toString().trim()
+  await writeFile(plan, 'Status: review-pass\n')
+  await writeFile(join(flow, 'review-r1.md'), 'Reviewed SHA: ' + reviewed + '\nVerdict: PASS\n')
+  const review = async () => {
+    const row = (await refresh()).rows.find(row => row.id === 'repo')
+    return [row?.label, row?.stage]
+  }
+  assert.deepEqual(await review(), ['Review passed', 'ship'])
+  git('switch', '-qc', 'fix/x')
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'advance', '--allow-empty')
+  assert.deepEqual(await review(), ['Review outdated', 'review'])
+  git('switch', '-q', 'main')
+  assert.deepEqual(await review(), ['Review passed', 'ship'])
+})
 
 test('a rejected Task open cannot reopen itself when a later scan succeeds', async t => {
   const { state, task, other, open, refresh, published } = await taskScanFixture(t)
