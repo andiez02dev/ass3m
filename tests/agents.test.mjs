@@ -189,7 +189,8 @@ test('Task model describes live roles, records and the most recent activity from
     events: Array.from({ length: 50 }, (_, at) => ({ source: 'Agent', at: at + 4, name: 'Tech Lead', text: 'Needs you' }))
   })
   assert.deepEqual(model.roles[0], {
-    role: 'lead', title: 'Lead · Retry', terminalId: 'pane', cli: 'claude', state: 'needs', label: 'Needs you', since: 10
+    role: 'lead', title: 'Lead · Retry', terminalId: 'pane', cli: 'claude', state: 'needs', label: 'Needs you', since: 10,
+    sessionId: null, focus: { terminalId: 'pane' }
   })
   assert.equal(model.roles.find(role => role.role === 'builder').label, 'Not open')
   assert.equal(model.roles.find(role => role.role === 'tester').record, 'test-report-10.md')
@@ -227,19 +228,20 @@ test('Task model keeps every pane without an ASS3M role title, including duplica
   const claude = { role: 'claude', title: null, terminalId: 'pane-2', cli: 'claude', state: 'done', label: 'Done', since: 2 }
   const row = { id: 'task', stage: 'review', agents: [codex, claude] }
   const task = taskModel(row)
-  assert.deepEqual(task.otherAgents, [codex, claude])
+  const withFocus = agent => ({ ...agent, sessionId: null, focus: { terminalId: agent.terminalId } })
+  assert.deepEqual(task.otherAgents, [codex, claude].map(withFocus))
   assert.ok(task.roles.every(role => role.label === 'Not open'))
 
   const lead = { ...claude, role: 'lead', title: 'Lead · Retry' }
-  assert.deepEqual(taskModel({ ...row, agents: [lead, codex] }).otherAgents, [codex])
+  assert.deepEqual(taskModel({ ...row, agents: [lead, codex] }).otherAgents, [withFocus(codex)])
   assert.equal(taskModel({ ...row, agents: [lead, codex] }).roles[0].terminalId, lead.terminalId)
   const duplicate = { ...codex, title: 'Retry helper', terminalId: 'pane-3' }
   const noTitleRole = { ...codex, role: 'lead', cli: 'lead', terminalId: 'pane-4' }
   const lastAgents = [codex, duplicate, noTitleRole]
-  assert.deepEqual(taskModel({ ...row, agents: lastAgents }).otherAgents, lastAgents)
+  assert.deepEqual(taskModel({ ...row, agents: lastAgents }).otherAgents, lastAgents.map(withFocus))
   const partial = taskModel({ ...row, agents: null, lastAgents })
   assert.equal(partial.agentStatusUnavailable, true)
-  assert.deepEqual(partial.otherAgents, lastAgents.map(agent => ({ ...agent, terminalId: null })))
+  assert.deepEqual(partial.otherAgents, lastAgents.map(agent => ({ ...withFocus(agent), terminalId: null, focus: null })))
   assert.deepEqual(taskModel({ ...row, agents: [lead] }).otherAgents, [])
 })
 

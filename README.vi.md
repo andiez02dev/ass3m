@@ -147,9 +147,9 @@ Bấm **ASS3M** trên thanh trạng thái hoặc chọn **Open ASS3M Tracker** t
 
 Khi Orca báo plugin ở trạng thái running hoặc idle, `ass3m new` và `ass3m open` chỉ mở hai pane Tech Lead và Builder. Khi plugin chưa chạy, ASS3M mở thêm pane tracker trong terminal. Bạn vẫn có thể chạy `ass3m track` trong terminal.
 
-Bấm vào một dòng task để mở trang Task, xem thông tin Git, trạng thái các vai trò, hồ sơ theo giai đoạn, kết quả review kèm lý do và hoạt động gần đây. Bấm vào vai trò có pane đang mở để chuyển đến terminal tương ứng. Hồ sơ mở trong trình chỉnh sửa của Orca, tại worktree của task. Dùng **Open worktree** để chuyển thẳng đến worktree, hoặc **‹ Tracker** để quay về danh sách. Khi plugin còn chạy, chọn dự án thư mục **ASS3M** để trở lại trang đang xem. Trang Task dùng [ảnh đại diện Humation theo giấy phép MIT](plugins/mergecraft-tracker/assets/avatars/LICENSE.md).
+Bấm vào một dòng task để mở trang Task, xem thông tin Git, trạng thái các vai trò, hồ sơ theo giai đoạn, kết quả review kèm lý do và hoạt động gần đây. Bấm vào thẻ agent để chuyển đến terminal, hoặc mở worktree nếu agent đang dùng Orca Chat. Hồ sơ mở trong trình chỉnh sửa của Orca, tại worktree của task. Dùng **Open worktree** để chuyển thẳng đến worktree, hoặc **‹ Tracker** để quay về danh sách. Khi plugin còn chạy, chọn dự án thư mục **ASS3M** để trở lại trang đang xem. Trang Task dùng [ảnh đại diện Humation theo giấy phép MIT](plugins/mergecraft-tracker/assets/avatars/LICENSE.md).
 
-Bấm vào biểu tượng agent để chuyển đến pane tương ứng. Dùng **Next agent** trong Tracker hoặc lệnh **ASS3M: Jump to next agent that needs you** để lần lượt đến các agent đang cần bạn.
+Bấm vào biểu tượng agent để chuyển đến terminal, hoặc mở worktree nếu agent đang dùng Orca Chat. Dùng **Next agent** trong Tracker hoặc lệnh **ASS3M: Jump to next agent that needs you** để lần lượt đến các agent đang cần bạn.
 
 Bạn giao việc → Tech Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Code Reviewer** (hoặc Tech Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Claude, Codex và Antigravity do bạn tự chọn/chuyển trong Orca; ASS3M không chọn tài khoản.
 

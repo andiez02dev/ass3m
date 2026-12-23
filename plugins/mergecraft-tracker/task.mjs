@@ -44,9 +44,13 @@ export function taskModel(row, { plan = '', files = [], git = {}, events = [] } 
   }[result] ?? report?.reason ?? 'No review report found.'
   const changed = file => file && { name: file.name + ' changed', at: file.at }
 
+  const focusFor = terminalId => terminalId ? { terminalId } : row.id ? { workspaceId: row.id } : null
   const waitingAgents = ownerItems([row])[0]?.agents ?? []
-  const waits = waitingAgents.map(agent => ({ text: roleName(agent.role) + ' · ' + agent.label,
-    source: 'Orca agent status', terminalId: agent.terminalId ?? null, since: timestamp(agent.since) }))
+  const waits = waitingAgents.map(agent => {
+    const name = roleName(agent.role)
+    return { name, text: name + ' · ' + agent.label, source: 'Orca agent status', since: timestamp(agent.since),
+      focus: focusFor(agent.terminalId), sessionId: agent.sessionId ?? null }
+  })
   if (row.owner) waits.unshift({ text: row.next?.split(' — ').slice(1).join(' — ') || 'Owner',
     source: 'plan.md · Next: Owner', file: planFile?.name ?? null })
 
@@ -97,7 +101,8 @@ export function taskModel(row, { plan = '', files = [], git = {}, events = [] } 
   const available = (row.agents ?? row.lastAgents ?? []).map(agent => ({
     role: agent.role ?? null, title: agent.title ?? null, cli: agent.cli ?? null,
     state: agent.state ?? null, label: agent.label ?? null, since: timestamp(agent.since),
-    terminalId: row.agents ? agent.terminalId ?? null : null
+    terminalId: row.agents ? agent.terminalId ?? null : null, sessionId: agent.sessionId ?? null,
+    focus: row.agents ? focusFor(agent.terminalId) : null
   }))
   return {
     workspaceId: row.id ?? null, projectId: row.projectId ?? null, title: row.title ?? row.name ?? null,
@@ -114,7 +119,7 @@ export function taskModel(row, { plan = '', files = [], git = {}, events = [] } 
       const agent = available.filter(agent => paneRole(agent.title) === role)
         .sort((a, b) => urgency.indexOf(a.state) - urgency.indexOf(b.state))[0]
       if (agent) return agent
-      return { role, state: 'off', label: row.agents === null ? 'Status unavailable' : 'Not open',
+      return { role, state: 'off', label: row.agents === null ? 'Status unavailable' : 'Not open', focus: null,
         record: lastRecord[role]?.name ?? null }
     }),
     otherAgents: available.filter(agent => paneRole(agent.title) === 'agent'),

@@ -1443,6 +1443,8 @@ test('Task requests keep a current page and open only safe records in the same t
   let opened = []
   let posts = 0
   let scans = 0
+  let agentsUnavailable = false
+  const agentActions = []
   const panels = new Map()
   const commands = new Map()
   const events = new Map()
@@ -1454,13 +1456,21 @@ test('Task requests keep a current page and open only safe records in the same t
         case 'workspace.list': scans++; return { workspaces }
         case 'workspace.readContext': return { workspaceId: 'ass3m' }
         case 'project.list': return { projects: [{ id: 'repo', kind: 'git', hostId: 'local', path: repo }] }
-        case 'agents.list': return { agents: [
-          { terminalId: 'lead', agent: 'claude', title: 'Lead · Task', state: 'working', stateStartedAt: 1 },
-          { terminalId: null, sessionId: 'codex-session', agent: 'codex', title: null, state: 'done', stateStartedAt: 2 },
-          { terminalId: null, sessionId: 'claude-session', agent: 'claude', title: null, state: 'working', stateStartedAt: 3 }
-        ] }
+        case 'agents.list':
+          if (agentsUnavailable) throw new Error('Unavailable')
+          return { agents: [
+            { terminalId: 'lead', agent: 'claude', title: 'Lead · Task', state: 'working', stateStartedAt: 1 },
+            { terminalId: null, sessionId: 'codex-session', agent: 'codex', title: null, state: 'done', stateStartedAt: 2 },
+            { terminalId: null, sessionId: 'codex-waiting', agent: 'codex', title: null, state: 'waiting', stateStartedAt: 3 },
+            { terminalId: null, sessionId: 'claude-session', agent: 'claude', title: null, state: 'working', stateStartedAt: 4 }
+          ] }
         case 'statusBar.update': return
-        case 'workspace.open': assert.equal(input.workspaceId, 'task'); await afterOpen?.(); return { opened: canOpen }
+        case 'terminal.focus': agentActions.push([method, input]); return { focused: true }
+        case 'workspace.open':
+          agentActions.push([method, input])
+          assert.equal(input.workspaceId, 'task')
+          await afterOpen?.()
+          return { opened: canOpen }
         case 'editor.open': opened.push(input); return { opened: true }
         default: assert.fail(method)
       }
@@ -1516,8 +1526,26 @@ test('Task requests keep a current page and open only safe records in the same t
   assert.equal(get().task.stages.build.summary, '1 commit since base')
   assert.equal(get().task.roles[0].cli, 'claude')
   assert.deepEqual(get().task.otherAgents.map(agent => [agent.cli, agent.terminalId]), [
-    ['codex', null], ['claude', null]
+    ['codex', null], ['codex', null], ['claude', null]
   ])
+  const [firstChat, secondChat] = get().task.otherAgents
+  assert.deepEqual([firstChat.sessionId, secondChat.sessionId], ['codex-session', 'codex-waiting'])
+  agentActions.length = 0
+  for (const agent of [get().task.roles[0], firstChat, secondChat, get().task.waits[0]]) {
+    assert.deepEqual(await focus(agent.focus), { ok: true })
+  }
+  assert.deepEqual(agentActions, [
+    ['terminal.focus', { terminalId: 'lead' }],
+    ['workspace.open', input], ['workspace.open', input], ['workspace.open', input]
+  ])
+  agentsUnavailable = true
+  const stale = (await get({ refresh: true })).task
+  assert.equal(stale.agentStatusUnavailable, true)
+  assert.equal(stale.roles[0].focus, null)
+  assert.ok(stale.otherAgents.every(agent => agent.focus === null))
+  assert.deepEqual(stale.waits, [])
+  agentsUnavailable = false
+  await get({ refresh: true })
   const event = { workspaceId: 'host-id', workspaceListId: 'task', terminalId: 'lead',
     title: 'Lead · Task', state: 'working', receivedAt: Date.now() + 1000 }
   const changed = events.get('agent.status.changed')

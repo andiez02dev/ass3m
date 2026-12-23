@@ -29,7 +29,7 @@ export function rowAgents(list, outcomes) {
     const event = outcomes.get(a.terminalId)
     const state = paneState(a.state, event?.state === 'done' ? event.outcome : null)
     return { terminalId: a.terminalId, role: paneRole(a.title, a.agent), title: a.title,
-      state, label: labels[state], since: a.stateStartedAt }
+      state, label: labels[state], since: a.stateStartedAt, ...(a.sessionId ? { sessionId: a.sessionId } : {}) }
   }).sort((a, b) => rank(a.role) - rank(b.role) || (a.title ?? '').localeCompare(b.title ?? ''))
 }
 

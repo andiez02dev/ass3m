@@ -6,8 +6,22 @@ import { button, element, icon } from './tracker-page.js'
 const svgNs = 'http://www.w3.org/2000/svg'
 const activeStates = ['working', 'needs', 'failed']
 
+function agentButton(agent, name, run, key, className, ...children) {
+  const { focus } = agent
+  if (!focus) return element('div', className, ...children)
+  const terminal = Boolean(focus.terminalId)
+  const label = terminal ? 'Focus ' + name : 'Open worktree of ' + name
+  const control = button(label, () => run('tracker.focus', focus), { className, key, iconOnly: true })
+  if (children.length) control.append(...children.filter(Boolean))
+  else control.append(icon(terminal ? UI_ICONS.terminal : UI_ICONS.open, 13), terminal ? 'Focus' : 'Open worktree')
+  return control
+}
+
+const agentKey = (agent, index) => agent.focus?.terminalId ? 'terminal:' + agent.focus.terminalId
+  : agent.sessionId ? 'session:' + agent.sessionId : 'position:' + index
+
 function roleCard(agent, run, compact) {
-  const { role, state, terminalId } = agent
+  const { role, state, focus } = agent
   const name = roleName(role)
   const avatar = element('span', 'avatar', element('span', 'dot'))
   if (compact) {
@@ -20,40 +34,31 @@ function roleCard(agent, run, compact) {
     image.width = image.height = 48
     avatar.prepend(image)
   }
-  const card = element(terminalId ? 'button' : 'div', compact ? 'task-party' : 'task-role',
+  const card = agentButton(agent, name, run, (compact ? 'party:' : 'role:') + role,
+    compact ? 'task-party' : 'task-role',
     avatar, element('span', 'task-role-text',
       element('strong', '', name), element('span', 'task-role-state', agent.label),
       compact ? null : element('span', 'muted task-role-note',
         [agent.cli, relativeTime(agent.since), agent.record && 'Last record · ' + agent.record]
           .filter(Boolean).join(' · '))),
-    terminalId && !compact ? icon(UI_ICONS.terminal, 13) : null)
+    focus && !compact ? icon(focus.terminalId ? UI_ICONS.terminal : UI_ICONS.open, 13) : null)
   card.dataset.role = role
   card.dataset.state = state
-  if (terminalId) {
-    card.type = 'button'
-    card.dataset.focusKey = (compact ? 'party:' : 'role:') + role
-    card.addEventListener('click', () => run('tracker.focus', { terminalId }))
-  }
   return card
 }
 
 function otherAgents(agents, run) {
   if (!agents.length) return null
   return element('div', 'task-other-agents',
-    element('p', 'muted', 'These panes have no ASS3M role in their titles.'),
-    element('div', 'task-role-grid', ...agents.map(agent => {
-      const { terminalId } = agent
-      const card = element(terminalId ? 'button' : 'div', 'task-role task-other-agent',
+    element('p', 'muted', 'These agents have no ASS3M role in their titles. Orca chats open the worktree.'),
+    element('div', 'task-role-grid', ...agents.map((agent, index) => {
+      const name = agent.cli || agent.role
+      const card = agentButton(agent, name, run, 'other-agent:' + agentKey(agent, index), 'task-role task-other-agent',
         element('span', 'avatar', icon(UI_ICONS.terminal, 16), element('span', 'dot')),
-        element('span', 'task-role-text', element('strong', '', agent.cli || agent.role),
+        element('span', 'task-role-text', element('strong', '', name),
           element('span', 'task-role-state', agent.label),
           element('span', 'muted task-role-note', [agent.title, relativeTime(agent.since)].filter(Boolean).join(' · '))))
       card.dataset.state = agent.state
-      if (terminalId) {
-        card.type = 'button'
-        card.dataset.focusKey = 'other-agent:' + terminalId
-        card.addEventListener('click', () => run('tracker.focus', { terminalId }))
-      }
       return card
     })))
 }
@@ -187,8 +192,7 @@ export function renderTask(task, actions, stageTab) {
         element('small', 'muted', [wait.source, relativeTime(wait.since)].filter(Boolean).join(' · '))),
       wait.file ? button('Open ' + wait.file, () => run('tracker.openFile', { ...workspace, name: wait.file }),
         { path: UI_ICONS.open, key: 'waiting:' + index })
-        : wait.terminalId ? button('Focus', () => run('tracker.focus', { terminalId: wait.terminalId }),
-          { path: UI_ICONS.terminal, key: 'waiting:' + index }) : null))) : null
+        : wait.focus ? agentButton(wait, wait.name, run, 'waiting-agent:' + agentKey(wait, index), 'btn sm') : null))) : null
   const facts = element('dl', 'task-facts', ...task.facts.map(([label, value]) => element('div', '',
     element('dt', 'muted', label), element('dd', label === 'Plan changed' ? '' : 'mono',
       (typeof value === 'number' ? relativeTime(value) : value) || '—'))))
