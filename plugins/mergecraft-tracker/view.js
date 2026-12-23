@@ -48,6 +48,11 @@ function render() {
     if (task) {
       const { page, disconnect } = renderTask(task, { run, selectStage }, stageTab)
       tracker.replaceChildren(page)
+      if (state.snapshot.note) {
+        const notice = element('p', 'notice', state.snapshot.note)
+        notice.setAttribute('role', 'status')
+        tracker.prepend(notice)
+      }
       disconnectDiagram = disconnect
     } else {
       tracker.replaceChildren(renderTracker(state, { render, run, openNew, refresh }))

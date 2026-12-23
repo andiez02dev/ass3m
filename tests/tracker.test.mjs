@@ -1625,3 +1625,117 @@ test('Task requests keep a current page and open only safe records in the same t
   workspaces = [workspace, base]
   assert.equal((await get({ refresh: true })).task ?? null, null, 'returning worktree does not reselect the task')
 })
+
+async function taskScanFixture(t) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-task-scan-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(deactivate)
+  const repo = join(root, 'repo')
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'pipe' })
+  await mkdir(repo)
+  git('init', '-qb', 'main')
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base', '--allow-empty')
+  const task = { id: 'task', name: 'Task', path: join(root, 'task'), projectId: 'repo', kind: 'worktree', hostId: 'local' }
+  const other = { ...task, id: 'other', path: join(root, 'other') }
+  for (const ws of [task, other]) git('worktree', 'add', '-qb', ws.id, ws.path)
+  const plan = join(task.path, '.flow', 'plan.md')
+  await mkdir(join(task.path, '.flow'))
+  await writeFile(plan, '# Task\nStatus: built\n')
+  const list = { workspaces: [task, other], truncated: false }
+  const state = { list, failList: false, agents: [] }
+  const requests = new Map()
+  const events = new Map()
+  await activate({
+    host: { async call(method) {
+      if (method === 'workspace.list') {
+        if (state.failList) throw new Error('temporary list failure')
+        return list
+      }
+      if (method === 'workspace.readContext') return state.selected ? { workspaceId: state.selected } : null
+      if (method === 'agents.list') return { agents: state.agents }
+      assert.equal(method, 'statusBar.update')
+      await state.beforeStatus?.()
+    } },
+    log() {},
+    panels: { handle: (name, handler) => requests.set(name, handler), post() {} },
+    events: { on: (name, handler) => events.set(name, handler) },
+    commands: { register() {} }
+  })
+  const get = requests.get('tracker.get')
+  return {
+    state, task, other, plan, get,
+    open: workspaceId => requests.get('tracker.task')({ workspaceId }),
+    refresh: () => get({ refresh: true }),
+    change: events.get('agent.status.changed')
+  }
+}
+
+test('Task refresh keeps the last details through incomplete scans and falls back on confirmed removal', async t => {
+  const { state, task, other, plan, get, open, refresh } = await taskScanFixture(t)
+  const list = state.list
+  assert.equal((await open(task.id)).ok, true)
+  const previous = get().task
+  const expectStale = async pattern => {
+    const snapshot = await refresh()
+    assert.deepEqual(snapshot.task, previous)
+    assert.match(snapshot.note, pattern)
+  }
+
+  state.failList = true
+  await expectStale(/workspace list unavailable/i)
+  state.failList = false
+  list.workspaces = [other]
+  list.truncated = true
+  await expectStale(/partial workspace list/i)
+
+  list.workspaces = [task, other]
+  list.truncated = false
+  await rename(plan, plan + '.saved')
+  await mkdir(plan)
+  await expectStale(/last known/i)
+  await rm(plan, { recursive: true })
+  await rename(plan + '.saved', plan)
+  await rename(join(task.path, '.git'), join(task.path, '.git.saved'))
+  await expectStale(/last known/i)
+  await rename(join(task.path, '.git.saved'), join(task.path, '.git'))
+
+  state.selected = task.id
+  state.beforeStatus = () => rename(join(task.path, '.git'), join(task.path, '.git.saved'))
+  await expectStale(/last known/i)
+  assert.ok(get().rows.some(row => row.id === task.id), 'the Task Git read can fail after a successful row scan')
+  state.beforeStatus = undefined
+  await rename(join(task.path, '.git.saved'), join(task.path, '.git'))
+
+  await writeFile(plan, '# Fresh Task\nStatus: building\n')
+  const recovered = await refresh()
+  assert.equal(recovered.task.title, 'Fresh Task')
+  assert.equal(recovered.note, '')
+
+  list.workspaces = [other]
+  assert.equal((await refresh()).task, null)
+  list.workspaces = [task, other]
+  assert.equal((await refresh()).task, null)
+})
+
+test('Task activity discards expired sessions and untracked workspaces while retaining still-open agents', async t => {
+  const { state, task, other, get, open, refresh, change } = await taskScanFixture(t)
+  state.agents = [{ terminalId: null, title: null, agent: 'codex', sessionId: 'live', state: 'working', stateStartedAt: 1 }]
+  assert.equal((await open(task.id)).ok, true)
+  const event = (workspaceId, sessionId, receivedAt) => change({ workspaceId, sessionId, receivedAt, state: 'working' })
+  await event(task.id, 'live', 1)
+  await event(task.id, 'recent-closed', 2)
+  await event(task.id, 'recent-closed', 3)
+  assert.equal(get().task.activity.filter(entry => entry.source === 'Agent').length, 2)
+  await Promise.all(Array.from({ length: 70 }, (_, i) => event(task.id, 'closed-' + i, i + 4)))
+  const recent = get().task.activity
+  await event(task.id, 'live', 80)
+  assert.deepEqual(get().task.activity, recent, 'the open agent keeps its state even after its activity row is evicted')
+  await event(task.id, 'recent-closed', 81)
+  assert.ok(get().task.activity.some(entry => entry.source === 'Agent' && entry.at === 81),
+    'an evicted session that is absent from the listing starts with no saved state')
+  await event(other.id, 'untracked', 82)
+  await mkdir(join(other.path, '.flow'))
+  await refresh()
+  assert.equal((await open(other.id)).ok, true)
+  assert.deepEqual(get().task.activity, [], 'a newly tracked workspace starts without events from before it was tracked')
+})
