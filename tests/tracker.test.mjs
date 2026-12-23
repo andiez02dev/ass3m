@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import activate, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
@@ -39,6 +39,92 @@ test('plan facts read header fields and require the exact Owner role', () => {
     assert.equal(planFacts(text).owner, false)
     assert.equal(planFacts(text).ticket, null)
   }
+})
+
+test('the shared editor link is created once, ignored by Git, and opened by exact argv', async t => {
+  const { ensureTabFile, openTab } = await import('../plugins/mergecraft-tracker/tab.mjs')
+  const repo = await realpath(await mkdtemp(join(tmpdir(), 'ass3m tab ')))
+  t.after(() => rm(repo, { recursive: true, force: true }))
+  const home = join(repo, 'test home')
+  await mkdir(home)
+  const env = { HOME: home, XDG_STATE_HOME: 'relative' }
+  execFileSync('git', ['init', '-q', repo])
+  const file = join(home, '.local/state/mergecraft/ASS3M/ASS3M Tracker')
+  const ignore = join(file, '../.gitignore')
+  const calls = []
+  const stub = async args => { calls.push(args) }
+  await Promise.all([openTab(stub, env), openTab(stub, env)])
+  assert.deepEqual(calls, Array(2).fill([
+    'plugin', 'open', 'local.mergecraft-tracker', '--editor', file, '--environment', 'local', '--json'
+  ]))
+  assert.equal(await ensureTabFile(env), file)
+  assert.equal(await readFile(file, 'utf8'), '')
+  assert.equal(await readFile(ignore, 'utf8'), '*\n')
+  assert.equal(execFileSync('git', ['-C', repo, 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }), '')
+  await assert.rejects(openTab(async () => {
+    throw Object.assign(new Error('CLI failed'), {
+      stdout: JSON.stringify({ ok: false, error: { message: 'No desktop window is open.' } })
+    })
+  }, env), /No desktop window is open/)
+  await rm(file)
+  await writeFile(ignore, 'different\n')
+  await assert.rejects(async () => ensureTabFile(env), /\.gitignore/)
+  assert.equal(await readFile(ignore, 'utf8'), 'different\n')
+  await assert.rejects(readFile(file), { code: 'ENOENT' })
+  await writeFile(ignore, '*\n')
+  const other = join(repo, 'outside')
+  await writeFile(other, '')
+  await link(other, file)
+  await assert.rejects(async () => ensureTabFile(env), /ASS3M Tracker/)
+  await rm(file)
+  await mkdir(file)
+  await assert.rejects(async () => ensureTabFile(env), /ASS3M Tracker/)
+  const state = join(home, 'state')
+  await mkdir(state)
+  const outside = join(home, 'outside')
+  await mkdir(outside)
+  await symlink(outside, join(state, 'mergecraft'))
+  await assert.rejects(async () => ensureTabFile({ HOME: home, XDG_STATE_HOME: state }), /mergecraft/)
+  await assert.rejects(readFile(join(outside, 'ASS3M/.gitignore')), { code: 'ENOENT' })
+  await rm(join(state, 'mergecraft'))
+  await mkdir(join(state, 'mergecraft'))
+  await symlink(outside, join(state, 'mergecraft/ASS3M'))
+  await assert.rejects(async () => ensureTabFile({ HOME: home, XDG_STATE_HOME: state }), /ASS3M/)
+  await assert.rejects(readFile(join(outside, '.gitignore')), { code: 'ENOENT' })
+})
+
+test('the tab palette command and panel request share the same isolated opener', async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'tracker opener ')))
+  const previous = { HOME: process.env.HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME }
+  process.env.HOME = home
+  delete process.env.XDG_STATE_HOME
+  t.after(async () => {
+    deactivate()
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await rm(home, { recursive: true, force: true })
+  })
+  const requests = new Map(), commands = new Map(), calls = []
+  let fail = false
+  await activate({
+    host: { call: async method => method === 'workspace.list' ? { workspaces: [] } : null },
+    commands: { register: (name, fn) => commands.set(name, fn) },
+    panels: { handle: (name, fn) => requests.set(name, fn), post() {} },
+    events: { on() {} }, log() {}
+  }, async args => {
+    calls.push(args)
+    if (fail) throw new Error('Editor unavailable')
+  })
+  assert.equal(await commands.get('tracker.openTab')(), undefined)
+  assert.deepEqual(await requests.get('tracker.openTab')(), { ok: true })
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[0], calls[1])
+  assert.equal(calls[0][4], join(home, '.local/state/mergecraft/ASS3M/ASS3M Tracker'))
+  fail = true
+  assert.equal(await commands.get('tracker.openTab')(), 'Editor unavailable')
+  assert.deepEqual(await requests.get('tracker.openTab')(), { ok: false, message: 'Editor unavailable' })
 })
 
 test('one phase per local worktree, including selection from a second layout', async t => {
@@ -187,7 +273,7 @@ test('one phase per local worktree, including selection from a second layout', a
     if (oldState === undefined) delete process.env.XDG_STATE_HOME
     else process.env.XDG_STATE_HOME = oldState
   })
-  rows.push({ id: 'tab', kind: 'folder', hostId: 'local', path: tabPath })
+  rows.push({ id: 'tab', kind: 'folder', hostId: null, path: tabPath })
   selected = 'tab'
   await Promise.all([refresh({ context: { workspaceId: 'b' } }), refresh({ context: { workspaceId: 'tab' } })])
   assert.equal(snapshot().projectId, null)

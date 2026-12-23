@@ -1,13 +1,11 @@
-import { execFile } from 'node:child_process'
 import { realpath } from 'node:fs/promises'
-import { homedir } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
+import { basename, isAbsolute, resolve } from 'node:path'
 import { latestReview, progress, reviewPhase, testerResult } from './flow.mjs'
 import { classify } from './checkout.mjs'
 import { registerActions, safePlan } from './actions.mjs'
 import { attentionQueue, counts, nextTarget, rowAgents, statusItem } from './agents.mjs'
 import { ownerItems, stageFor } from './stages.mjs'
+import { openTab, runOrca, tabFolder } from './tab.mjs'
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 const phaseLabel = {
@@ -15,10 +13,9 @@ const phaseLabel = {
   'review-pass': 'Review passed', 'review-outdated': 'Review outdated', 'review-unverified': 'Review unverified',
   'no plan': 'No plan', unavailable: 'Unavailable', unknown: 'Unknown'
 }
-const run = promisify(execFile)
 let timer
 
-export default async function activate(orca) {
+export default async function activate(orca, runCli = runOrca) {
   let snapshot = { rows: [], note: 'Loading worktrees…' }
   const classifications = new Map()
   const outcomes = new Map()
@@ -44,12 +41,11 @@ export default async function activate(orca) {
       const [list, context] = await Promise.all([
         orca.host.call('workspace.list'), orca.host.call('workspace.readContext')
       ])
-      const state = process.env.XDG_STATE_HOME || ''
-      const folder = join(isAbsolute(state) ? state : join(homedir(), '.local/state'), 'mergecraft', 'ASS3M')
+      const folder = tabFolder()
       const activeId = context?.workspaceId ?? null
       for (const id of [activeId, ...recentSelections.reverse()]) {
         const workspace = list.workspaces.find(ws => ws.id === id)
-        if (workspace?.kind === 'folder' && workspace.hostId === 'local' &&
+        if (workspace?.kind === 'folder' && (workspace.hostId === 'local' || workspace.hostId === null) &&
             (workspace.path === folder || workspace.path === await realpath(folder).catch(() => null))) continue
         if (id && !workspace && list.truncated) continue
         const local = workspace?.kind === 'worktree' && workspace.hostId === 'local'
@@ -217,6 +213,18 @@ export default async function activate(orca) {
   }
 
   registerActions(orca)
+  async function showTab() {
+    try {
+      await openTab(runCli)
+      return { ok: true }
+    } catch (error) {
+      const message = error.message || String(error)
+      orca.log('tracker.openTab: ' + message)
+      return { ok: false, message }
+    }
+  }
+  orca.panels.handle('tracker.openTab', showTab)
+  orca.commands.register('tracker.openTab', async () => (await showTab()).message)
   orca.panels.handle('tracker.get', () => snapshot)
   orca.panels.handle('tracker.focus', focusAgent)
   orca.panels.handle('tracker.next', focusNext)
@@ -227,12 +235,7 @@ export default async function activate(orca) {
     return result.message
   })
   orca.commands.register('tracker.open', async () => {
-    // Orca 1.4.311 exposes opening a named plugin panel through its CLI.
-    const cli = process.env.ORCA_CLI_COMMAND || (process.platform === 'darwin' && process.resourcesPath
-      ? join(process.resourcesPath, 'bin', 'orca') : process.platform === 'linux' ? 'orca-ide' : 'orca')
-    await run(cli,
-      ['plugin', 'open', 'local.mergecraft-tracker', '--panel', 'tracker', '--environment', 'local', '--json'],
-      { timeout: 10000 })
+    await runCli(['plugin', 'open', 'local.mergecraft-tracker', '--panel', 'tracker', '--environment', 'local', '--json'])
   })
   orca.events.on('workspace.changed', event => {
     if (event && Object.hasOwn(event, 'context')) selectionEvents.push(event.context?.workspaceId ?? null)
