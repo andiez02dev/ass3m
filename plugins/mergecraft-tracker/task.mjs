@@ -53,8 +53,13 @@ export function taskModel(row, { plan = '', files = [], git = {}, events = [] } 
   const planSummary = [acceptance.length ? countLabel(acceptance.length, 'acceptance row') : '', checkFile && 'Plan check present']
     .filter(Boolean).join(' · ')
   const commitCount = Number.isFinite(git.commitCount) ? git.commitCount : null
+  const dispatches = facts.dispatch?.match(/\bctx_[a-z0-9]+\b/g) ?? []
+  const earlier = dispatches.length - 1
+  const dispatchSummary = dispatches.length
+    ? 'Dispatch ' + dispatches.at(-1) + (earlier ? ' +' + earlier + ' earlier' : '')
+    : ''
   const buildSummary = [commitCount !== null ? countLabel(commitCount, 'commit') + ' since base' : '',
-    facts.dispatch && 'Dispatch ' + facts.dispatch].filter(Boolean).join(' · ')
+    dispatchSummary].filter(Boolean).join(' · ')
   const logSummary = buildCount ? countLabel(buildCount, 'build log entry', 'build log entries') +
     (lastChecked && git.head ? (lastChecked === git.head ? ' · last on HEAD' : ' · last on another commit') : '') : null
   const qaSummary = tests[0] ? tests[0].name + ' · ' + (row.tester || 'Unverified') : null

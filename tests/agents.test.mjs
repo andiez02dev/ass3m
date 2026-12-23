@@ -205,6 +205,22 @@ test('Task model describes live roles, records and the most recent activity from
   assert.equal(model.activity.find(event => event.name === 'build-notes.md').text, 'changed')
 })
 
+test('Task Build summarizes dispatch IDs and preserves the full detail', async () => {
+  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const first = 'ctx_0123456789ab (task task_0, run run_0), Builder terminal term_0'
+  const second = 'ctx_abcdef012345 (task task_1), same Builder terminal'
+  for (const [dispatch, expected] of [
+    ['none', '1 commit since base'],
+    [first, '1 commit since base · Dispatch ctx_0123456789ab'],
+    [first + '; r2: ' + second, '1 commit since base · Dispatch ctx_abcdef012345 +1 earlier'],
+    ['Awaiting Builder confirmation', '1 commit since base']
+  ]) {
+    const model = taskModel({ stage: 'build' }, { plan: 'Dispatch: ' + dispatch, git: { commitCount: 1 } })
+    assert.equal(model.stages.build.summary, expected)
+    assert.equal(new Map(model.stages.build.facts).get('Builder dispatch'), dispatch)
+  }
+})
+
 test('Task model keeps every pane without an ASS3M role title, including duplicate CLI names', async () => {
   const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
   const codex = { role: 'codex', title: null, terminalId: 'pane-1', cli: 'codex', state: 'working', label: 'Working', since: 1 }
