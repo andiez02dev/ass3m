@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import activate, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
 import { latestReview, planFacts } from '../plugins/mergecraft-tracker/flow.mjs'
-import { reviewReport, stageFor } from '../plugins/mergecraft-tracker/stages.mjs'
+import { reviewReport, stageFor, trackerModel } from '../plugins/mergecraft-tracker/stages.mjs'
 
 const fixtureHome = await mkdtemp(join(tmpdir(), 'mergecraft-fixture-home-'))
 after(() => rm(fixtureHome, { recursive: true, force: true }))
@@ -186,6 +186,11 @@ test('one phase per local worktree, including selection from a second layout', a
   })
   const names = () => snapshot().rows.map(row => row.name)
   const current = () => snapshot().rows.find(row => row.selected)
+  const visible = scope => trackerModel(snapshot(), scope).groups.map(group =>
+    [group.id, group.rows.map(row => row.id)])
+  const allGroups = [['r1', ['a', 'c']], ['r2', ['b']]]
+  assert.deepEqual(visible(null), [['r1', ['a', 'c']]])
+  assert.deepEqual(visible('all'), allGroups)
   const order = ['a', 'b', 'c']
   async function select(id, projectId, currentName) {
     selected = id
@@ -259,13 +264,18 @@ test('one phase per local worktree, including selection from a second layout', a
   await tick()
   assert.equal(status, 'ASS3M')
   await select('r2', 'r2')
+  assert.deepEqual(visible(null), [['r2', ['b']]])
+  assert.deepEqual(visible('all'), allGroups, 'same-name repositories and worktree order stay stable after selection')
   await select('r3', 'r3')
   assert.equal(snapshot().lastSelected.projectId, 'r3', 'a repo without tasks remains the default scope')
+  assert.deepEqual(visible(null), [])
+  assert.deepEqual(visible('all'), allGroups)
   await select(null, null)
   await select('ambiguous', null)
   assert.equal(snapshot().lastSelected.projectId, null)
   await select('remote', null)
   assert.equal(snapshot().lastSelected.projectId, null)
+  assert.deepEqual(visible(null), allGroups, 'a remote selection falls back to All worktrees')
   const tabPath = join(fixtureHome, '.local/state/mergecraft/ASS3M')
   const oldState = process.env.XDG_STATE_HOME
   delete process.env.XDG_STATE_HOME
@@ -516,6 +526,15 @@ test('live agent status and focus span tracked worktrees in different repositori
   assert.equal(snapshot().rows[0].agents, null)
   assert.equal(snapshot().rows[1].agents[0].label, 'Done')
   assert.equal(snapshot().agents.unavailable, true)
+  const byTask = new Map(trackerModel(snapshot(), 'all').groups.flatMap(group => group.rows).map(row => [row.id, row]))
+  assert.deepEqual(byTask.get('one').roles.map(role => [role.label, role.focus]), [
+    ['Needs you', { terminalId: 'wait' }], ['Failed', { terminalId: 'failed' }]
+  ], 'partial agent status keeps last known badges')
+  assert.deepEqual(await focus(byTask.get('one').roles[0].focus), {
+    ok: false, tone: 'neutral', message: 'That agent is no longer available.'
+  })
+  assert.deepEqual(byTask.get('two').roles[0].focus, { workspaceId: 'two' })
+  assert.deepEqual(await focus(byTask.get('two').roles[0].focus), { ok: true })
   unavailable = null
   await tick()
   assert.equal(snapshot().rows[0].agents[1].label, 'Failed', 'a failed list does not erase a known outcome')
@@ -1349,6 +1368,24 @@ test('Task requests keep a current page and open only safe records in the same t
   const input = { workspaceId: 'task' }
   assert.equal(get().task ?? null, null)
   assert.equal((await task({ workspaceId: 'repo' })).ok, false)
+  const [listRow] = trackerModel(get(), 'all').groups.flatMap(group => group.rows)
+  const focus = panels.get('tracker.focus')
+  const action = panels.get('tracker.action')
+  assert.deepEqual(listRow.open, input)
+  assert.deepEqual(listRow.plan, { ...input, kind: 'plan', projectId: 'repo' })
+  assert.deepEqual(listRow.layout, { ...input, kind: 'layout', projectId: 'repo' })
+  canOpen = false
+  assert.deepEqual(await focus(listRow.open), {
+    ok: false, tone: 'neutral', message: 'Orca did not open that worktree. Try again.'
+  })
+  assert.deepEqual(await action(listRow.plan), {
+    ok: false, tone: 'danger', message: 'Orca could not open this worktree.'
+  })
+  canOpen = true
+  assert.deepEqual(await focus(listRow.open), { ok: true })
+  assert.deepEqual(await action(listRow.plan), { ok: true })
+  assert.deepEqual(opened.splice(0), [{ ...input, path: '.flow/plan.md' }])
+  assert.equal(get().task ?? null, null, 'the explicit workspace action leaves the current page alone')
   const before = posts
   assert.equal((await task(input)).ok, true)
   assert.ok(posts > before)
