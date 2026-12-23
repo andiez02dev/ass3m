@@ -162,7 +162,9 @@ function taskRow(row, run) {
   next.title = row.next ?? ''
   const result = element('article', row.waiting ? 'trow needs' : 'trow',
     element('div', 'c-name', title,
-      element('div', 'tsub', name, row.lastSelected ? element('span', 'here', 'last selected') : null,
+      element('div', 'tsub', name,
+        row.linked === false ? element('span', 'here', 'Primary checkout') : null,
+        row.lastSelected ? element('span', 'here', 'last selected') : null,
         row.base ? element('span', 'here', 'base') : null)),
     stageCell(row), rolesCell(row, run), next, reports(row),
     element('div', 'acts',

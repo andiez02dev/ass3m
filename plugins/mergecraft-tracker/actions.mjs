@@ -66,6 +66,11 @@ export async function safePlan(root) {
   return Boolean(await safeFlowFile(root, 'plan.md'))
 }
 
+export async function trackedCheckout(checkout) {
+  return checkout.linked || checkout.branch.startsWith('feature/') ||
+    (checkout.branch !== '' && await safePlan(checkout.root))
+}
+
 async function localRoot(path) {
   if (typeof path !== 'string' || !isAbsolute(path) || /^[\\/]{2}|[\x00-\x1f]/.test(path)) return null
   return realpath(path).catch(() => null)
@@ -179,10 +184,10 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
         const current = await actionTarget(host, input)
         return !signal?.aborted && current?.path === target.path &&
           current.repo === target.repo && current.linked === target.linked &&
-          (kind !== 'plan' || current.linked || current.branch.startsWith('feature/'))
+          (kind !== 'plan' || await trackedCheckout(current))
       }
       if (kind === 'plan') {
-        if ((!target.linked && !target.branch.startsWith('feature/')) || !await safePlan(target.path)) {
+        if (!await trackedCheckout(target) || !await safePlan(target.path)) {
           return refused('Plan unavailable for this worktree.')
         }
         if (signal?.aborted) return refused(stale)

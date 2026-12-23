@@ -176,6 +176,7 @@ export function renderTask(task, actions, stageTab) {
   stageBadge.dataset.stage = task.stage
   const badges = element('div', 'task-badges',
     task.ticket ? element('span', 'task-badge mono', task.ticket) : null, stageBadge,
+    task.linked === false ? element('span', 'task-badge', 'Primary checkout') : null,
     task.round ? element('span', 'task-badge', 'Round ' + task.round) : null,
     task.waits.length ? element('span', 'task-badge warn-text',
       task.waits.length === 1 ? '1 needs you' : task.waits.length + ' need you') : null)

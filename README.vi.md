@@ -145,6 +145,8 @@ Mặc định mở **một tab: Tech Lead bên trái, Builder (mặc định là
 
 Bấm **ASS3M** trên thanh trạng thái hoặc chọn **Open ASS3M Tracker** trong bảng lệnh của Orca để mở tab **ASS3M Tracker** trong dự án thư mục **ASS3M**. Tracker mặc định hiển thị repo được chọn gần nhất và liệt kê các task đang cần bạn ở tất cả repo. Chọn **All worktrees** để xem task ở các repo khác, hoặc **New** để tạo task trong một repo Git cục bộ. Khi nâng cấp plugin, hãy xem phần đóng góp của plugin và phê duyệt dấu vân tay mới nếu Orca yêu cầu. [Hướng dẫn bật ASS3M Tracker](README.md#optional-orca-tracker).
 
+Khi bản checkout chính của repo có tệp `.flow/plan.md` an toàn trên một nhánh có tên, Tracker hiển thị nhãn **Primary checkout** cho bản đó và **Layout** vẫn chỉ dùng được với worktree liên kết.
+
 Khi Orca báo plugin ở trạng thái running hoặc idle, `ass3m new` và `ass3m open` chỉ mở hai pane Tech Lead và Builder. Khi plugin chưa chạy, ASS3M mở thêm pane tracker trong terminal. Bạn vẫn có thể chạy `ass3m track` trong terminal.
 
 Bấm vào một dòng task để mở trang Task, xem thông tin Git, trạng thái các vai trò, hồ sơ theo giai đoạn, kết quả review kèm lý do và hoạt động gần đây. Bấm vào thẻ agent để chuyển đến terminal, hoặc mở worktree nếu agent đang dùng Orca Chat. Hồ sơ mở trong trình chỉnh sửa của Orca, tại worktree của task. Dùng **Open worktree** để chuyển thẳng đến worktree, hoặc **‹ Tracker** để quay về danh sách. Khi plugin còn chạy, chọn dự án thư mục **ASS3M** để trở lại trang đang xem. Trang Task dùng [ảnh đại diện Humation theo giấy phép MIT](plugins/mergecraft-tracker/assets/avatars/LICENSE.md).
