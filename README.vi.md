@@ -147,6 +147,8 @@ Mặc định mở **một tab: Tech Lead bên trái, Builder (mặc định là
 
 Nếu bật [ASS3M Tracker](README.md#optional-orca-tracker), bấm **ASS3M** trên thanh trạng thái để mở bảng tiến độ bên phải. Khi Orca báo plugin ở trạng thái running hoặc idle, `ass3m new` và `ass3m open` chỉ mở hai pane Tech Lead và Builder. Khi plugin chưa chạy, ASS3M tự mở pane tracker như cũ. Bạn vẫn có thể chạy `ass3m track` trong terminal.
 
+Bấm **Full view** trong bảng hoặc chọn **ASS3M: Open full-width Tracker** trong bảng lệnh của Orca để mở tab **ASS3M Tracker** trong dự án thư mục **ASS3M**. Tab mặc định hiển thị repo được chọn gần nhất và liệt kê các task đang cần bạn ở tất cả repo. Chọn **All worktrees** để xem task ở các repo khác, hoặc chọn **New** để tạo task trong một repo Git cục bộ. Khi nâng cấp plugin, hãy xem quyền của trình chỉnh sửa và phê duyệt dấu vân tay mới nếu Orca yêu cầu.
+
 Tracker hiển thị trạng thái trực tiếp của từng agent trong worktree, cùng thanh **Agents** có thể thu gọn và mở rộng để xem các agent đang hoạt động trong khi nút **Next** luôn hiện. Bấm vào tên worktree để mở worktree đó, bấm vào chip agent để chuyển đến pane tương ứng, hoặc bấm **Next** để lần lượt đến các agent đang cần bạn.
 
 Bạn giao việc → Tech Lead lập plan → giao việc vào pane Builder có sẵn trong cùng tab → nhận kết quả/kiểm tra → **hỏi bạn trước khi tạo Code Reviewer** (hoặc Tech Lead tự review nếu thay đổi nhỏ, ít rủi ro). Không push/merge nếu bạn chưa giao. Tài khoản Claude, Codex và Antigravity do bạn tự chọn/chuyển trong Orca; ASS3M không chọn tài khoản.
@@ -215,7 +217,11 @@ Muốn ghi đè riêng một vai trò mà không sửa `models.conf`, đặt bi�
 
 Lệnh gỡ giữ lại các bản chép đã sửa, các mục từ bản cài cũ chưa xác định được quyền quản lý và các chỉ dẫn mà liên kết cá nhân đang trỏ tới. Khi có xung đột, lệnh in đường dẫn và trả mã thoát khác 0. Nếu bản checkout đã bị di chuyển hoặc xóa, dùng một bản checkout tương thích và giữ thư mục `~/.mergecraft-install/` để xác định các mục đã cài và phục hồi khi cần. Nếu thao tác bị gián đoạn, chạy lại cùng lệnh. Nếu lệnh báo một mục đã thay đổi, hãy kiểm tra các đường dẫn hiện tại, bản tạm và bản sao lưu được nêu trước khi di chuyển tệp.
 
-Nếu đã nạp Tracker, gỡ plugin bằng `orca plugin dev unload local.mergecraft-tracker --json`.
+Để gỡ Tracker, thực hiện các bước sau.
+
+1. Gỡ plugin bằng `orca plugin dev unload local.mergecraft-tracker --json`.
+2. Nếu đã mở giao diện toàn màn hình, xóa dự án thư mục **ASS3M** trong Orca.
+3. Xóa thư mục `<state>/mergecraft/ASS3M` do plugin tạo, gồm `.gitignore` và tệp rỗng `ASS3M Tracker`. Thư mục trạng thái là `$XDG_STATE_HOME` nếu biến này chứa đường dẫn tuyệt đối, hoặc `$HOME/.local/state` trong các trường hợp còn lại.
 
 Với cách cài mặc định bằng link, các vị trí cài trỏ thẳng vào repo, nên quay lại phiên bản trước chỉ cần `git checkout` hoặc `git revert` trong repo. Cài bằng `--copy` thì chạy lại `./install.sh --copy` sau khi quay lại.
 

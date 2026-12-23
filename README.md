@@ -147,7 +147,7 @@ To roll back an in-place link upgrade, check for local edits and return the sour
 
 Uninstall keeps edited copies, unverified entries from previous installers, and instructions needed by personal links. Conflicts print the affected paths and return a nonzero exit code. If the checkout moved or was deleted, use a compatible checkout and retain `~/.mergecraft-install/` for ownership and recovery. After interruption retry the same command. If it reports a changed entry, inspect the named live, staged and backup paths before moving anything.
 
-If you loaded the optional Tracker, unload it with `orca plugin dev unload local.mergecraft-tracker --json`.
+If you loaded the optional Tracker, follow the [Tracker removal steps](#remove-the-tracker).
 
 ## Commands
 `ass3m` works in any repo registered in Orca. The repo comes from `-r <name|path>` or the current directory. The `mergecraft` compatibility alias accepts the same commands.
@@ -179,6 +179,8 @@ Claude/Codex/Antigravity accounts are chosen by you in Orca; the flow never pick
 
 Click **ASS3M** in the status bar to see the selected worktree’s phase and open the right-sidebar tracker. The panel lists linked ASS3M worktrees for the selected repository, in stable alphabetical order. The selected worktree is highlighted in place. Selecting a primary checkout shows its repository’s linked worktrees. Choose **All worktrees** for the cross-repository list, including from Home. Each row shows the worktree name, plan phase and tester status. Click a worktree name to open it. **Passed** (status bar: **Review passed**) requires a PASS in that worktree’s review file for its full current commit SHA. Selection changes refresh immediately. Edits made outside Orca appear on the next 15-second refresh. The tracker reads the first 16 KiB of each plan. Git identifies linked worktrees by their separate Git and common directories.
 
+Click **Full view** in the panel or choose **ASS3M: Open full-width Tracker** in Orca’s command palette. Both open the **ASS3M Tracker** editor tab in its own **ASS3M** folder project. The tab starts with the repository you last selected in Orca and lists tasks that need you across repositories. Use **All worktrees** to see the other repositories, or **New** to create a task in a local Git repository. Click a task title to open its worktree.
+
 Each tracked worktree shows its agents’ live status. Click an agent chip to focus its terminal. The status bar counts agents that are waiting, blocked or failed across all tracked worktrees. A collapsible **Agents** bar summarizes active counts and expands to list agents that need attention or are working, while **Next** stays visible on the bar. Use **Next** or **ASS3M: Jump to next agent that needs you** in the Command Palette to cycle through panes that need you. Waiting and blocked agents come first, followed by failed agents, oldest first within each group. Finished agents appear as **Done** chips.
 
 From the checkout you intend to keep, with Orca 1.4.312 or newer:
@@ -192,7 +194,13 @@ If plugins are off, turn them on in Orca Settings → Plugins first. Inspect the
 
 With a local Git worktree selected, use **New** to enter a task name and an optional base branch. **Create and open layout** runs the installed `ass3m new` in that repository. **Layout** runs `ass3m open` for the selected linked worktree, and **Plan** opens its existing `.flow/plan.md` in Orca. If a launch may have partially completed, check Orca for the worktree and its terminals before continuing from a terminal.
 
-When your installed launcher includes this change, `ass3m new` and `ass3m open` use two panes while Orca reports the tracker running or idle. An absent, disabled or unavailable tracker gets the usual terminal pane. Use `ass3m track` at any time. To refresh an existing development Tracker after upgrading, run `orca plugin dev reload plugins/mergecraft-tracker --json` and review the requested permissions if Orca asks you to approve the new fingerprint. To remove the local plugin, run `orca plugin dev unload local.mergecraft-tracker --json`.
+When your installed launcher includes this change, `ass3m new` and `ass3m open` use two panes while Orca reports the tracker running or idle. An absent, disabled or unavailable tracker gets the usual terminal pane. Use `ass3m track` at any time. To refresh an existing development Tracker after upgrading, run `orca plugin dev reload plugins/mergecraft-tracker --json`. Review the editor contribution and approve the new fingerprint when Orca requests it.
+
+### Remove the Tracker
+
+1. Unload the development plugin with `orca plugin dev unload local.mergecraft-tracker --json`.
+2. If you opened the full view, remove the **ASS3M** folder project in Orca.
+3. Delete the generated folder `<state>/mergecraft/ASS3M`, which contains `.gitignore` and the empty `ASS3M Tracker` file. The state directory is `$XDG_STATE_HOME` when set to an absolute path, otherwise `$HOME/.local/state`.
 
 ## Extend
 - **Skill**: add `skills/<name>/` with `SKILL.md` (frontmatter `name: <name>` and a `description`) and `agents/openai.yaml` with its Codex policy (`allow_implicit_invocation: true` so Codex may load it whenever it fits, which every bundled skill uses; `false` only for a skill that must be invoked as `$name`). `./install.sh` links every skill folder.

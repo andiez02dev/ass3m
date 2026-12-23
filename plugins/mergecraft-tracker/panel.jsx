@@ -22,16 +22,20 @@ function sameSelection(a, b) {
 }
 
 async function invoke(kind, selection, values = {}) {
-  if (read(pending) || !sameSelection(selection, read(state).selection)) return
+  const fullView = kind === 'openTab'
+  if (read(pending) || (!fullView && !sameSelection(selection, read(state).selection))) return
   set(pending, kind)
   try {
-    const { workspaceId, projectId } = selection
+    const { workspaceId, projectId } = selection ?? {}
     const target = kind === 'new' ? { projectId } : { workspaceId, projectId }
-    const result = await plugin.request('tracker.action', { kind, ...target, ...values }, { timeoutMs: 120000 })
+    const result = fullView ? await plugin.request('tracker.openTab') :
+      await plugin.request('tracker.action', { kind, ...target, ...values }, { timeoutMs: 120000 })
     if (kind === 'new' && result.ok) set(draft, null)
-    if (kind !== 'plan' || !result.ok) set(feedback, result)
+    if (fullView && result.ok) set(feedback, null)
+    else if (kind !== 'plan' || !result.ok) set(feedback, result)
   } catch {
-    set(feedback, { ok: false, message: 'Orca could not confirm the action. Check the worktree and open terminals before continuing.' })
+    set(feedback, { ok: false, message: fullView ? 'Orca could not open the full-width Tracker.' :
+      'Orca could not confirm the action. Check the worktree and open terminals before continuing.' })
   } finally {
     set(pending, '')
   }
@@ -68,6 +72,8 @@ function TrackerActions({ selection, all, project, count }) {
           <Box shrink={false}><Badge tone="neutral">{String(count)}</Badge></Box>
         </Box>
         <Row gap="xs" wrap align="center">
+          <Button size="xs" variant="ghost" icon="open-external" disabled={running}
+            onPress={() => invoke('openTab')}>Full view</Button>
           <Button size="xs" variant="ghost" icon="file-text" tooltip="Open plan" disabled={running || !selection?.plan}
             onPress={() => invoke('plan', selection)}>Plan</Button>
           <Button size="xs" variant="ghost" icon="layers" disabled={running || !selection?.linked}
