@@ -70,7 +70,7 @@ button { font: inherit; color: inherit; }
 .tlist > :last-child { border-radius: 0 0 var(--radius) var(--radius); }
 .trow, .thead { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(224px, .95fr) minmax(108px, .68fr) minmax(0, 1.35fr) minmax(110px, .8fr) auto; gap: 16px; align-items: center; padding: 10px 14px; }
 .thead { font-size: 10.5px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted-fg); padding-block: 7px; background: var(--muted); }
-.thead > span:last-child, .acts { width: 164px; }
+.thead > span:last-child, .acts { width: 220px; }
 .trow { border-top: 1px solid var(--border); border-left: 3px solid transparent; padding-left: 11px; cursor: pointer; }
 .trow:hover { background: var(--muted); }
 .trow.needs { border-left-color: var(--warn); }
@@ -83,6 +83,8 @@ button { font: inherit; color: inherit; }
 .steps .now { background: var(--c); }
 .step-trigger { display: block; max-width: 190px; }
 .with-tooltip { position: relative; min-width: 0; }
+.with-tooltip, .with-tooltip > :first-child { cursor: help; }
+.with-tooltip > :first-child:not(.step-trigger) { text-decoration: underline dotted; text-underline-offset: 3px; }
 .c-stage > .with-tooltip { display: block; }
 .what > .with-tooltip, .phase-label { display: block; }
 .tooltip {
@@ -173,6 +175,7 @@ button:disabled { opacity: .55; cursor: default; }
   .c-stage { grid-column: 1 / -1; }
   .next { grid-column: 1; }
   .trow .acts { grid-column: 2; width: auto; }
+  .row-open-label { display: none; }
   .needrow { grid-template-columns: 26px minmax(0, 1fr) 120px; row-gap: 0; }
   .needrow .avatar { grid-row: 1 / span 2; }
   .needrow .btn { grid-row: 1 / span 2; grid-column: 3; }
