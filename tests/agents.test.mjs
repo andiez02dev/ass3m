@@ -163,3 +163,65 @@ test('Tracker groups real rows, keeps global attention and prepares named worktr
   assert.equal(new Set(Object.values(ROLE_ICONS)).size, 4)
   assert.ok(STAGES.every(stage => STAGE_ICONS[stage.id]))
 })
+
+test('Task model describes live roles, records and the most recent activity from each source', async () => {
+  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const row = {
+    id: 'task', name: 'retry', branch: 'feature/retry', stage: 'verify', label: 'Built',
+    owner: true, next: 'Owner — approve QA', tester: 'PASS',
+    review: { verdict: 'PASS', state: 'outdated', sha: 'b'.repeat(40) },
+    agents: [{ role: 'lead', terminalId: 'pane', cli: 'claude', state: 'needs', label: 'Needs you', since: 10 }]
+  }
+  const head = 'a'.repeat(40)
+  const model = taskModel(row, {
+    plan: '# Retry\nTicket: AND-22\nDispatch: ctx_1\nRound: 2\n\n## Acceptance\n| A1 · Sample | PASS |\n| A2 · Sample | UNVERIFIED |\n\n## Build log\n### Verify\n\n- `' + head + '` → tests → exit 0, PASS\n',
+    files: [
+      { name: 'plan.md', at: 32 },
+      { name: 'build-notes.md', at: 30 },
+      { name: 'plan-check.md', at: 28 },
+      { name: 'test-report-2.md', at: 27 },
+      { name: 'test-report-10.md', at: 26 },
+      { name: 'review-r1.md', at: 25 }
+    ],
+    git: { head, dirty: false, commitCount: 1, commits: [{ sha: head, at: 31, subject: 'Retry' }] },
+    events: Array.from({ length: 50 }, (_, at) => ({ source: 'Agent', at: at + 4, name: 'Tech Lead', text: 'Needs you' }))
+  })
+  assert.deepEqual(model.roles[0], {
+    role: 'lead', terminalId: 'pane', cli: 'claude', state: 'needs', label: 'Needs you', since: 10
+  })
+  assert.equal(model.roles.find(role => role.role === 'builder').label, 'Not open')
+  assert.equal(model.roles.find(role => role.role === 'tester').record, 'test-report-10.md')
+  assert.deepEqual(model.waits.map(item => item.text), ['approve QA', 'Tech Lead · Needs you'])
+  assert.deepEqual(model.stages.verify.progress, { passed: 1, total: 2 })
+  assert.match(model.stages.verify.summary, /last on HEAD/)
+  assert.deepEqual(model.stages.plan.records.map(file => file.name), ['plan.md', 'plan-check.md'])
+  assert.deepEqual(new Set(model.activity.map(event => event.source)), new Set(['Git', '.flow', 'Agent']))
+  assert.equal(model.activity.length, 30)
+  assert.deepEqual(model.activity.map(event => event.at), model.activity.map(event => event.at).sort((a, b) => b - a))
+  assert.equal(model.activity.find(event => event.name === 'build-notes.md').text, 'changed')
+})
+
+test('Task model keeps the review result and the parser reason available to the page', async () => {
+  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const sha = 'c'.repeat(40)
+  const cases = [
+    [{ state: 'current', verdict: 'PASS', sha }, 'Passed', /matches/],
+    [{ state: 'outdated', verdict: 'PASS', sha }, 'Outdated', /differs/],
+    [{ state: 'unverified', verdict: 'CHANGES', sha, reason: 'The report needs exactly one Verdict: PASS.' },
+      'Changes', /requests changes/],
+    ...[
+      'The report needs exactly one Verdict: PASS.',
+      'The report needs exactly one Reviewed SHA.',
+      'The Reviewed SHA is not a full commit SHA.',
+      'The reviewed commit could not be found in this checkout.',
+      'The review report could not be read.'
+    ].map(reason => [{ state: 'unverified', reason }, 'Unverified', reason]),
+    [{ state: 'missing', reason: 'No review report found.' }, 'Unverified', 'No review report found.']
+  ]
+  for (const [review, result, reason] of cases) {
+    const model = taskModel({ stage: 'review', review })
+    assert.equal(model.review.result, result)
+    if (typeof reason === 'string') assert.equal(model.review.reason, reason)
+    else assert.match(model.review.reason, reason)
+  }
+})

@@ -1,11 +1,58 @@
 import { execFile } from 'node:child_process'
 import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
 const phases = new Set(['planned', 'building', 'built', 'review-pass', 'changes'])
+
+async function safeFlowFile(root, name) {
+  if (typeof name !== 'string' || name !== basename(name) || /[\\\x00-\x1f\x7f]/.test(name)) return null
+  const flow = join(root, '.flow')
+  const file = join(flow, name)
+  try {
+    if (!(await lstat(flow)).isDirectory()) return null
+    const stat = await lstat(file)
+    return stat.isFile() && stat.nlink === 1 && await realpath(file) === file ? file : null
+  } catch {
+    return null
+  }
+}
+
+export async function planBody(root) {
+  const file = await safeFlowFile(root, 'plan.md')
+  if (!file) return ''
+  let handle
+  try {
+    handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const [opened, current] = await Promise.all([handle.stat(), lstat(file)])
+    if (!opened.isFile() || opened.nlink !== 1 || opened.ino !== current.ino || opened.dev !== current.dev ||
+        !await safeFlowFile(root, 'plan.md')) return ''
+    const bytes = Buffer.alloc(512 * 1024)
+    const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
+    return bytes.toString('utf8', 0, bytesRead)
+  } catch {
+    return ''
+  } finally {
+    await handle?.close()
+  }
+}
+
+export async function flowFiles(root) {
+  const flow = join(root, '.flow')
+  if (!await lstat(flow).then(stat => stat.isDirectory(), () => false) ||
+      await realpath(flow).catch(() => null) !== flow) return []
+  const names = await readdir(flow).catch(() => [])
+  const files = []
+  for (const name of names) {
+    if (!name.endsWith('.md')) continue
+    const file = await safeFlowFile(root, name)
+    const stat = file && await lstat(file).catch(() => null)
+    if (stat?.isFile() && stat.nlink === 1) files.push({ name, at: stat.mtimeMs })
+  }
+  return files
+}
 
 export function planFacts(text) {
   const field = name => new RegExp('^' + name + ':[ \\t]*(.*)$', 'm').exec(text)?.[1].trim() || null
@@ -73,6 +120,26 @@ async function latestReport(root, pattern, fallback) {
 }
 
 const fullSha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
+
+export async function gitFacts(root, base) {
+  const git = args => run('git', args, { cwd: root, timeout: 2000, maxBuffer: 512 * 1024 })
+    .then(({ stdout }) => stdout, () => null)
+  const range = fullSha.test(base) ? base + '..HEAD' : null
+  const [head, status, upstream, count, log] = await Promise.all([
+    git(['rev-parse', '--verify', 'HEAD']),
+    git(['status', '--porcelain=v1', '--untracked-files=no']),
+    git(['rev-parse', '--verify', '@{upstream}']),
+    range && git(['rev-list', '--count', range, '--']),
+    range && git(['log', '-30', '-z', '--format=%H%x00%ct%x00%s', range, '--'])
+  ])
+  const fields = log?.split('\0') ?? []
+  const commits = []
+  for (let i = 0; i + 2 < fields.length; i += 3) {
+    commits.push({ sha: fields[i], at: Number(fields[i + 1]) * 1000, subject: fields[i + 2] })
+  }
+  return { head: head?.trim() ?? null, dirty: status === null ? null : Boolean(status),
+    upstream: upstream?.trim() ?? null, commitCount: count === null ? null : Number(count), commits }
+}
 
 async function commitState(root, sha) {
   if (!fullSha.test(sha)) return 'unverified'

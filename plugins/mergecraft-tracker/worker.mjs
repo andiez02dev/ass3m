@@ -3,7 +3,7 @@ import { basename, isAbsolute, resolve } from 'node:path'
 import { latestReview, progress, reviewPhase, testerResult } from './flow.mjs'
 import { classify } from './checkout.mjs'
 import { registerActions, safePlan } from './actions.mjs'
-import { attentionQueue, counts, nextTarget, rowAgents, statusItem } from './agents.mjs'
+import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from './agents.mjs'
 import { ownerItems, stageFor } from './stages.mjs'
 import { openTab, runOrca, tabFolder } from './tab.mjs'
 
@@ -19,6 +19,7 @@ export default async function activate(orca, runCli = runOrca) {
   let snapshot = { rows: [], note: 'Loading worktrees…', loading: true }
   const classifications = new Map()
   const outcomes = new Map()
+  const agentEvents = new Map()
   let lastStatus
   let cursor
   let lastSelected = null
@@ -73,6 +74,12 @@ export default async function activate(orca, runCli = runOrca) {
       for (const path of classifications.keys()) {
         if (!worktrees.has(path)) classifications.delete(path)
       }
+      if (!list.truncated) {
+        const workspaceIds = new Set(list.workspaces.map(ws => ws.id))
+        for (const id of agentEvents.keys()) {
+          if (!workspaceIds.has(id)) agentEvents.delete(id)
+        }
+      }
       const now = Date.now()
       const rows = []
       let selectedBase
@@ -111,7 +118,11 @@ export default async function activate(orca, runCli = runOrca) {
         try {
           const { agents } = await orca.host.call('agents.list', { workspaceId: row.id })
           row.agents = rowAgents(agents, outcomes)
-          for (const agent of row.agents) listedTerminals.add(agent.terminalId)
+          for (const agent of row.agents) {
+            const cli = agents.find(pane => pane.terminalId === agent.terminalId && pane.title === agent.title)?.agent
+            if (cli) agent.cli = cli
+            listedTerminals.add(agent.terminalId)
+          }
         } catch {
           row.agents = null
           const previous = previousRows.get(row.id)
@@ -243,15 +254,25 @@ export default async function activate(orca, runCli = runOrca) {
   })
   // shortcut: an agent event reruns the full refresh; split an agents-only refresh if events become frequent.
   orca.events.on('agent.status.changed', event => {
-    const { terminalId, state: paneState, mainAgent, receivedAt, sessionId } = event
+    const { terminalId, state: liveState, mainAgent, receivedAt, sessionId, workspaceListId, workspaceId, title } = event
+    const state = mainAgent?.state ?? liveState
+    const outcome = mainAgent?.outcome ?? null
+    const startedAt = mainAgent?.stateStartedAt ?? receivedAt
     if (typeof terminalId === 'string') {
-      const state = mainAgent?.state ?? paneState
-      const outcome = mainAgent?.outcome ?? null
-      const startedAt = mainAgent?.stateStartedAt ?? receivedAt
       const previous = outcomes.get(terminalId)
-      if (previous && previous.paneState === paneState && previous.state === state && previous.outcome === outcome &&
+      if (previous && previous.paneState === liveState && previous.state === state && previous.outcome === outcome &&
           previous.startedAt === startedAt && previous.sessionId === sessionId) return running
-      outcomes.set(terminalId, { paneState, state, outcome, startedAt, sessionId })
+      outcomes.set(terminalId, { paneState: liveState, state, outcome, startedAt, sessionId })
+    }
+    const id = workspaceListId ?? workspaceId
+    if (typeof id === 'string' && Number.isFinite(receivedAt)) {
+      const history = agentEvents.get(id) ?? []
+      const known = snapshot.rows.find(row => row.id === id)?.agents?.find(agent => agent.terminalId === terminalId)
+      const label = { needs: 'Needs you', failed: 'Failed', stopped: 'Stopped', done: 'Done', working: 'Working' }
+      history.push({ source: 'Agent', at: receivedAt, name: roleName(paneRole(title, known?.role)),
+        text: label[paneState(state, outcome)] })
+      if (history.length > 50) history.shift()
+      agentEvents.set(id, history)
     }
     return schedule()
   })
