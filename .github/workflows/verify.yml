@@ -66,8 +66,8 @@ jobs:
         run: node --test tests/e2e-harness.test.mjs
 
   verify-orca-plugin:
-    name: Verify (macOS · Orca plugin)
-    runs-on: macos-15
+    name: Verify (Linux · Orca plugin)
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
       run:
@@ -91,17 +91,17 @@ jobs:
       - name: Prepare Orca CLI
         working-directory: ${{ runner.temp }}
         run: |
-          test "$(uname -m)" = arm64
-          curl -fLsS --retry 2 -o Orca.zip https://github.com/stablyai/orca/releases/download/v1.4.312/Orca-1.4.312-arm64-mac.zip
-          echo '926eecb2fefb4b9b9b5f2cc2705911d4ae2041a05bff97c937fb4f246d493ee7  Orca.zip' | shasum -a 256 -c -
-          ditto -x -k Orca.zip extracted
-          cli="$RUNNER_TEMP/extracted/Orca.app/Contents/Resources/bin/orca"
+          test "$(uname -m)" = x86_64
+          curl -fLsS --retry 2 -o Orca.deb https://github.com/stablyai/orca/releases/download/v1.4.312/orca-ide_1.4.312_amd64.deb
+          echo '4447e45146e18a6ff3ac30e7176e50d45110623ccc9de370208929946fbb1e77  Orca.deb' | sha256sum -c -
+          dpkg-deb -x Orca.deb extracted
+          cli="$RUNNER_TEMP/extracted/opt/Orca/resources/bin/orca-ide"
           version=$("$cli" --version)
           echo "Orca $version"
           test "$version" = 1.4.312
 
       - name: Validate Tracker plugin
-        run: '"$RUNNER_TEMP/extracted/Orca.app/Contents/Resources/bin/orca" plugin validate plugins/mergecraft-tracker'
+        run: '"$RUNNER_TEMP/extracted/opt/Orca/resources/bin/orca-ide" plugin validate plugins/mergecraft-tracker'
 
       - name: Check Tracker plugin
-        run: '"$RUNNER_TEMP/extracted/Orca.app/Contents/Resources/bin/orca" plugin check plugins/mergecraft-tracker'
+        run: '"$RUNNER_TEMP/extracted/opt/Orca/resources/bin/orca-ide" plugin check plugins/mergecraft-tracker'
