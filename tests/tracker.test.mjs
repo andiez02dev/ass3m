@@ -3172,6 +3172,28 @@ test('R4 deactivation discards a late inventory and stops running and queued sca
   assert.equal(calls.some(([name]) => name === 'statusBar.update'), false)
 })
 
+test('R5 identical worktree names retain distinct row, tab and wait labels through loss of access', async t => {
+  const { start, add, open, refresh, model, rpc } = await projectFixture(t)
+  const first = await add('abcdefgh-1', 'r-api')
+  const second = await add('abcdefgh-2', 'r-api')
+  first.name = second.name = 'same'
+  await start()
+  assert.ok((await open(first.id)).ok)
+  const labels = ['api · same · abcdefgh-1', 'api · same · abcdefgh-2']
+  for (const offline of [false, true]) {
+    if (offline) await rename(second.path, second.path + '-away')
+    const { task } = await refresh()
+    const { sections, needs, inert } = model()
+    assert.deepEqual(sections[0].bands[0].rows.map(row => row.repoLabel), labels)
+    assert.deepEqual(task.ticketHeader.tabs.map(tab => [tab.label, tab.workspaceId, tab.unavailable]),
+      [[labels[0], first.id, false], [labels[1], second.id, offline]])
+    assert.deepEqual([...needs, ...inert].map(item => item.path), labels.map(label => ['shop', 'DEMO-1201', label]))
+    assert.deepEqual(needs.map(item => item.target), offline ? [{ workspaceId: first.id }] :
+      [{ workspaceId: first.id }, { workspaceId: second.id }])
+    if (offline) assert.equal(inert[0].workspaceId, second.id)
+  }
+})
+
 test('R2 two inconsistent scans publish only the affected worktree as stale until recovery', async t => {
   const { add, start, open, state, posts, rpc, model, refresh, calls, launches } = await projectFixture(t)
   const api = await add('api')
@@ -3224,6 +3246,19 @@ test('R2 two inconsistent scans publish only the affected worktree as stale unti
   assert.equal(recovered.unavailable.length, 0)
   assert.equal(state.status, 'ASS3M · 2 need you')
   assert.ok((await rpc.focus(target)).ok)
+})
+
+test('R5 a literal worktree name cannot duplicate a generated label in its ticket band', async t => {
+  const { start, add, open, model, rpc } = await projectFixture(t)
+  for (const id of ['a', 'b', 'c']) (await add(id, 'r-api')).name = id === 'c' ? 'same · a' : 'same'
+  await start()
+  assert.ok((await open('a')).ok)
+  const { sections, needs } = model()
+  const labels = sections[0].bands[0].rows.map(row => [row.repoLabel, row.open.workspaceId])
+  assert.deepEqual(labels.map(([, id]) => id), ['a', 'b', 'c'])
+  assert.equal(new Set(labels.map(([label]) => label)).size, 3)
+  assert.deepEqual(rpc.get().task.ticketHeader.tabs.map(tab => [tab.label, tab.workspaceId]), labels)
+  assert.deepEqual(needs.map(item => [item.path.at(-1), item.target.workspaceId]), labels)
 })
 
 for (const [failure, retry] of [['git', false], ['plan', false], ['git', true], ['plan', true], ['index', true]]) {
@@ -3304,4 +3339,31 @@ test('R2 a discarded Owner wait never reaches the status bar or a publication', 
   assert.ok(result.task.stale)
   assert.deepEqual(result.rows, [])
   assert.equal(result.unavailable[0].wait, null)
+})
+
+for (const grouped of [true, false]) test('A4 final section labels distinguish literal ' +
+  (grouped ? 'folder' : 'repo') + ' names from generated names', async t => {
+  const repos = []
+  const { add, start, model, rpc, calls } = await projectFixture(t, cliStub({ repos }))
+  const ids = ['a', 'b', 'c']
+  for (const id of ids) {
+    const key = 'group-' + id
+    const displayName = id === 'c' ? 'docs · group-a' : 'docs'
+    if (grouped) repos.push({ id: 'folder-' + id, kind: 'folder', projectGroupId: key, displayName })
+    const projectId = grouped ? 'r-' + id : key
+    repos.push({ id: projectId, kind: 'git', displayName: grouped ? 'api' : displayName,
+      projectGroupId: grouped ? key : undefined })
+    await add(id, projectId)
+  }
+  await start()
+  const { sections, needs } = model()
+  const labels = new Map(sections.map(section => [section.key, section.label]))
+  assert.equal(new Set(labels.values()).size, 3)
+  assert.deepEqual(needs.map(item => item.target.workspaceId), ids)
+  for (const { path, target } of needs) {
+    const key = (grouped ? 'group:' : 'repo:') + 'group-' + target.workspaceId
+    assert.equal(path[0], labels.get(key))
+    assert.ok((await rpc.focus(target)).ok)
+    assert.deepEqual(calls.at(-1), ['workspace.open', target])
+  }
 })

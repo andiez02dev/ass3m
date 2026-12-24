@@ -195,11 +195,12 @@ function repositories(header, actions) {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
       event.preventDefault()
       if (actions.pending() || !enabled.length) return
-      const position = enabled.indexOf(tab)
-      const offset = event.key === 'ArrowLeft' ? -1 : 1
-      const target = event.key === 'Home' ? enabled[0] : event.key === 'End' ? enabled.at(-1) :
-        enabled[(position + offset + enabled.length) % enabled.length]
-      const destination = tabs.children[header.tabs.indexOf(target)]
+      const offset = event.key === 'ArrowLeft' || event.key === 'End' ? -1 : 1
+      let position = event.key === 'Home' ? -1 : event.key === 'End' ? header.tabs.length : index
+      do {
+        position = (position + offset + header.tabs.length) % header.tabs.length
+      } while (header.tabs[position].unavailable)
+      const destination = tabs.children[position]
       destination.focus()
       destination.click()
     })
@@ -271,6 +272,7 @@ export function renderTask(task, actions, stageTab) {
   if (!task.ticketHeader) return { page: panel, disconnect }
   const ticket = repositories(task.ticketHeader, actions)
   panel.id = 'repo-panel'
+  panel.dataset.focusKey = 'repo-panel'
   panel.tabIndex = 0
   panel.setAttribute('role', 'tabpanel')
   panel.setAttribute('aria-labelledby', ticket.querySelector('[aria-selected="true"]').id)

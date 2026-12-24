@@ -13,7 +13,7 @@ document.querySelector('#brand').prepend(icon(UI_ICONS.logo, 17))
 pageTitle.prepend(icon(UI_ICONS.list))
 refreshButton.append(icon(UI_ICONS.refresh))
 
-const state = { snapshot: null, scope: null, draft: null, projects: [], projectsLoading: false, pending: false }
+const state = { collapsed: new Set(), snapshot: null, scope: null, draft: null, projects: [], projectsLoading: false, pending: false }
 let latestRequest = 0
 let updatedAt
 let renderedTask
@@ -63,10 +63,12 @@ function render() {
     tracker.replaceChildren(element('p', 'notice', 'Loading tasks…'))
   }
   if (key) {
-    const replacement = Array.from(tracker.querySelectorAll('[data-focus-key]')).find(node => node.dataset.focusKey === key)
-      ?? (key.startsWith('repo-tab:') ? tracker.querySelector('[role="tab"][aria-selected="true"]') ??
+    let replacement = Array.from(tracker.querySelectorAll('[data-focus-key]')).find(node => node.dataset.focusKey === key)
+      ?? (key === 'repo-panel' || key.startsWith('repo-tab:') ? tracker.querySelector('[role="tab"][aria-selected="true"]') ??
         tracker.querySelector('[data-focus-key="back-to-tracker"]') : null)
-      ?? (key.startsWith('task:') ? tracker.querySelector('[data-focus-key="scope-all"]') : null)
+      ?? (key.startsWith('task:') || key.startsWith('section:') || key.startsWith('band:')
+        ? tracker.querySelector('[data-focus-key="scope-all"]') : null)
+    while (replacement?.closest('[hidden]')) replacement = replacement.closest('[hidden]').previousElementSibling
     replacement?.focus({ preventScroll: true })
     if (replacement instanceof HTMLInputElement && selection && selection[0] !== null) {
       replacement.setSelectionRange(...selection)

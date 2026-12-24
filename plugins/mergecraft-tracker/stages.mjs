@@ -59,6 +59,12 @@ function distinctLabel(label, id, peers) {
   return label + ' · ' + id.slice(0, length)
 }
 
+function uniqueLabel(label, id, used) {
+  while (used.has(label)) label += ' · ' + id
+  used.add(label)
+  return label
+}
+
 function groupTickets(section) {
   const tickets = new Map()
   for (const row of section.rows) {
@@ -72,10 +78,16 @@ function groupTickets(section) {
     const count = new Set(rows.map(row => row.repo.id)).size
     const label = ticket + ' · ' + count + ' repos' + (count < rows.length ? ' · ' + rows.length + ' worktrees' : '')
     const key = section.key + '|' + ticket
+    const labels = new Set()
     for (const row of rows) {
       const peers = rows.filter(r => r.repo.name === row.repo.name).map(r => r.repo.id)
       row.repoLabel = distinctLabel(row.repo.name, row.repo.id, peers)
-      if (peers.filter(id => id === row.repo.id).length > 1) row.repoLabel += ' · ' + row.name
+      const siblings = rows.filter(r => r.repo.id === row.repo.id)
+      if (siblings.length > 1) {
+        const sameName = siblings.filter(r => r.name === row.name).map(r => r.id)
+        row.repoLabel += ' · ' + distinctLabel(row.name, row.id, sameName)
+      }
+      row.repoLabel = uniqueLabel(row.repoLabel, row.id, labels)
       row.bandKey = key
     }
     section.bands.push({ key, label, ticket, rows })
@@ -144,8 +156,11 @@ export function trackerModel(snapshot, scope) {
   }
   const active = new Map(needs.map(item => [item.row.id, item]))
   const inert = []
+  const used = new Set()
   for (const section of sections.values()) {
-    section.label = distinctLabel(section.label, idOf(section.key), labels.get(section.label))
+    const id = idOf(section.key)
+    const label = distinctLabel(section.label, id, labels.get(section.label))
+    section.label = uniqueLabel(label, id, used)
     const members = section.rows
     groupTickets(section)
     for (const row of members) {
