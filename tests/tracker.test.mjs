@@ -1696,7 +1696,7 @@ test('Task requests keep a current page and open only safe records in the same t
   assert.deepEqual(opened, [])
 })
 
-async function taskScanFixture(t) {
+async function taskScanFixture(t, agents = []) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-task-scan-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   t.after(deactivate)
@@ -1712,7 +1712,7 @@ async function taskScanFixture(t) {
   await mkdir(join(task.path, '.flow'))
   await writeFile(plan, '# Task\nStatus: built\n')
   const list = { workspaces: [task, other], truncated: false }
-  const state = { list, failList: false, agents: [] }
+  const state = { list, failList: false, agents }
   const requests = new Map()
   const events = new Map()
   const published = []
@@ -1723,7 +1723,10 @@ async function taskScanFixture(t) {
         return list
       }
       if (method === 'workspace.readContext') return state.selected ? { workspaceId: state.selected } : null
-      if (method === 'agents.list') return { agents: state.agents }
+      if (method === 'agents.list') {
+        if (state.failAgents) throw new Error('temporary agent list failure')
+        return { agents: state.agents }
+      }
       assert.equal(method, 'statusBar.update')
       state.status = params.text
       await state.beforeStatus?.()
@@ -1949,6 +1952,98 @@ test('Task activity names a started Builder whether the list or the event arrive
   state.agents.push({ ...builder, terminalId: 'second' })
   await refresh()
   assert.deepEqual(activity(), ['Builder · Needs you', 'Builder · Needs you'])
+})
+
+const tester = { terminalId: null, sessionId: 'chat', agent: 'codex', title: null, state: 'working', stateStartedAt: 1,
+  task: { title: 'Read ~/.agents/mergecraft/tester.md before anything else.' } }
+
+for (const order of ['list-first', 'event-first']) {
+  test('Task, overview and activity keep a settled Tester, ' + order, async t => {
+    const { state, task, open, refresh, change } = await taskScanFixture(t)
+    state.agents = [tester]
+    assert.equal((await open(task.id)).ok, true)
+    if (order === 'list-first') {
+      state.agents = [{ ...tester, task: null }]
+      await refresh()
+    }
+    await change({ workspaceId: task.id, sessionId: 'chat', state: 'done', receivedAt: Date.now() })
+    state.agents = [{ ...tester, task: null, state: 'done', stateStartedAt: 2 }]
+    const snapshot = await refresh()
+    const card = snapshot.task.roles.find(agent => agent.role === 'tester')
+    assert.equal(card.label, 'Done')
+    assert.equal(card.cli, 'codex')
+    assert.deepEqual(snapshot.task.otherAgents, [])
+    assert.equal(snapshot.rows.find(row => row.id === task.id).agents[0].role, 'tester')
+    const latest = snapshot.task.activity.find(item => item.source === 'Agent')
+    assert.equal(latest.name + ' · ' + latest.text, 'QA Tester · Done')
+  })
+}
+
+test('a settled terminal keeps its role and failed outcome through a list failure', async t => {
+  const pane = { ...tester, terminalId: 'pane', sessionId: null }
+  const { state, task, open, refresh, change } = await taskScanFixture(t, [pane])
+  await open(task.id)
+  state.failAgents = true
+  assert.equal((await refresh()).task.agentStatusUnavailable, true)
+  state.failAgents = false
+  state.agents = [{ ...pane, task: undefined, state: 'done' }]
+  await change({ workspaceId: task.id, terminalId: 'pane', state: 'done', receivedAt: Date.now(),
+    mainAgent: { state: 'done', outcome: 'failure' } })
+  const snapshot = await refresh()
+  assert.equal(snapshot.task.roles.find(agent => agent.role === 'tester').label, 'Failed')
+  assert.equal(snapshot.task.activity.find(item => item.source === 'Agent').name, 'QA Tester')
+})
+
+test('a settled role follows a remaining session but never a replacement session or terminal', async t => {
+  const pane = { ...tester, terminalId: 'pane' }
+  const { state, task, open, refresh } = await taskScanFixture(t, [pane])
+  await open(task.id)
+  state.agents = [{ ...tester, task: null, state: 'done' }]
+  assert.equal((await refresh()).task.roles.find(agent => agent.role === 'tester').label, 'Done')
+  for (const identity of [{ sessionId: 'new' }, { terminalId: 'new' }, { sessionId: 'new', terminalId: 'new' }]) {
+    state.agents = [pane]
+    await refresh()
+    state.agents = [{ ...pane, ...identity, task: null }]
+    assert.equal((await refresh()).task.otherAgents.length, 1)
+  }
+})
+
+test('layout and explicit tasks override a settled role, and removed agents lose it', async t => {
+  const { state, task, open, refresh } = await taskScanFixture(t, [tester])
+  await open(task.id)
+  const settled = { ...tester, task: null, state: 'done' }
+  state.agents = [{ ...settled, title: 'Builder · Task' }]
+  assert.equal((await refresh()).task.roles.find(agent => agent.role === 'builder').label, 'Done')
+  state.agents = [{ ...tester, task: { title: 'Read ~/.agents/mergecraft/lead.md before anything else.' } }]
+  await refresh()
+  state.agents = [settled]
+  assert.equal((await refresh()).task.roles.find(agent => agent.role === 'lead').label, 'Done')
+  state.agents = [{ ...tester, task: { title: 'Free-form request' } }]
+  assert.equal((await refresh()).task.otherAgents.length, 1)
+  state.agents = [settled]
+  assert.equal((await refresh()).task.otherAgents.length, 1)
+  state.agents = [tester]
+  await refresh()
+  state.agents = []
+  await refresh()
+  state.agents = [settled]
+  assert.equal((await refresh()).task.otherAgents.length, 1)
+})
+
+test('settled roles expire on workspace removal and worker restart', async t => {
+  const settled = { ...tester, task: null, state: 'done' }
+  const { state, task, refresh } = await taskScanFixture(t, [tester])
+  state.list.workspaces = []
+  await refresh()
+  state.list.workspaces = [task]
+  state.agents = [settled]
+  assert.equal((await refresh()).rows[0].agents[0].role, 'codex')
+  state.agents = [tester]
+  assert.equal((await refresh()).rows[0].agents[0].role, 'tester')
+  deactivate()
+  const restarted = await taskScanFixture(t, [settled])
+  await restarted.open(restarted.task.id)
+  assert.equal(restarted.get().task.otherAgents.length, 1)
 })
 
 test('Task activity discards expired sessions and untracked workspaces while retaining still-open agents', async t => {

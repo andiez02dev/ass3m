@@ -15,7 +15,8 @@ const phaseLabel = {
   'no plan': 'No plan', unavailable: 'Unavailable', unknown: 'Unknown'
 }
 const activityLabel = { needs: 'Needs you', failed: 'Failed', stopped: 'Stopped', done: 'Done', working: 'Working' }
-const activityKey = ({ terminalId, sessionId }) => terminalId ? 'terminal:' + terminalId : sessionId ? 'session:' + sessionId : null
+const agentKeys = ({ terminalId, sessionId }) =>
+  [terminalId && 'terminal:' + terminalId, sessionId && 'session:' + sessionId].filter(Boolean)
 let timer
 
 export default async function activate(orca, runCli = runOrca) {
@@ -23,6 +24,8 @@ export default async function activate(orca, runCli = runOrca) {
   const classifications = new Map()
   const outcomes = new Map()
   const agentEvents = new Map()
+  // shortcut: role kept in worker memory only; persist if restart recovery is needed
+  const roleTasks = new Map()
   const trackedWorkspaces = new Set()
   let lastStatus
   let cursor
@@ -114,23 +117,39 @@ export default async function activate(orca, runCli = runOrca) {
       }
       for (const row of rows) trackedWorkspaces.add(row.id)
       if (completeWorkspaces) {
-        for (const id of agentEvents.keys()) {
-          if (!trackedWorkspaces.has(id)) agentEvents.delete(id)
+        for (const cache of [agentEvents, roleTasks]) {
+          for (const id of cache.keys()) {
+            if (!trackedWorkspaces.has(id)) cache.delete(id)
+          }
         }
       }
       const previousRows = new Map(snapshot.rows.map(row => [row.id, row]))
       await Promise.all(rows.map(async row => {
         try {
-          const { agents } = await orca.host.call('agents.list', { workspaceId: row.id })
+          const { agents: listed } = await orca.host.call('agents.list', { workspaceId: row.id })
+          const previousTasks = roleTasks.get(row.id)
+          const currentTasks = new Map()
+          const agents = listed.map(agent => {
+            const keys = agentKeys(agent)
+            if (!keys.length) return agent
+            // Orca clears the task when a dispatch settles, even if its chat stays open.
+            let task = previousTasks?.get(keys[0])
+            if (agent.task != null) {
+              if (paneRole(null, null, agent.task.title) === 'agent') return agent
+              task = { title: agent.task.title }
+            } else if (!task || keys.some(key => previousTasks.get(key) !== task)) return agent
+            for (const key of keys) currentTasks.set(key, task)
+            return agent.task ? agent : { ...agent, task }
+          })
+          roleTasks.set(row.id, currentTasks)
           const history = agentEvents.get(row.id)
           if (history) {
             const retained = new Set(history.entries.map(entry => entry.key))
             history.names.clear()
-            for (const { terminalId, sessionId, title, agent, task } of agents) {
-              const role = paneRole(title, null, task?.title)
-              const name = role === 'agent' ? agent : roleName(role)
-              for (const key of [terminalId && 'terminal:' + terminalId, sessionId && 'session:' + sessionId]) {
-                if (!key) continue
+            for (const pane of agents) {
+              const role = paneRole(pane.title, null, pane.task?.title)
+              const name = role === 'agent' ? pane.agent : roleName(role)
+              for (const key of agentKeys(pane)) {
                 retained.add(key)
                 if (name) history.names.set(key, name)
               }
@@ -359,7 +378,7 @@ export default async function activate(orca, runCli = runOrca) {
     const id = workspaceListId ?? workspaceId
     if (trackedWorkspaces.has(id) && Number.isFinite(receivedAt)) {
       const history = agentEvents.get(id) ?? { entries: [], states: new Map(), names: new Map() }
-      const key = activityKey(event)
+      const key = agentKeys(event)[0] ?? null
       const role = paneRole(title)
       const name = role === 'agent' ? history.names.get(key) ?? null : roleName(role)
       const text = activityLabel[paneState(state, outcome)]
