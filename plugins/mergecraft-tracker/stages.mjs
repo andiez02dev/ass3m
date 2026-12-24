@@ -1,3 +1,5 @@
+import { repoOrder } from './repos.mjs'
+
 export const STAGES = [
   { id: 'intake', name: 'Intake', owners: ['lead'] },
   { id: 'plan', name: 'Plan', owners: ['lead'] },
@@ -49,6 +51,43 @@ export function ownerItems(rows) {
 const urgency = ['failed', 'needs', 'working', 'stopped', 'done']
 const byName = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
 
+function distinctLabel(label, id, peers) {
+  const others = peers.filter(peer => peer !== id)
+  if (!others.length) return label
+  let length = 8
+  while (length < id.length && others.some(peer => peer.startsWith(id.slice(0, length)))) length++
+  return label + ' · ' + id.slice(0, length)
+}
+
+function groupTickets(section) {
+  const tickets = new Map()
+  for (const row of section.rows) {
+    if (!row.ticket || (!row.unavailable && row.binding.branchState !== 'full')) continue
+    if (!tickets.has(row.ticket)) tickets.set(row.ticket, [])
+    tickets.get(row.ticket).push(row)
+  }
+  for (const [ticket, rows] of tickets) {
+    if (rows.length < 2) continue
+    rows.sort((a, b) => repoOrder(a.repo, b.repo) || byName.compare(a.name, b.name) || a.id.localeCompare(b.id))
+    const count = new Set(rows.map(row => row.repo.id)).size
+    const label = ticket + ' · ' + count + ' repos' + (count < rows.length ? ' · ' + rows.length + ' worktrees' : '')
+    const key = section.key + '|' + ticket
+    for (const row of rows) {
+      const peers = rows.filter(r => r.repo.name === row.repo.name).map(r => r.repo.id)
+      row.repoLabel = distinctLabel(row.repo.name, row.repo.id, peers)
+      if (peers.filter(id => id === row.repo.id).length > 1) row.repoLabel += ' · ' + row.name
+      row.bandKey = key
+    }
+    section.bands.push({ key, label, ticket, rows })
+  }
+  section.rows = section.rows.filter(row => !row.bandKey)
+}
+
+export function bandOf(snapshot, workspaceId) {
+  return trackerModel(snapshot, 'all').sections.flatMap(s => s.bands)
+    .find(band => band.rows.some(row => row.id === workspaceId))
+}
+
 export function trackerModel(snapshot, scope) {
   const { rows, lastSelected } = snapshot
   const repo = lastSelected?.projectId ? lastSelected : null
@@ -56,9 +95,9 @@ export function trackerModel(snapshot, scope) {
   const needs = ownerItems(rows)
   const waiting = new Set(needs.map(item => item.row.id))
   const groups = new Map()
+  const sections = new Map()
   let count = 0
   for (const row of rows) {
-    if (!all && row.projectId !== repo.projectId) continue
     const open = { workspaceId: row.id }
     const target = { ...open, projectId: row.projectId }
     const roles = new Map()
@@ -68,19 +107,68 @@ export function trackerModel(snapshot, scope) {
         roles.set(agent.role, { ...agent, focus: agent.terminalId ? { terminalId: agent.terminalId } : open })
       }
     }
+    const item = {
+      ...row, roles: [...roles.values()], open, waiting: waiting.has(row.id),
+      ticket: row.binding?.ticket ?? null, lastSelected: row.id === lastSelected?.workspaceId,
+      plan: row.plan && row.projectId ? { kind: 'plan', ...target } : null,
+      layout: row.linked && row.projectId ? { kind: 'layout', ...target } : null
+    }
+    add(item)
+    if (!all && row.projectId !== repo.projectId) continue
     if (!groups.has(row.projectId)) {
       groups.set(row.projectId, { id: row.projectId, name: row.project || 'Unknown repository', rows: [] })
     }
-    groups.get(row.projectId).rows.push({
-      ...row, roles: [...roles.values()], open, waiting: waiting.has(row.id),
-      lastSelected: row.id === lastSelected?.workspaceId,
-      plan: row.plan && row.projectId ? { kind: 'plan', ...target } : null,
-      layout: row.linked && row.projectId ? { kind: 'layout', ...target } : null
-    })
+    groups.get(row.projectId).rows.push(item)
     count++
   }
+  for (const entry of snapshot.unavailable ?? []) {
+    add({ ...entry, id: entry.workspaceId, projectId: entry.repo.id, unavailable: true })
+  }
+  function add(row) {
+    const key = row.repo?.groupKey ?? (row.projectId ? 'repo:' + row.projectId : 'workspace:' + row.id)
+    const label = row.repo?.sectionLabel ?? (row.projectId ?
+      (row.project || row.repo?.name || row.projectId) + ' · group unverified' : row.name + ' · repo unknown')
+    if (!sections.has(key)) sections.set(key, { key, label, count: 0, rows: [], bands: [], waits: [], unavailable: [] })
+    const section = sections.get(key)
+    row.sectionKey = key
+    row.repoLabel = row.repo?.name || row.project || 'Unknown repository'
+    section.rows.push(row)
+    if (row.unavailable) section.unavailable.push(row)
+    else section.count++
+  }
+  const labels = new Map()
+  const idOf = key => key.slice(key.indexOf(':') + 1)
+  for (const { key, label } of sections.values()) {
+    if (!labels.has(label)) labels.set(label, [])
+    labels.get(label).push(idOf(key))
+  }
+  const active = new Map(needs.map(item => [item.row.id, item]))
+  const inert = []
+  for (const section of sections.values()) {
+    section.label = distinctLabel(section.label, idOf(section.key), labels.get(section.label))
+    const members = section.rows
+    groupTickets(section)
+    for (const row of members) {
+      const path = [section.label, row.ticket ?? row.name, row.repoLabel]
+      const item = active.get(row.id)
+      const held = row.heldNext?.split(' — ', 1)[0] === 'Owner'
+      if (item) {
+        const agent = item.agents.find(a => a.state === 'failed') ?? item.agents[0]
+        item.path = path
+        item.target = !row.owner && agent?.terminalId ? { terminalId: agent.terminalId } : { workspaceId: row.id }
+        if (held) item.held = row.next
+        section.waits.push(item)
+      } else if (row.unavailable && row.wait) {
+        inert.push({ kind: 'unavailable', workspaceId: row.id, path, text: row.wait, branch: row.branch,
+          seenAt: row.seenAt, since: row.since })
+      } else if (held) {
+        inert.push({ kind: 'held', workspaceId: row.id, path, text: row.heldNext,
+          planBranch: row.binding.planBranch, reason: row.binding.reason })
+      }
+    }
+  }
   return {
-    all, repo, count, needs,
+    all, repo, count, needs, inert, sections: all ? [...sections.values()].sort((a, b) => byName.compare(a.label, b.label)) : [],
     groups: [...groups.values()].sort((a, b) => byName.compare(a.name, b.name) ||
       String(a.id).localeCompare(String(b.id)))
   }

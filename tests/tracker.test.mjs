@@ -2437,6 +2437,7 @@ test('T2 inventory spans scans, retries with backoff, expires and ignores late s
   await start()
   await refresh()
   assert.equal(rpc.get().inventory.state, 'unavailable')
+  assert.equal(trackerModel(rpc.get(), 'all').sections[0].label, 'r-api · group unverified')
   assert.equal(runner.calls.length, 1)
   posts.length = 0
   state.onList = () => {
@@ -2467,6 +2468,7 @@ test('T2 inventory spans scans, retries with backoff, expires and ignores late s
     await failed()
   }
   await scan(301, 6)
+  assert.equal(trackerModel(rpc.get(), 'all').sections[0].key, 'repo:r-api')
   assert.deepEqual(rpc.get().inventory, { state: 'unavailable', fetchedAt: 1000, repos: {} })
   await scan(587, 7)
   deactivate()
@@ -2516,6 +2518,10 @@ test('T6 only safe, complete, unambiguous plans on the current branch link or re
     assert.equal(row.next, active ? next : held ? reason + ': ' + next : null)
     assert.equal(state.status, active ? 'ASS3M · 1 needs you' : 'ASS3M')
     assert.equal(binding.ticket, active && ticketState === 'valid' ? 'DEMO-1201' : null)
+    const { needs, inert, sections } = trackerModel(snapshot, 'all')
+    assert.deepEqual(needs.map(n => n.row.id), active ? ['api'] : [])
+    assert.deepEqual(inert.map(n => n.workspaceId), held ? ['api'] : [])
+    assert.equal(sections[0].bands.length, active && branchState === 'full' && ticketState === 'valid' ? 1 : 0)
   }
   await check('active', 'full', 'valid')
   gitAt(ws.path, 'branch', 'feature/b')
@@ -2594,6 +2600,12 @@ test('T10 only the same unavailable checkout retains one last active wait until 
     const entries = snapshot.unavailable.filter(w => w.workspaceId === 'api')
     assert.deepEqual(entries.map(w => [w.name, w.branch, w.ticket, w.wait, w.reason]),
       [['api', 'feature/api', 'DEMO-1201', 'Owner — approve', reason]])
+    for (const scope of ['all', 'repo']) {
+      const { inert, needs } = trackerModel(snapshot, scope)
+      assert.deepEqual(needs, [])
+      assert.deepEqual(inert.map(i => [i.workspaceId, i.branch, i.seenAt, i.since]),
+        [['api', 'feature/api', entries[0].seenAt, entries[0].since]])
+    }
     assert.equal((await rpc.next()).message, 'No agent needs you.')
     return entries[0]
   }
@@ -2645,4 +2657,126 @@ test('T10 only the same unavailable checkout retains one last active wait until 
   await refresh()
   state.failed = true
   assert.equal((await refresh()).unavailable.find(w => w.workspaceId === 'api').wait, null)
+})
+
+test('T1 T3 T13 All worktrees separates projects by ID and keeps Current repository flat', async t => {
+  const { add, start, list, model, state, refresh } = await projectFixture(t)
+  for (const id of ['web', 'kiosk', 'mc', 'x', 'y']) await add(id)
+  for (const id of ['a', 'b', 'c']) {
+    const ws = await add(id, '')
+    if (id !== 'c') delete ws.projectId
+  }
+  list.workspaces.push({ ...list.workspaces[0], kind: 'folder', id: 'folder' })
+  await start()
+  for (const scope of ['all', null]) {
+    const { sections, count } = model(scope)
+    assert.equal(count, 8)
+    assert.deepEqual(sections.map(s => s.label).sort(), [
+      'a · repo unknown', 'b · repo unknown', 'c · repo unknown', 'kiosk_app', 'mergecraft',
+      'r-x · group unverified', 'r-y · group unverified', 'shop'
+    ])
+    assert.ok(sections.every(s => s.count === 1 && !s.bands.length))
+  }
+  state.selected = 'web'
+  await refresh()
+  assert.deepEqual(model('repo').groups.flatMap(g => g.rows.map(r => r.id)), ['web'])
+  assert.deepEqual(model('repo').sections, [])
+  assert.deepEqual(model('repo').needs.map(n => n.row.id), ['a', 'b', 'c', 'kiosk', 'mc', 'x', 'y'])
+})
+
+test('T4 T5 T7 T8 T10h band labels distinguish matching names, branches and offline siblings', async t => {
+  const repos = [...inventoryRepos,
+    ...['1', '2'].flatMap(n => [
+      { id: 'abcdef12-' + n, displayName: 'api', kind: 'git', projectGroupId: 'g1' },
+      { id: 'docs-' + n, displayName: 'docs', kind: 'git', projectGroupId: 'docs-group-' + n }
+    ])]
+  const { add, start, model, refresh, list, state } = await projectFixture(t, cliStub({ repos }))
+  for (const n of ['1', '2']) {
+    await add('docs' + n, 'docs-' + n)
+    await add('api' + n, 'abcdef12-' + n)
+  }
+  await add('kiosk', 'r-kiosk', 'kiosk', 'KSK-1042')
+  await start()
+  const shop = () => model().sections.find(s => s.label === 'shop')
+  assert.deepEqual(model().sections.filter(s => s.label.startsWith('docs')).map(s => s.label).sort(),
+    ['docs · docs-group-1', 'docs · docs-group-2'])
+  assert.deepEqual(shop().bands[0].rows.map(row => row.repoLabel), ['api · abcdef12-1', 'api · abcdef12-2'])
+  assert.deepEqual(model().needs.slice(0, 2).map(n => [n.path, n.target]), [
+    [['shop', 'DEMO-1201', 'api · abcdef12-1'], { workspaceId: 'api1' }],
+    [['shop', 'DEMO-1201', 'api · abcdef12-2'], { workspaceId: 'api2' }]
+  ])
+  assert.equal(model().sections.find(s => s.label === 'kiosk_app').rows[0].ticket, 'KSK-1042')
+  list.workspaces = []
+  await add('web', 'r-web', 'fix/DEMO-1201-login-form')
+  const api = await add('api', 'r-api', 'fix/DEMO-1201-cache-types')
+  state.agents.api = [pane('api-terminal')]
+  await refresh()
+  const [band] = shop().bands
+  assert.equal(band.label, 'DEMO-1201 · 2 repos')
+  assert.deepEqual(band.rows.map(r => [r.id, r.branch, r.stage, r.roles[0]?.terminalId, r.next, r.review.state]), [
+    ['web', 'fix/DEMO-1201-login-form', 'review', undefined, 'Builder — build', 'missing'],
+    ['api', 'fix/DEMO-1201-cache-types', 'review', 'api-terminal', 'Owner — approve', 'missing']
+  ])
+  list.workspaces = list.workspaces.filter(w => w !== api)
+  await add('payment', 'r-api', 'fix/DEMO-1201-login-form', 'DEMO-1300')
+  await refresh()
+  assert.deepEqual(shop().bands, [])
+  list.workspaces[0].name = 'web-a'
+  const other = await add('web-b', 'r-web')
+  await refresh()
+  assert.equal(shop().bands[0].label, 'DEMO-1201 · 1 repos · 2 worktrees')
+  await rename(other.path, other.path + '-moved')
+  await refresh()
+  assert.deepEqual(shop().bands[0].rows.map(r => r.repoLabel), ['web · web-a', 'web · web-b'])
+  assert.deepEqual(model().inert[0].path, ['shop', 'DEMO-1201', 'web · web-b'])
+})
+
+test('T9 T17 Needs you routes Owner and chat to workspaces, failed terminals first and held plans nowhere', async t => {
+  const { add, state, start, events, calls, model, rpc } = await projectFixture(t)
+  await add('web')
+  await add('api')
+  await add('both')
+  for (const id of ['chat', 'held', 'inert']) {
+    const ws = await add(id)
+    await writeFile(planAt(ws), id === 'chat' ? 'Status: planned' : 'Branch: other\nNext: Owner — check')
+  }
+  state.agents = { web: [pane('waiting', 'waiting'), pane('failed', 'done', 'tester · QA')],
+    chat: [pane(null, 'waiting', null)], both: [pane('both', 'waiting')], held: [pane('live', 'waiting')] }
+  await start()
+  await events['agent.status.changed']({ workspaceId: 'web', terminalId: 'failed', state: 'done',
+    mainAgent: { state: 'done', outcome: 'failure' }, receivedAt: 2 })
+  const { needs, inert, sections } = model()
+  assert.deepEqual(needs.map(n => [n.row.id, n.target]), [
+    ['api', { workspaceId: 'api' }], ['both', { workspaceId: 'both' }], ['chat', { workspaceId: 'chat' }],
+    ['held', { terminalId: 'live' }], ['web', { terminalId: 'failed' }]
+  ])
+  assert.equal(needs[3].held, 'Plan for other: Owner — check')
+  assert.deepEqual(inert.map(i => [i.kind, i.workspaceId, i.target]), [['held', 'inert', undefined]])
+  assert.deepEqual(sections.find(s => s.label === 'shop').waits[0].path, ['shop', 'DEMO-1201', 'api'])
+  calls.length = 0
+  for (const item of needs) assert.deepEqual(await rpc.focus(item.target), { ok: true })
+  assert.deepEqual(calls, [
+    ['workspace.open', { workspaceId: 'api' }], ['workspace.open', { workspaceId: 'both' }],
+    ['workspace.open', { workspaceId: 'chat' }], ['terminal.focus', { terminalId: 'live' }],
+    ['terminal.focus', { terminalId: 'failed' }]
+  ])
+})
+
+for (const offline of [false, true]) test('T2f regroup ' + (offline ? 'offline' : 'readable') + ' sibling', async t => {
+  const repos = [...inventoryRepos]
+  const { start, add, state, model, refresh } = await projectFixture(t, cliStub({ repos }))
+  await add('web')
+  const api = await add('api')
+  await start()
+  if (offline) await rename(api.path, api.path + '-away')
+  await refresh()
+  assert.equal(model().sections[0].bands[0].label, 'DEMO-1201 · 2 repos')
+  repos[2] = { ...repos[2], projectGroupId: 'g2' }
+  state.time += 61000
+  await refresh()
+  assert.equal(model().sections.length, 2)
+  const moved = model().sections.find(s => s.key === 'group:g2')
+  assert.deepEqual(moved.rows.map(row => row.id), ['api'])
+  assert.equal(moved.unavailable.length, offline ? 1 : 0)
+  assert.ok(model().sections.every(s => !s.bands.length))
 })
