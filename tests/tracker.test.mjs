@@ -90,6 +90,23 @@ test('plan facts read header fields and require the exact Owner role', () => {
   }
 })
 
+for (const [header, ticket] of [
+  ['', null], ['Ticket:', null], ['Ticket:   ', null],
+  ['Ticket: none', null], ['Ticket: NONE', null], ['Ticket:  nOnE ', null],
+  ['Ticket: <uppercase key or none>', null], ['Ticket:  <uppercase key or none> ', null],
+  ['Ticket:  AND-25 ', 'AND-25'], ['Ticket: NONE-7', 'NONE-7']
+]) {
+  test(`Task badge and Intake ticket for ${JSON.stringify(header)}`, () => {
+    const plan = '# T\n' + header + '\n'
+    const task = taskModel({ stage: 'intake', name: 'wt' }, { plan, files: [{ name: 'plan.md', at: 1 }] })
+    const intake = task.stages.intake
+    assert.deepEqual(
+      [planFacts(plan).ticket, task.ticket, new Map(intake.facts).get('Ticket'), intake.summary],
+      [ticket, ticket, ticket, ticket ? 'Ticket ' + ticket + ' · Plan present' : 'Plan present']
+    )
+  })
+}
+
 test('the shared editor link is created once, ignored by Git, and opened by exact argv', async t => {
   const { ensureTabFile, openTab } = await import('../plugins/mergecraft-tracker/tab.mjs')
   const repo = await realpath(await mkdtemp(join(tmpdir(), 'ass3m tab ')))

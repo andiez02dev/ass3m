@@ -57,11 +57,12 @@ export async function flowFiles(root) {
 export function planFacts(text) {
   const field = name => new RegExp('^' + name + ':[ \\t]*(.*)$', 'm').exec(text)?.[1].trim() || null
   const next = field('Next')
+  const ticket = field('Ticket')
   return {
     title: /^# (.+)$/m.exec(text)?.[1].trim() || null,
     next,
     owner: next?.split(' — ', 1)[0] === 'Owner',
-    ticket: field('Ticket'),
+    ticket: ticket?.toLowerCase() === 'none' || ticket === '<uppercase key or none>' ? null : ticket,
     baseBranch: field('Base branch'),
     baseSha: field('Base SHA'),
     round: field('Round'),

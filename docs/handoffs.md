@@ -5,7 +5,7 @@
 | Intake | Tech Lead (`lead`) | Task or ticket | Questions and answers in `.flow/plan.md` | Resolve blocking questions. |
 | Plan | Tech Lead (`lead`) | Agreed behavior | Scope, acceptance and Verify in `.flow/plan.md` | Obtain plan approval when required. |
 | Build | Builder (`builder`) | Plan and Builder request | Local commits and Build log | Commit the agreed changes. |
-| Verify | Builder (`builder`), QA Tester (`tester`) when needed | Candidate commit and planned checks | Build log with SHA, command and exit code. Running-app cases go in `.flow/test-report-<n>.md`. | The Tech Lead checks evidence against live HEAD. QA may run alongside Review on that SHA. |
+| Verify | Builder (`builder`), QA Tester (`tester`) when needed | Candidate commit and planned checks | Build log with SHA, command and exit code. Running-app cases go in `.flow/test-report-<n>.md`. | The Tech Lead checks evidence against live HEAD. Only optional QA cases or those with an owner exception for that SHA may overlap review on it. |
 | Review | Code Reviewer (`reviewer`) or Tech Lead (`lead`) | Verified commit and either an independent request or a direct-review plan entry | `.flow/review-r<n>.md`, published with `ass3m publish-review` | The owner must consent to each independent round for its exact SHA. |
 | Ship | Tech Lead (`lead`) | Current PASS and applicable QA results | `.flow/pr.md` | Get separate owner approval for push and PR. Follow repo rules for CI and merge. |
 
@@ -17,7 +17,7 @@ The Tech Lead seeds Acceptance with stable A-IDs and UNVERIFIED rows for multipl
 
 In `.flow/plan.md`, write `[plan.md, Build log, A1 run 2](#build-log)` when the entry is labeled A1 run 2. Write `[test-report-3.md, T2](test-report-3.md#cases)` when that sibling report has a Cases heading and a T2 label. A file-aware Markdown viewer can follow the links. In the built-in inspector, use the visible filename and locator to open the corresponding document and find the entry.
 
-When QA and review overlap, the Tech Lead waits for required evidence or calls out the pending coverage in the request. Missing required coverage blocks PASS unless independently verified on that HEAD. When both roles settle, reconcile their reports with the clean checkout. After a partial rerun, link each untouched case to the report that ran it and retain the original SHA and applicable subset.
+Before asking for a Code Reviewer or starting a Tech Lead review, require PASS evidence for each required case on the current full HEAD SHA. Only a dated owner exception recorded in the Acceptance row for that gap and SHA permits proceeding with missing evidence. Missing required coverage blocks PASS unless independently verified on that HEAD or covered by that exception. Only optional or excepted QA cases may overlap review on the same SHA. Reconcile both reports with the clean checkout once both roles settle. Keep links to earlier reports, including untouched cases, and older exceptions as history only.
 
 ## Find the current state
 
@@ -45,7 +45,7 @@ Use `Next: <who> — <action>; <request, report or Dispatch>` and update it at e
 ## Simulated handoffs
 
 - **Straight path.** Intake records the expected behavior. The owner approves the plan. The Builder commits A and records green Verify on A. The QA Tester records applicable cases in `.flow/test-report-1.md`. The owner consents to round 1 for A, and the Code Reviewer publishes PASS at `.flow/review-r1.md`. The Tech Lead checks the clean checkout at A, settles QA and prepares `.flow/pr.md` for separate push and PR approval.
-- **Correction.** Round 1 records CHANGES on A. The same Builder fixes the findings and verifies B. The QA Tester reruns affected cases and cites `.flow/test-report-1.md` for untouched cases and their original SHA. The owner consents to round 2 for B. The Code Reviewer publishes PASS on B at `.flow/review-r2.md`.
+- **Correction.** Round 1 records CHANGES on A. The same Builder fixes the findings and verifies B. The QA Tester reruns required cases on B unless the owner grants a dated exception for a gap on B. Link `.flow/test-report-1.md` as history. The owner consents to round 2 on B, and the Code Reviewer publishes PASS at `.flow/review-r2.md`.
 - **HEAD moves after Verify or PASS.** Keep the previous evidence or verdict with the SHA and scope it covered. Return through the allowed transition to `building`, reassess affected checks, run full Verify on the final HEAD and choose the review path again. An independent round needs fresh owner consent for the new SHA. For a direct review, record the new round in the plan header before reviewing.
 
 ## Resume

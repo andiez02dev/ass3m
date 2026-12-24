@@ -9,7 +9,7 @@ Base SHA: <commit the branch was cut from>
 Dispatch: <builder dispatch id>
 Round: 0
 Last reviewed SHA: none
-Review path: <Lead for eligible low-risk changes, otherwise independent Reviewer; reason>
+Review path: <Light (one Builder, Lead review) or Full (plan check, independent Reviewer); reason>
 Commit strategy: <new logical changes; correction targets per `~/.agents/mergecraft/commit-policy.md`>
 Rewrite safety: <remote/sharing evidence, target commits, preserved previous-review refs; or reason to preserve history>
 
@@ -43,7 +43,7 @@ Use PASS, FAIL, BLOCKED with a reason, or UNVERIFIED for missing evidence. Use `
 
 Record the full tested SHA and use paths relative to this plan. For example, `[test-report-3.md, T1](test-report-3.md#cases)` points to case T1 under a Cases heading, and `[plan.md, Build log, A1 run 2](#build-log)` points to the Build log entry labeled A1 run 2. Keep the path and locator visible in the link text. Leave detailed output in the source.
 
-For older evidence, retain the original result, full SHA and source. State the subset it covers, the candidate SHA and why it still applies. Mark affected or uncertain coverage UNVERIFIED until rechecked. A prior verdict stays with its original SHA, and full Verify still runs on the final HEAD.
+Keep older results, full SHAs, source links and owner exceptions as history only. Before either review, each required subset needs PASS evidence on the current full HEAD SHA or a dated owner exception for that gap and SHA. Link a single check to its Build log entry with that SHA or use a row. Full Verify still runs on the final HEAD.
 
 ## Test cases
 1. <T1 (A1): case and expected result, for plans with an index>
