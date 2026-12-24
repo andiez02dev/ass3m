@@ -46,6 +46,7 @@ export function createRepoInventory({ runCli, now = Date.now, onChange }) {
     pending = true
     try {
       const { stdout } = await runCli(['repo', 'list', '--environment', 'local', '--json'])
+      if (disposed) return
       const { ok, result } = JSON.parse(stdout)
       if (ok !== true || !Array.isArray(result?.repos) || result.truncated === true) throw Error('Incomplete inventory')
       repos = project(result.repos)
@@ -53,6 +54,7 @@ export function createRepoInventory({ runCli, now = Date.now, onChange }) {
       due = fetchedAt + 60000
       failures = 0
     } catch {
+      if (disposed) return
       due = now() + [15, 30, 60, 120, 300][Math.min(failures++, 4)] * 1000
       if (fetchedAt === null) return
     } finally {

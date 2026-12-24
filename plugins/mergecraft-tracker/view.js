@@ -36,7 +36,8 @@ function render() {
   if (workspaceId !== renderedTask) {
     stageTab = null
     if (renderedTask !== undefined) {
-      key = workspaceId ? 'back-to-tracker' : 'task:' + renderedTask
+      key = workspaceId && renderedTask ? 'repo-tab:' + workspaceId :
+        workspaceId ? 'back-to-tracker' : 'task:' + renderedTask
       window.scrollTo(0, 0)
     }
     renderedTask = workspaceId
@@ -47,7 +48,7 @@ function render() {
   }
   if (state.snapshot && !state.snapshot.loading) {
     if (task) {
-      const { page, disconnect } = renderTask(task, { run, selectStage }, stageTab)
+      const { page, disconnect } = renderTask(task, { run, selectStage, pending: () => state.pending }, stageTab)
       tracker.replaceChildren(page)
       if (state.snapshot.note) {
         const notice = element('p', 'notice', state.snapshot.note)
@@ -63,6 +64,8 @@ function render() {
   }
   if (key) {
     const replacement = Array.from(tracker.querySelectorAll('[data-focus-key]')).find(node => node.dataset.focusKey === key)
+      ?? (key.startsWith('repo-tab:') ? tracker.querySelector('[role="tab"][aria-selected="true"]') ??
+        tracker.querySelector('[data-focus-key="back-to-tracker"]') : null)
       ?? (key.startsWith('task:') ? tracker.querySelector('[data-focus-key="scope-all"]') : null)
     replacement?.focus({ preventScroll: true })
     if (replacement instanceof HTMLInputElement && selection && selection[0] !== null) {
@@ -131,7 +134,10 @@ async function run(method, input) {
       status.textContent = ''
       announce(result.message || '', result.tone || 'danger')
     }
-    if (result.ok && method === 'tracker.task') await refresh()
+    if (method === 'tracker.task') {
+      if (result.ok) await refresh()
+      else tracker.querySelector('[role="tab"][aria-selected="true"]')?.focus()
+    }
     if (result.ok && input?.kind === 'new') {
       state.draft = null
       render()

@@ -163,6 +163,51 @@ function detail(task, selected, actions) {
       ...(files.length ? files : [element('p', 'muted', 'No record yet')]))))
 }
 
+function repositories(header, actions) {
+  const info = element('dl', 'ticket-info',
+    element('dt', 'muted', 'Ticket'), element('dd', '', header.label),
+    element('dt', 'muted', 'Shared Lead'), element('dd', '', header.sharedLead.text))
+  const tabs = element('div', 'repo-tabs')
+  tabs.setAttribute('role', 'tablist')
+  tabs.setAttribute('aria-label', 'Repositories')
+  const enabled = header.tabs.filter(tab => !tab.unavailable)
+  const current = header.tabs.find(tab => tab.selected)
+  const entry = current.unavailable ? enabled[0] ?? current : current
+  for (const [index, tab] of header.tabs.entries()) {
+    const activate = () => {
+      if (tab.unavailable || tab.selected || actions.pending()) return
+      return actions.run('tracker.task', { workspaceId: tab.workspaceId })
+    }
+    const control = button(tab.label, activate, { key: 'repo-tab:' + tab.workspaceId, className: 'repo-tab' })
+    control.id = 'repo-tab-' + index
+    control.tabIndex = entry === tab ? 0 : -1
+    control.setAttribute('role', 'tab')
+    control.setAttribute('aria-controls', 'repo-panel')
+    control.setAttribute('aria-selected', String(tab.selected))
+    control.title = tab.branch
+    if (tab.unavailable) {
+      control.setAttribute('aria-disabled', 'true')
+      control.append(' (Not available)')
+    } else if (tab.waiting) {
+      control.append(element('span', 'warn-text', '⚑'), element('span', 'sr-only', 'needs you'))
+    }
+    control.addEventListener('keydown', event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+      event.preventDefault()
+      if (actions.pending() || !enabled.length) return
+      const position = enabled.indexOf(tab)
+      const offset = event.key === 'ArrowLeft' ? -1 : 1
+      const target = event.key === 'Home' ? enabled[0] : event.key === 'End' ? enabled.at(-1) :
+        enabled[(position + offset + enabled.length) % enabled.length]
+      const destination = tabs.children[header.tabs.indexOf(target)]
+      destination.focus()
+      destination.click()
+    })
+    tabs.append(control)
+  }
+  return element('section', 'ticket-head', info, tabs)
+}
+
 export function renderTask(task, actions, stageTab) {
   const { run } = actions
   const stage = STAGES.find(item => item.id === task.stage)
@@ -175,6 +220,7 @@ export function renderTask(task, actions, stageTab) {
     stage?.name ?? 'Unknown')
   stageBadge.dataset.stage = task.stage
   const badges = element('div', 'task-badges',
+    task.warning ? element('span', 'task-badge warn-text', task.warning) : null,
     task.ticket ? element('span', 'task-badge mono', task.ticket) : null, stageBadge,
     task.linked === false ? element('span', 'task-badge', 'Primary checkout') : null,
     task.round ? element('span', 'task-badge', 'Round ' + task.round) : null,
@@ -186,14 +232,18 @@ export function renderTask(task, actions, stageTab) {
       button('Open worktree', () => run('tracker.focus', workspace), { path: UI_ICONS.open }),
       button('Plan', task.plan ? () => run('tracker.openFile', { ...workspace, name: 'plan.md' }) : null, { path: UI_ICONS.file }),
       button('Layout', task.linked && task.projectId ? () => run('tracker.action', { kind: 'layout', ...target }) : null)))
-  const waits = task.waits.length ? element('section', 'waits',
-    element('h2', 'waits-title', icon(UI_ICONS.bell), 'Waiting for you'),
+  const waits = task.waits.length || task.heldWait ? element('section', 'waits',
+    element('h2', 'waits-title', icon(UI_ICONS.bell), task.waits.length ? 'Waiting for you' : 'Plan wait (read-only)'),
     ...task.waits.map((wait, index) => element('div', 'task-wait',
       element('div', '', element('strong', '', wait.text),
         element('small', 'muted', [wait.source, relativeTime(wait.since)].filter(Boolean).join(' · '))),
       wait.file ? button('Open ' + wait.file, () => run('tracker.openFile', { ...workspace, name: wait.file }),
         { path: UI_ICONS.open, key: 'waiting:' + index })
         : wait.focus ? agentButton(wait, wait.name, run, 'waiting-agent:' + agentKey(wait, index), 'btn sm') : null))) : null
+  if (task.heldWait) {
+    const { text, source, reason } = task.heldWait
+    waits.append(element('div', 'task-wait muted', element('div', '', text, element('small', '', source + ' · ' + reason))))
+  }
   const facts = element('dl', 'task-facts', ...task.facts.map(([label, value]) => element('div', '',
     element('dt', 'muted', label), element('dd', label === 'Plan changed' ? '' : 'mono',
       (typeof value === 'number' ? relativeTime(value) : value) || '—'))))
@@ -204,8 +254,25 @@ export function renderTask(task, actions, stageTab) {
     task.agentStatusUnavailable ? element('p', 'muted', 'Agent status unavailable') : null,
     element('div', 'task-role-grid', ...task.roles.map(agent => roleCard(agent, run, false))),
     otherAgents(task.otherAgents, run))
-  const { node, disconnect } = diagram(task, actions, selected)
-  const page = element('div', 'task-page', header, waits, element('section', 'task-fact-panel', facts, review),
-    roles, node, detail(task, selected, actions))
-  return { page, disconnect }
+  const panel = element('section', 'task-page', header, waits,
+    element('section', 'task-fact-panel', facts, task.limited ? null : review), roles)
+  let disconnect
+  if (task.limited) panel.append(element('p', 'notice', task.notice))
+  else {
+    const graph = diagram(task, actions, selected)
+    disconnect = graph.disconnect
+    panel.append(graph.node, detail(task, selected, actions))
+  }
+  if (task.stale || task.limited) {
+    for (const control of panel.querySelectorAll('.task-actions button, .waits button, .task-roles button, button.task-party, .task-record button')) {
+      control.disabled = true
+    }
+  }
+  if (!task.ticketHeader) return { page: panel, disconnect }
+  const ticket = repositories(task.ticketHeader, actions)
+  panel.id = 'repo-panel'
+  panel.tabIndex = 0
+  panel.setAttribute('role', 'tabpanel')
+  panel.setAttribute('aria-labelledby', ticket.querySelector('[aria-selected="true"]').id)
+  return { page: element('div', 'task-page', ticket, panel), disconnect }
 }

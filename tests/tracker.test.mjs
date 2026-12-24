@@ -709,11 +709,15 @@ test('Tracker actions validate named local targets and stop unsafe or duplicate 
     finish = resolve
     started?.()
   })
-  registerActions(orca, runMergecraft)
+  let available = false
+  registerActions(orca, runMergecraft, () => available)
   const request = (kind, fields, context) => handlers['tracker.action'](
     { kind, ...(kind === 'new' ? {} : { workspaceId: 'task' }), projectId: 'project', ...fields }, context)
   assert.deepEqual(await handlers['tracker.projects'](), [{ id: 'project', name: 'Repo' }])
 
+  for (const kind of ['plan', 'layout']) assert.equal((await request(kind)).message, 'That worktree is no longer available.')
+  assert.deepEqual(calls, [])
+  available = true
   assert.match((await request('plan')).message, /plan.*unavailable/i)
   await symlink(join(repo, '.git/config'), plan)
   assert.equal((await request('plan')).ok, false)
@@ -824,6 +828,7 @@ test('Tracker actions validate named local targets and stop unsafe or duplicate 
   terminals = []
 
   waiting = new Promise(resolve => { started = resolve })
+  registerActions(orca, runMergecraft, () => false)
   const creation = request('new', { name: 'FNX-27-fix-panel', base: 'main' })
   await waiting
   assert.deepEqual(calls[1], {
@@ -1739,11 +1744,11 @@ async function taskScanFixture(t, agents = []) {
       if (method === 'workspace.readContext') return state.selected ? { workspaceId: state.selected } : null
       if (method === 'agents.list') {
         if (state.failAgents) throw new Error('temporary agent list failure')
+        await state.onAgents?.()
         return { agents: state.agents }
       }
       assert.equal(method, 'statusBar.update')
       state.status = params.text
-      await state.beforeStatus?.()
     } },
     log() {},
     panels: { handle: (name, handler) => requests.set(name, handler),
@@ -1909,7 +1914,8 @@ test('Task refresh keeps the last details through incomplete scans and falls bac
   const previous = get().task
   const expectStale = async pattern => {
     const snapshot = await refresh()
-    assert.deepEqual(snapshot.task, previous)
+    assert.equal(snapshot.task.stale, true)
+    assert.deepEqual(details(snapshot.task), details(previous))
     assert.match(snapshot.note, pattern)
   }
 
@@ -1932,10 +1938,10 @@ test('Task refresh keeps the last details through incomplete scans and falls bac
   await rename(join(task.path, '.git.saved'), join(task.path, '.git'))
 
   state.selected = task.id
-  state.beforeStatus = () => rename(join(task.path, '.git'), join(task.path, '.git.saved'))
+  state.onAgents = () => rename(join(task.path, '.git'), join(task.path, '.git.saved'))
   await expectStale(/last known/i)
-  assert.ok(get().rows.some(row => row.id === task.id), 'the Task Git read can fail after a successful row scan')
-  state.beforeStatus = undefined
+  assert.deepEqual(get().unavailable.map(entry => entry.workspaceId), [task.id])
+  delete state.onAgents
   await rename(join(task.path, '.git.saved'), join(task.path, '.git'))
 
   await writeFile(plan, '# Fresh Task\nStatus: building\n')
@@ -2321,8 +2327,13 @@ async function projectFixture(t, runner = cliStub({ repos: inventoryRepos })) {
           return list
         case 'workspace.readContext': return { workspaceId: state.selected }
         case 'project.list': return { projects }
-        case 'agents.list': return { agents: state.agents[input.workspaceId] ?? [] }
-        case 'statusBar.update': state.status = input.text; return state.onStatus?.()
+        case 'agents.list':
+          await state.onAgents?.(input)
+          return { agents: state.agents[input.workspaceId] ?? [] }
+        case 'statusBar.update':
+          state.status = input.text
+          state.statusSnapshot = posts.at(-1)
+          return
         case 'terminal.focus': return { focused: true }
         case 'workspace.open':
         case 'editor.open': return { opened: true }
@@ -2496,7 +2507,7 @@ test('T2 cold invalid inventory replies leave scans available', async t => {
 })
 
 test('T6 only safe, complete, unambiguous plans on the current branch link or require attention', async t => {
-  const { add, start, state, refresh } = await projectFixture(t)
+  const { add, start, state, refresh, open, rpc } = await projectFixture(t)
   await add('web')
   const ws = await add('api', 'r-api', 'feature/a')
   const plan = planAt(ws)
@@ -2522,6 +2533,17 @@ test('T6 only safe, complete, unambiguous plans on the current branch link or re
     assert.deepEqual(needs.map(n => n.row.id), active ? ['api'] : [])
     assert.deepEqual(inert.map(n => n.workspaceId), held ? ['api'] : [])
     assert.equal(sections[0].bands.length, active && branchState === 'full' && ticketState === 'valid' ? 1 : 0)
+    assert.ok((await open('api')).ok)
+    const { task } = rpc.get()
+    assert.equal(task.ticket, active && ticketState === 'valid' ? 'DEMO-1201' : null)
+    assert.equal(task.warning, branchState === 'absent' ? null : reason)
+    const intake = new Map(task.stages.intake.facts)
+    if (branchState === 'absent') assert.equal(intake.get('Branch'), 'not recorded in plan')
+    assert.equal(intake.get('Ticket'), held && ticketState === 'valid' ? 'DEMO-1201 (plan)' :
+      ticketState === 'invalid' ? 'DEMO 1201 (plan)' : task.ticket)
+    assert.equal(task.waits.length, active ? 1 : 0)
+    assert.deepEqual(task.heldWait, held ? { text: next, reason, source: 'plan.md · Next: Owner (read-only)' } : null)
+    assert.equal(new Map(task.stages.review.facts).get('Next'), row.next)
   }
   await check('active', 'full', 'valid')
   gitAt(ws.path, 'branch', 'feature/b')
@@ -2564,7 +2586,7 @@ test('T6 only safe, complete, unambiguous plans on the current branch link or re
 })
 
 test('T6b nested workspace never borrows its own or its parent’s records', async t => {
-  const { start, add, state, rpc, list, refresh } = await projectFixture(t)
+  const { start, add, state, rpc, list, refresh, calls, launches } = await projectFixture(t)
   const parent = await add('parent', 'r-api', 'parent', 'P-1')
   const inner = { ...parent, path: join(parent.path, 'inner'), id: 'w', name: 'inner' }
   list.workspaces = [inner]
@@ -2577,13 +2599,18 @@ test('T6b nested workspace never borrows its own or its parent’s records', asy
   assert.deepEqual([row.limited, row.label, row.stage, row.next, row.owner, row.agents[0].terminalId],
     ['not-root', 'Nested path', null, null, false, 'inner-pane'])
   assert.equal(state.status, 'ASS3M')
+  assert.ok((await rpc.task({ workspaceId: 'w' })).ok)
+  assert.equal(rpc.get().task.limited, true)
+  calls.length = 0
+  await unavailableActions(rpc, calls, launches, 'w')
+  assert.ok(!JSON.stringify(rpc.get()).includes(gitAt(parent.path, 'rev-parse', 'HEAD').slice(0, 7)))
   assert.doesNotMatch(JSON.stringify(rpc.get()), /P-1|C-2|review-r1|test-report-1|pr\.md/)
   await rm(join(parent.path, '.flow'), { recursive: true })
   assert.equal((await refresh()).rows[0].limited, 'not-root')
 })
 
 test('T10 only the same unavailable checkout retains one last active wait until recovery or removal', async t => {
-  const { start, add, list, state, refresh, calls, rpc } = await projectFixture(t)
+  const { start, add, list, state, refresh, calls, rpc, launches } = await projectFixture(t)
   const web = await add('web')
   const api = await add('api')
   const path = api.path
@@ -2607,6 +2634,11 @@ test('T10 only the same unavailable checkout retains one last active wait until 
         [['api', 'feature/api', entries[0].seenAt, entries[0].since]])
     }
     assert.equal((await rpc.next()).message, 'No agent needs you.')
+    calls.length = 0
+    assert.equal((await rpc.focus({ workspaceId: 'api' })).ok, false)
+    assert.equal((await rpc.task({ workspaceId: 'api' })).ok, false)
+    assert.equal((await rpc.openFile({ workspaceId: 'api', name: 'plan.md' })).ok, false)
+    await unavailableActions(rpc, calls, launches, 'api')
     return entries[0]
   }
   const recover = async () => {
@@ -2690,7 +2722,7 @@ test('T4 T5 T7 T8 T10h band labels distinguish matching names, branches and offl
       { id: 'abcdef12-' + n, displayName: 'api', kind: 'git', projectGroupId: 'g1' },
       { id: 'docs-' + n, displayName: 'docs', kind: 'git', projectGroupId: 'docs-group-' + n }
     ])]
-  const { add, start, model, refresh, list, state } = await projectFixture(t, cliStub({ repos }))
+  const { add, start, model, refresh, list, state, open, rpc } = await projectFixture(t, cliStub({ repos }))
   for (const n of ['1', '2']) {
     await add('docs' + n, 'docs-' + n)
     await add('api' + n, 'abcdef12-' + n)
@@ -2705,6 +2737,10 @@ test('T4 T5 T7 T8 T10h band labels distinguish matching names, branches and offl
     [['shop', 'DEMO-1201', 'api · abcdef12-1'], { workspaceId: 'api1' }],
     [['shop', 'DEMO-1201', 'api · abcdef12-2'], { workspaceId: 'api2' }]
   ])
+  await open('api1')
+  assert.deepEqual(rpc.get().task.ticketHeader.tabs.map(tab => tab.label), ['api · abcdef12-1', 'api · abcdef12-2'])
+  await open('kiosk')
+  assert.equal(rpc.get().task.ticketHeader, null)
   assert.equal(model().sections.find(s => s.label === 'kiosk_app').rows[0].ticket, 'KSK-1042')
   list.workspaces = []
   await add('web', 'r-web', 'fix/DEMO-1201-login-form')
@@ -2728,6 +2764,9 @@ test('T4 T5 T7 T8 T10h band labels distinguish matching names, branches and offl
   await rename(other.path, other.path + '-moved')
   await refresh()
   assert.deepEqual(shop().bands[0].rows.map(r => r.repoLabel), ['web · web-a', 'web · web-b'])
+  await open('web')
+  assert.deepEqual(rpc.get().task.ticketHeader.tabs.map(tab => [tab.label, tab.unavailable]),
+    [['web · web-a', false], ['web · web-b', true]])
   assert.deepEqual(model().inert[0].path, ['shop', 'DEMO-1201', 'web · web-b'])
 })
 
@@ -2764,19 +2803,505 @@ test('T9 T17 Needs you routes Owner and chat to workspaces, failed terminals fir
 
 for (const offline of [false, true]) test('T2f regroup ' + (offline ? 'offline' : 'readable') + ' sibling', async t => {
   const repos = [...inventoryRepos]
-  const { start, add, state, model, refresh } = await projectFixture(t, cliStub({ repos }))
+  const { start, add, state, model, refresh, open, rpc } = await projectFixture(t, cliStub({ repos }))
   await add('web')
   const api = await add('api')
   await start()
   if (offline) await rename(api.path, api.path + '-away')
   await refresh()
   assert.equal(model().sections[0].bands[0].label, 'DEMO-1201 · 2 repos')
+  assert.ok((await open('web')).ok)
+  assert.equal(rpc.get().task.ticketHeader.tabs.length, 2)
   repos[2] = { ...repos[2], projectGroupId: 'g2' }
   state.time += 61000
   await refresh()
   assert.equal(model().sections.length, 2)
+  assert.equal(rpc.get().task.ticketHeader, null)
   const moved = model().sections.find(s => s.key === 'group:g2')
   assert.deepEqual(moved.rows.map(row => row.id), ['api'])
   assert.equal(moved.unavailable.length, offline ? 1 : 0)
   assert.ok(model().sections.every(s => !s.bands.length))
+})
+
+test('T14 T15 limited Task contains only workspace identity and live roles', () => {
+  const task = taskModel({ id: 'w', name: 'inner', limited: 'not-root', agents: [
+    { role: 'builder', title: 'builder · nested', terminalId: 'live', state: 'working' }
+  ] })
+  assert.equal(task.notice, 'This workspace is inside another checkout. ASS3M records are read only at a worktree root.')
+  assert.deepEqual(task.facts, [['Repo', 'Unknown repository'], ['Repo ID', 'Unknown'],
+    ['Repo identity', 'Not available'], ['Worktree', 'inner'], ['Workspace ID', 'w']])
+  assert.equal(task.roles[1].terminalId, 'live')
+  assert.deepEqual(task.activity, [])
+  assert.equal(Object.keys(task.stages).length, 6)
+  for (const detail of Object.values(task.stages)) {
+    assert.equal(detail.summary, 'Not available for a nested path')
+    assert.deepEqual(detail.records, [])
+    assert.deepEqual(detail.facts, [])
+  }
+})
+
+test('T11 T12 T14 switching repositories keeps each Task’s facts, records, activity and targets together', async t => {
+  const repos = inventoryRepos.map(repo => repo.id === 'r-api' ? { ...repo, displayName: 'shop-api' } : repo)
+  const { start, add, rpc, open, calls, runner, events, state } = await projectFixture(t, cliStub({ repos }))
+  const heads = {}, reviewed = {}
+  for (const id of ['web', 'api']) {
+    const ws = await add(id)
+    if (id === 'api') ws.name = 'api-DEMO-1201'
+    const base = gitAt(ws.path, 'rev-parse', 'HEAD')
+    gitAt(ws.path, 'commit', '--allow-empty', '-qm', 'work-' + id)
+    heads[id] = gitAt(ws.path, 'rev-parse', 'HEAD')
+    reviewed[id] = id === 'web' ? base : heads[id]
+    const record = (name, text) => writeFile(join(ws.path, '.flow', name), text)
+    await record('plan.md', await readFile(planAt(ws), 'utf8') + 'Base SHA: ' + base + '\n')
+    await record('review-r1.md', 'Review type: Reviewer\nVerdict: PASS\nReviewed SHA: ' + reviewed[id])
+    await record('test-report-1.md', 'Result: ' + (id === 'web' ? 'FAIL' : 'PASS') + '\nTested SHA: ' + heads[id])
+    if (id === 'api') await record('pr.md', 'api')
+    state.agents[id] = [pane('lead-' + id, 'working', 'lead · claude (main)'),
+      pane(id, 'working', id === 'web' ? 'tester · web' : 'builder · api')]
+  }
+  await start()
+  for (const id of ['web', 'api']) await events['agent.status.changed']({ workspaceId: id, terminalId: id,
+    title: state.agents[id][1].title, state: id === 'web' ? 'done' : 'working', receivedAt: 100 })
+  for (const id of ['web', 'api', 'web']) {
+    const api = id === 'api'
+    assert.ok((await open(id)).ok)
+    const { task } = rpc.get()
+    assert.equal(task.workspaceId, id)
+    assert.equal(task.stage, api ? 'review' : 'verify')
+    assert.deepEqual(task.ticketHeader.sharedLead, { state: 'unverified',
+      text: 'Not verified — Orca records no Lead scope across worktrees. Each tab shows its repo’s own Lead.' })
+    assert.deepEqual(task.ticketHeader.tabs.map(tab => [tab.workspaceId, tab.selected, tab.waiting]),
+      [['web', !api, false], ['api', api, true]])
+    assert.deepEqual(Object.keys(task.stages), ['intake', 'plan', 'build', 'verify', 'review', 'ship'])
+    assert.deepEqual(Object.values(task.stages).map(s => s.summary), [
+      'Ticket DEMO-1201 · Plan present', 'No record yet', '1 commit since base · Dispatch ctx_' + id,
+      api ? 'test-report-1.md · PASS' : 'test-report-1.md · FAIL',
+      api ? 'review-r1.md · Passed' : 'review-r1.md · Outdated', api ? 'PR draft present' : 'No record yet'
+    ])
+    assert.deepEqual(Object.values(task.stages).map(s => s.records.map(r => r.name)), [
+      ['plan.md'], ['plan.md'], [], ['plan.md', 'test-report-1.md'], ['review-r1.md'], api ? ['pr.md'] : []
+    ])
+    assert.equal(task.review.result, api ? 'Passed' : 'Outdated')
+    const review = new Map(task.stages.review.facts)
+    assert.equal(review.get('Reviewed SHA'), reviewed[id])
+    assert.equal(review.get('Next'), api ? 'Owner — approve' : 'Builder — build')
+    assert.deepEqual(task.roles.map(r => [r.role, r.terminalId]), [['lead', 'lead-' + id],
+      ['builder', api ? 'api' : undefined], ['tester', api ? undefined : 'web'], ['reviewer', undefined]])
+    assert.deepEqual(task.waits.map(w => w.text), api ? ['approve'] : [])
+    assert.equal(new Map(task.facts).get('Branch'), 'feature/' + id)
+    assert.equal(new Map(task.facts).get('HEAD'), heads[id].slice(0, 7) + ' · clean')
+    assert.deepEqual(task.activity.filter(a => a.source === 'Git').map(a => a.text), ['work-' + id])
+    assert.deepEqual(task.activity.filter(a => a.source === 'Agent').map(a => [a.name, a.text]),
+      api ? [['Builder', 'Working']] : [['QA Tester', 'Done']])
+    assert.deepEqual(task.activity.filter(a => a.source === '.flow').map(a => a.name).sort(),
+      api ? ['plan.md', 'pr.md', 'review-r1.md', 'test-report-1.md'] : ['plan.md', 'review-r1.md', 'test-report-1.md'])
+    if (api) {
+      assert.deepEqual(task.facts.slice(0, 5).map(pair => pair[1]), ['shop-api', 'r-api', 'git:example/shop-api', 'api-DEMO-1201', 'api'])
+      assert.ok((await rpc.openFile({ workspaceId: id, name: 'pr.md' })).ok)
+      assert.deepEqual(calls.at(-1), ['editor.open', { workspaceId: 'api', path: '.flow/pr.md' }])
+      await rpc.focus(task.roles[1].focus)
+      assert.deepEqual(calls.at(-1), ['terminal.focus', { terminalId: 'api' }])
+    }
+  }
+  assert.deepEqual(runner.calls, [['repo', 'list', '--environment', 'local', '--json']])
+})
+
+function details({ stale, ticketHeader, ...rest }) {
+  return rest
+}
+
+test('T10g Task preserves only the same checkout’s details while recomputing tab availability', async t => {
+  const { add, start, open, list, rpc, refresh, state } = await projectFixture(t)
+  const web = await add('web')
+  const api = await add('api')
+  await start()
+  await open('api')
+  const previous = rpc.get().task
+  const stale = async both => {
+    const { task } = await refresh()
+    assert.equal(task.stale, true)
+    assert.deepEqual(details(task), details(previous))
+    assert.deepEqual(task.ticketHeader.tabs.map(tab => [tab.workspaceId, tab.unavailable]), [['web', both], ['api', true]])
+  }
+  await rename(api.path, api.path + '-away')
+  await stale(false)
+  await rename(api.path + '-away', api.path)
+  assert.equal((await refresh()).task.stale, false)
+  list.truncated = true
+  list.workspaces = [web]
+  await stale(false)
+  list.workspaces.push(api)
+  const marker = join(api.path, '.git')
+  await rename(marker, marker + '.save')
+  await stale(false)
+  await rename(marker + '.save', marker)
+  list.truncated = false
+  await refresh()
+  state.failed = true
+  await stale(true)
+  state.failed = false
+  list.workspaces = [api]
+  await rename(api.path, api.path + '-away')
+  assert.equal((await refresh()).task.ticketHeader, null)
+  api.projectId = 'new-project'
+  assert.equal((await refresh()).task, null)
+})
+
+for (const during of [false, true]) test('T11c rejected switch ' + (during ? 'during read' : 'after refresh'), async t => {
+  const { add, start, open, list, posts, refresh, rpc } = await projectFixture(t)
+  await add('web')
+  const api = await add('api')
+  await start()
+  await open('web')
+  const plan = planAt(api)
+  if (!during) {
+    list.truncated = true
+    await rename(join(api.path, '.git'), join(api.path, '.git.save'))
+    await refresh()
+  }
+  posts.length = 0
+  const result = during ? await duringTaskRead(t, plan, () => open('api'), () => {
+    execFileSync('mv', [plan, plan + '.saved'])
+  }) : await open('api')
+  assert.deepEqual(result, { ok: false, tone: 'neutral', message: 'That worktree is no longer available.' })
+  if (!during) assert.deepEqual(posts, [])
+  assert.ok(posts.every(s => s.task?.workspaceId === 'web'))
+  assert.equal(rpc.get().task.workspaceId, 'web')
+  assert.equal(rpc.get().task.stale, false)
+})
+
+async function unavailableActions(rpc, calls, launches, workspaceId) {
+  for (const kind of ['plan', 'layout']) {
+    assert.deepEqual(await rpc.action({ workspaceId, kind, projectId: 'r-api' }),
+      { ok: false, tone: 'neutral', message: 'That worktree is no longer available.' })
+  }
+  assert.deepEqual([calls, launches], [[], []])
+}
+
+test('T10i T16 stale Task refuses actions until publication even after Git recovery', async t => {
+  const { add, start, state, calls, launches, rpc, open, refresh } = await projectFixture(t)
+  await add('web')
+  const api = await add('api')
+  await writeFile(join(api.path, '.flow/pr.md'), 'API')
+  state.agents = { web: [pane('web', 'waiting')], api: [pane('builder'), pane('extra', 'working', 'shell')] }
+  const index = join(gitAt(api.path, 'rev-parse', '--absolute-git-dir'), 'index')
+  const original = await readFile(index)
+  await start()
+  const interrupt = async () => {
+    await open('api')
+    // Break git status while leaving the checkout, branch and HEAD readable.
+    state.onAgents = ({ workspaceId }) => workspaceId === 'api' && writeFile(index, 'broken')
+    const snapshot = await refresh()
+    delete state.onAgents
+    assert.ok(snapshot.rows.some(row => row.id === 'api'))
+    assert.equal(snapshot.task.stale, true)
+  }
+  const workspace = { workspaceId: 'api' }
+  const requests = [
+    ['focus', workspace, 'workspace.open'], ['focus', { terminalId: 'builder' }, 'terminal.focus'],
+    ['focus', { terminalId: 'extra' }, 'terminal.focus'],
+    ['openFile', { ...workspace, name: 'plan.md' }, 'editor.open'],
+    ['openFile', { ...workspace, name: 'pr.md' }, 'editor.open'],
+    ['action', { ...workspace, projectId: 'r-api', kind: 'plan' }, 'editor.open'],
+    ['action', { ...workspace, projectId: 'r-api', kind: 'layout' }, 'terminal.list']
+  ]
+  const blocked = async () => {
+    calls.length = 0
+    for (const [method, input] of requests) {
+      assert.deepEqual(await rpc[method](input), { ok: false, tone: 'neutral',
+        message: 'Task details are out of date. Wait for the refresh or go back.' })
+      assert.deepEqual([calls, launches], [[], []])
+    }
+  }
+  await interrupt()
+  await blocked()
+  await writeFile(index, original)
+  await blocked()
+  assert.ok((await rpc.next()).ok)
+  assert.deepEqual(calls.at(-1), ['terminal.focus', { terminalId: 'web' }])
+  assert.ok((await rpc.action({ kind: 'new', name: 'NEW-1-test', projectId: 'r-api' })).ok)
+  assert.equal(launches[0][0], 'new')
+  assert.equal((await refresh()).task.stale, false)
+  for (const [method, input, effect] of requests) {
+    calls.length = 0
+    assert.ok((await rpc[method](input)).ok, method)
+    assert.equal(calls.filter(([name]) => name === effect).length, 1)
+  }
+  assert.deepEqual(launches[1], ['open', api.path])
+  await interrupt()
+  assert.ok((await open('web')).ok)
+  assert.equal(rpc.get().task.workspaceId, 'web')
+  await writeFile(index, original)
+  await refresh()
+  await interrupt()
+  assert.deepEqual(await open(null), { ok: true })
+  assert.equal(rpc.get().task, null)
+  assert.ok((await rpc.focus(workspace)).ok)
+})
+
+test('R1 Plan, record and Layout bind to the published checkout before and during live lookups', async t => {
+  const { start, add, open, list, calls, launches, rpc, state } = await projectFixture(t)
+  const api = await add('api')
+  const other = await add('other', 'r-api')
+  await start()
+  assert.ok((await open('api')).ok)
+  const target = { workspaceId: 'api', projectId: 'r-api' }
+  const actions = [
+    () => rpc.action({ ...target, kind: 'plan' }),
+    () => rpc.openFile({ workspaceId: 'api', name: 'plan.md' }),
+    () => rpc.action({ ...target, kind: 'layout' })
+  ]
+  const refused = async () => {
+    calls.length = 0
+    for (const action of actions) assert.equal((await action()).ok, false)
+    assert.ok(calls.every(([name]) => ['workspace.list', 'project.list'].includes(name)))
+    assert.deepEqual(launches, [])
+  }
+  list.workspaces = [{ ...api, path: other.path }]
+  await refused()
+  list.workspaces = [api]
+  gitAt(api.path, 'switch', '-qc', 'replacement')
+  await refused()
+  for (const action of actions) {
+    gitAt(api.path, 'switch', '-q', 'feature/api')
+    let lookups = 0
+    state.onList = () => {
+      if (++lookups === 2) gitAt(api.path, 'switch', '-q', 'replacement')
+    }
+    calls.length = 0
+    assert.equal((await action()).ok, false)
+    assert.ok(!calls.some(([name]) => ['editor.open', 'storage.set'].includes(name)))
+    assert.deepEqual(launches, [])
+  }
+  delete state.onList
+  gitAt(api.path, 'switch', '-q', 'feature/api')
+  for (const action of actions) assert.ok((await action()).ok)
+  assert.deepEqual(launches, [['open', api.path]])
+})
+
+for (const change of ['branch', 'commit', 'plan']) test('R2 never publishes a mixed Task after a mid-scan ' + change + ' change', async t => {
+  const { start, add, open, refresh, state, posts, rpc } = await projectFixture(t)
+  const api = await add('api')
+  const git = (...args) => gitAt(api.path, ...args)
+  const old = git('rev-parse', 'HEAD')
+  await writeFile(join(api.path, '.flow/review-r1.md'), 'Verdict: PASS\nReviewed SHA: ' + old)
+  await writeFile(join(api.path, '.flow/test-report-1.md'), 'Result: PASS\nTested SHA: ' + old)
+  await start()
+  assert.ok((await open('api')).ok)
+  assert.equal(rpc.get().task.review.result, 'Passed')
+  posts.length = 0
+  state.selected = 'api'
+  state.onAgents = async () => {
+    delete state.onAgents
+    if (change === 'plan') return writeFile(planAt(api), 'Status: built\nBranch: refs/heads/other\nNext: Owner — new')
+    if (change === 'branch') git('switch', '-qc', 'other')
+    git('commit', '--allow-empty', '-qm', 'advance')
+  }
+  const snapshot = await refresh()
+  assert.ok(posts.length)
+  const head = git('rev-parse', 'HEAD')
+  for (const { task, rows: [row] } of [...posts, snapshot]) {
+    assert.equal(task.stale, false)
+    assert.equal(row.owner, change === 'commit')
+    assert.equal(task.waits.length, change === 'commit' ? 1 : 0)
+    assert.equal(new Map(task.facts).get('Branch'), change === 'branch' ? 'other' : 'feature/api')
+    assert.equal(new Map(task.facts).get('HEAD'), head.slice(0, 7) + ' · clean')
+    assert.equal(task.review.result, change === 'plan' ? 'Passed' : 'Outdated')
+    assert.equal(row.tester, change === 'plan' ? 'PASS' : 'PASS (outdated)')
+    if (change === 'plan') assert.equal(task.heldWait.text, 'Owner — new')
+  }
+})
+
+test('R3 primary plan I/O failure retains an inert wait, recovery and removal remain distinct', async t => {
+  const { add, start, open, state, refresh, model } = await projectFixture(t)
+  const api = await add('api')
+  api.path = join(api.path, '..', 'r-api')
+  const dir = join(api.path, '.flow')
+  await mkdir(dir)
+  await writeFile(planAt(api), 'Branch: refs/heads/main\nNext: Owner — approve\n')
+  await start()
+  assert.ok((await open('api')).ok)
+  const stat = fs.lstat
+  const denied = t.mock.method(fs, 'lstat', async (path, ...args) => {
+    if (path === planAt(api)) throw Object.assign(Error('permission denied'), { code: 'EACCES' })
+    return stat(path, ...args)
+  })
+  syncBuiltinESMExports()
+  try {
+    for (const time of [2000, 3000]) {
+      state.time = time
+      const { task, rows, unavailable } = await refresh()
+      assert.deepEqual(rows, [])
+      assert.ok(task?.stale)
+      assert.deepEqual(unavailable.map(w => [w.reason, w.wait, w.since]),
+        [['unreadable', 'Owner — approve', 2000]])
+      assert.equal(model().inert.length, 1)
+      assert.equal(state.status, 'ASS3M')
+    }
+  } finally {
+    denied.mock.restore()
+    syncBuiltinESMExports()
+  }
+  assert.equal((await refresh()).task.stale, false)
+  assert.equal(state.status, 'ASS3M · 1 needs you')
+  await rm(planAt(api))
+  const removed = await refresh()
+  assert.deepEqual([removed.task, removed.rows, removed.unavailable], [null, [], []])
+})
+
+test('R4 deactivation discards a late inventory and stops running and queued scans', async t => {
+  let settle
+  const runner = cliStub({ defer: () => new Promise(resolve => { settle = resolve }) })
+  const { start, state, refresh, posts, calls, rpc, add } = await projectFixture(t, runner)
+  await add('api')
+  await start()
+  const initial = rpc.get()
+  posts.length = calls.length = 0
+  state.onList = async () => {
+    delete state.onList
+    void refresh()
+    deactivate()
+    settle({ stdout: JSON.stringify({ ok: true, result: { repos: inventoryRepos } }) })
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  state.selected = 'api'
+  await refresh()
+  assert.deepEqual(posts.map(s => s.inventory.state), [])
+  assert.equal(rpc.get(), initial)
+  assert.equal(calls.filter(([name]) => name === 'workspace.list').length, 1)
+  assert.equal(calls.some(([name]) => name === 'statusBar.update'), false)
+})
+
+test('R2 two inconsistent scans publish only the affected worktree as stale until recovery', async t => {
+  const { add, start, open, state, posts, rpc, model, refresh, calls, launches } = await projectFixture(t)
+  const api = await add('api')
+  await add('web')
+  const git = (...args) => gitAt(api.path, ...args)
+  await writeFile(join(api.path, '.flow/review-r1.md'), 'Verdict: PASS\nReviewed SHA: ' + git('rev-parse', 'HEAD'))
+  await start()
+  assert.ok((await open('api')).ok)
+  const previous = rpc.get().task
+  assert.equal(previous.review.result, 'Passed')
+  posts.length = 0
+  let scans = 0
+  state.agents.web = [pane('web', 'waiting')]
+  state.onAgents = ({ workspaceId }) => {
+    if (workspaceId !== 'api') return
+    if (++scans === 1) git('commit', '--allow-empty', '-qm', 'advance')
+    if (scans === 2) git('switch', '-qc', 'other')
+  }
+  const snapshot = await refresh()
+  assert.equal(scans, 2)
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0], snapshot)
+  assert.equal(snapshot.task.stale, true)
+  assert.deepEqual(details(snapshot.task), details(previous))
+  assert.deepEqual(snapshot.task.ticketHeader.tabs.map(tab => [tab.workspaceId, tab.unavailable]),
+    [['web', false], ['api', true]])
+  assert.deepEqual(model().needs.map(item => item.target), [{ terminalId: 'web' }])
+  assert.deepEqual(model().inert.map(item => item.workspaceId), ['api'])
+  assert.equal(state.status, 'ASS3M · 1 needs you')
+  assert.ok((await rpc.focus({ terminalId: 'web' })).ok)
+  git('switch', '-q', 'feature/api')
+  calls.length = 0
+  state.onAgents = ({ workspaceId }) => {
+    if (workspaceId === 'api') git('commit', '--allow-empty', '-qm', 'still changing')
+  }
+  const again = await refresh()
+  assert.equal(again.task.stale, true)
+  assert.deepEqual(again.unavailable, snapshot.unavailable)
+  assert.ok(!calls.some(([name, input]) => name === 'statusBar.update' && input.text.includes('2 need you')))
+  delete state.onAgents
+  calls.length = 0
+  const target = { workspaceId: 'api' }
+  assert.equal((await rpc.focus(target)).ok, false)
+  assert.equal((await rpc.openFile({ ...target, name: 'plan.md' })).ok, false)
+  assert.equal((await rpc.action({ ...target, kind: 'layout', projectId: 'r-api' })).ok, false)
+  assert.deepEqual([calls, launches], [[], []])
+  const recovered = await refresh()
+  assert.equal(recovered.task.stale, false)
+  assert.equal(recovered.task.review.result, 'Outdated')
+  assert.equal(recovered.unavailable.length, 0)
+  assert.equal(state.status, 'ASS3M · 2 need you')
+  assert.ok((await rpc.focus(target)).ok)
+})
+
+for (const [failure, retry] of [['git', false], ['plan', false], ['git', true], ['plan', true], ['index', true]]) {
+  test('R2 invalid ' + failure + ' on ' + (retry ? 'retry' : 'first read') + ' removes every live target', async t => {
+    const { add, start, open, refresh, state, calls, posts, rpc, model } = await projectFixture(t)
+    const api = await add('api')
+    await add('web')
+    const git = (...args) => gitAt(api.path, ...args)
+    const file = failure === 'index' ? join(git('rev-parse', '--absolute-git-dir'), 'index') :
+      failure === 'git' ? join(api.path, '.git') : planAt(api)
+    await writeFile(join(api.path, '.flow/review-r1.md'), 'Verdict: PASS\nReviewed SHA: ' + git('rev-parse', 'HEAD'))
+    await start()
+    assert.ok((await open('api')).ok)
+    const previous = rpc.get().task
+    state.agents = { api: [pane('new-api', 'waiting')], web: [pane('web', 'waiting')] }
+    let scans = 0
+    state.onAgents = async ({ workspaceId }) => {
+      if (workspaceId !== 'api') return
+      if (++scans === 1 && retry) return git('commit', '--allow-empty', '-qm', 'advance')
+      await rename(file, file + '.saved')
+      if (failure === 'index') await writeFile(file, 'broken')
+    }
+    posts.length = calls.length = 0
+    const snapshot = await refresh()
+    const scan = ['workspace.list', 'workspace.readContext', 'agents.list', 'agents.list']
+    assert.equal(scans, retry ? 2 : 1)
+    assert.deepEqual(calls.map(([method]) => method), [...(retry ? scan : []), ...scan, 'statusBar.update'])
+    assert.equal(state.status, 'ASS3M · 1 needs you')
+    assert.equal(posts.length, 1)
+    assert.equal(posts[0], snapshot)
+    assert.equal(state.statusSnapshot, snapshot)
+    assert.ok(snapshot.task.stale)
+    assert.deepEqual(details(snapshot.task), details(previous))
+    assert.deepEqual(snapshot.task.ticketHeader.tabs.map(tab => [tab.workspaceId, tab.unavailable, tab.waiting]),
+      [['web', false, true], ['api', true, false]])
+    assert.deepEqual(snapshot.rows.map(row => row.id), ['web'])
+    assert.deepEqual(model().inert.map(item => [item.workspaceId, item.text]), [['api', 'Owner — approve']])
+    assert.deepEqual(model().needs.map(item => item.target), [{ terminalId: 'web' }])
+    assert.equal(snapshot.agents.next.terminalId, 'web')
+    calls.length = 0
+    assert.equal((await rpc.focus({ workspaceId: 'api' })).ok, false)
+    assert.equal((await rpc.focus({ terminalId: 'new-api' })).ok, false)
+    assert.ok((await rpc.focus({ terminalId: 'web' })).ok)
+    assert.ok((await rpc.next()).ok)
+    assert.deepEqual(calls, Array(2).fill(['terminal.focus', { terminalId: 'web' }]))
+    delete state.onAgents
+    await rename(file + '.saved', file)
+    calls.length = posts.length = 0
+    const recovered = await refresh()
+    assert.deepEqual(calls.map(([method]) => method), [...scan, 'statusBar.update'])
+    assert.equal(posts.length, 1)
+    assert.equal(posts[0], recovered)
+    assert.equal(state.statusSnapshot, recovered)
+    assert.equal(recovered.task.stale, false)
+    assert.equal(recovered.task.review.result, retry ? 'Outdated' : 'Passed')
+    assert.equal(state.status, 'ASS3M · 2 need you')
+    assert.ok((await rpc.focus({ terminalId: 'new-api' })).ok)
+  })
+}
+
+test('R2 a discarded Owner wait never reaches the status bar or a publication', async t => {
+  const { add, start, open, refresh, state, calls, posts } = await projectFixture(t)
+  const api = await add('api')
+  const next = text => writeFile(planAt(api), 'Branch: refs/heads/feature/api\nNext: ' + text)
+  await next('Builder — build')
+  await start()
+  assert.ok((await open('api')).ok)
+  await next('Owner — provisional')
+  let attempts = 0
+  state.onAgents = () => next('Owner — ' + ++attempts)
+  posts.length = calls.length = 0
+  const result = await refresh()
+  assert.equal(attempts, 2)
+  assert.deepEqual(calls.filter(([name]) => name === 'statusBar.update').map(([, input]) => input.text), ['ASS3M'])
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0], result)
+  assert.equal(state.statusSnapshot, result)
+  assert.ok(result.task.stale)
+  assert.deepEqual(result.rows, [])
+  assert.equal(result.unavailable[0].wait, null)
 })

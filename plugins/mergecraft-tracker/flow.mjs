@@ -7,7 +7,7 @@ import { promisify } from 'node:util'
 const run = promisify(execFile)
 const phases = new Set(['planned', 'building', 'built', 'review-pass', 'changes'])
 
-export async function safeFlowFile(root, name) {
+export async function safeFlowFile(root, name, { reportErrors = false } = {}) {
   if (typeof name !== 'string' || name !== basename(name) || /[\\\x00-\x1f\x7f]/.test(name)) return null
   const flow = join(root, '.flow')
   const file = join(flow, name)
@@ -15,7 +15,8 @@ export async function safeFlowFile(root, name) {
     if (!(await lstat(flow)).isDirectory()) return null
     const stat = await lstat(file)
     return stat.isFile() && stat.nlink === 1 && await realpath(file) === file ? file : null
-  } catch {
+  } catch (error) {
+    if (reportErrors && error.code !== 'ENOENT') throw error
     return null
   }
 }
@@ -122,14 +123,14 @@ export function planBinding({ safe, complete, branchLines, ticketLines }, checko
   const reason = warning ?? (ticketState === 'invalid' ? 'Ticket not recognized' :
     { short: 'short ref', absent: 'Branch: not recorded in plan' }[branchState] ?? null)
   return { state: warning ? 'held' : 'active', branchState, ticketState, ticket: warning ? null : key,
-    planBranch, rawTicket: raw, reason }
+    planBranch, planTicket: key ?? (ticketState === 'invalid' ? raw : null), reason }
 }
 
 export async function progress(path, selected) {
   const flow = join(path, '.flow')
   try {
     if (!(await lstat(flow)).isDirectory()) return null
-    const file = await safeFlowFile(path, 'plan.md')
+    const file = await safeFlowFile(path, 'plan.md', { reportErrors: true })
     const evidence = { safe: Boolean(file), complete: false, branchLines: [], ticketLines: [] }
     if (!file) {
       const stat = await lstat(join(flow, 'plan.md')).catch(error => {
@@ -143,7 +144,7 @@ export async function progress(path, selected) {
     const phase = /^Status:[ \t]*(.*)$/m.exec(plan)?.[1].trim()
     const baseHeaders = selected ? [...plan.matchAll(/^Base branch:[ \t]*(.*)$/gm)] : []
     const base = baseHeaders.length === 1 ? baseHeaders[0][1].trim().replace(/^refs\/heads\//, '') : ''
-    return { phase: phases.has(phase) ? phase : plan ? 'unknown' : 'no plan', base, facts: planFacts(plan), evidence }
+    return { header: plan, phase: phases.has(phase) ? phase : plan ? 'unknown' : 'no plan', base, facts: planFacts(plan), evidence }
   } catch {
     return { phase: 'unavailable' }
   }
@@ -167,7 +168,8 @@ export async function gitFacts(root, base) {
     .then(({ stdout }) => stdout, () => null)
   const range = fullSha.test(base) ? base + '..HEAD' : null
   const [head, status, upstream, count, log] = await Promise.all([
-    git(['rev-parse', '--verify', 'HEAD']),
+    git(['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir',
+      '--revs-only', 'HEAD^{commit}', '--symbolic-full-name', 'HEAD']),
     git(['status', '--porcelain=v1', '--untracked-files=no']),
     git(['rev-parse', '--verify', '@{upstream}']),
     range && git(['rev-list', '--count', range, '--']),
@@ -178,21 +180,24 @@ export async function gitFacts(root, base) {
   for (let i = 0; i + 2 < fields.length; i += 3) {
     commits.push({ sha: fields[i], at: Number(fields[i + 1]) * 1000, subject: fields[i + 2] })
   }
-  return { head: head?.trim() ?? null, dirty: status === null ? null : Boolean(status),
+  const [top, dir, common, sha, ref] = head?.trimEnd().split('\n') ?? []
+  const branch = ref?.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ''
+  return { head: fullSha.test(sha) ? sha : null, top, dir, common, branch, dirty: status === null ? null : Boolean(status),
     upstream: upstream?.trim() ?? null, commitCount: count === null ? null : Number(count), commits }
 }
 
-async function commitState(root, sha) {
+async function commitState(root, sha, reportHeads) {
   if (!fullSha.test(sha)) return 'unverified'
   // A commit or amend can move a branch without changing its symbolic HEAD file.
   const { stdout } = await run('git', ['rev-parse', '--show-toplevel', '--revs-only',
     'HEAD^{commit}', sha + '^{commit}'], { cwd: root, timeout: 2000 })
   const [top, head, verified] = stdout.trimEnd().split('\n')
   if (top !== root || verified !== sha) return 'unverified'
+  reportHeads?.add(head)
   return head === sha ? 'current' : 'outdated'
 }
 
-export async function latestReview(root) {
+export async function latestReview(root, reportHeads) {
   const missing = { type: null, verdict: null, sha: null, state: 'missing', reason: 'No review report found.' }
   try {
     const latest = await latestReport(root, /^review-r[1-9][0-9]*\.md$/, 'review.md')
@@ -214,7 +219,7 @@ export async function latestReview(root) {
     else if (!sha) reason = 'The report needs exactly one Reviewed SHA.'
     else if (!fullSha.test(sha)) reason = 'The Reviewed SHA is not a full commit SHA.'
     else {
-      state = await commitState(root, sha).catch(() => 'unverified')
+      state = await commitState(root, sha, reportHeads).catch(() => 'unverified')
       if (state === 'unverified') reason = 'The reviewed commit could not be found in this checkout.'
     }
     return { type, verdict, sha, state, reason }
@@ -230,7 +235,7 @@ export async function reviewPhase(root, review) {
   return state === 'outdated' ? 'review-outdated' : 'review-unverified'
 }
 
-export async function testerResult(root) {
+export async function testerResult(root, reportHeads) {
   try {
     const latest = await latestReport(root, /^test-report-[1-9][0-9]*\.md$/)
     if (!latest) return undefined
@@ -239,7 +244,7 @@ export async function testerResult(root) {
     const shas = [...report.matchAll(/^Tested SHA:[ \t]*(.*)$/gm)]
     const result = results[0]?.[1].trim()
     if (results.length !== 1 || !['PASS', 'FAIL', 'BLOCKED'].includes(result) || shas.length !== 1) return 'unverified'
-    const state = await commitState(root, shas[0][1].trim().toLowerCase())
+    const state = await commitState(root, shas[0][1].trim().toLowerCase(), reportHeads)
     if (state === 'current') return result
     return state === 'outdated' ? result + ' (outdated)' : 'unverified'
   } catch {
