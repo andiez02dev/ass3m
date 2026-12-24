@@ -1932,6 +1932,25 @@ test('Task refresh keeps the last details through incomplete scans and falls bac
   assert.equal((await refresh()).task, null)
 })
 
+test('Task activity names a started Builder whether the list or the event arrives first', async t => {
+  const { state, task, get, open, refresh, change } = await taskScanFixture(t)
+  const builder = { terminalId: 'first', agent: 'claude', title: 'Summary', state: 'waiting', stateStartedAt: 1,
+    task: { title: 'Read ~/.agents/mergecraft/builder.md before anything else.' } }
+  state.agents = [builder]
+  assert.equal((await open(task.id)).ok, true)
+  const event = { workspaceId: task.id, title: 'Summary', state: 'waiting' }
+  const activity = () => get().task.activity.filter(item => item.source === 'Agent').map(item => item.name + ' · ' + item.text)
+  await change({ ...event, terminalId: 'first', receivedAt: 1 })
+  assert.deepEqual(activity(), ['Builder · Needs you'])
+  assert.equal(get().rows.find(row => row.id === task.id).agents[0].cli, 'claude')
+
+  await change({ ...event, terminalId: 'second', receivedAt: 2 })
+  assert.equal(activity()[0], 'Unknown agent · Needs you')
+  state.agents.push({ ...builder, terminalId: 'second' })
+  await refresh()
+  assert.deepEqual(activity(), ['Builder · Needs you', 'Builder · Needs you'])
+})
+
 test('Task activity discards expired sessions and untracked workspaces while retaining still-open agents', async t => {
   const { state, task, other, get, open, refresh, change } = await taskScanFixture(t)
   state.agents = [{ terminalId: null, title: null, agent: 'codex', sessionId: 'live', state: 'working', stateStartedAt: 1 }]

@@ -126,8 +126,8 @@ export default async function activate(orca, runCli = runOrca) {
           if (history) {
             const retained = new Set(history.entries.map(entry => entry.key))
             history.names.clear()
-            for (const { terminalId, sessionId, title, agent } of agents) {
-              const role = paneRole(title)
+            for (const { terminalId, sessionId, title, agent, task } of agents) {
+              const role = paneRole(title, null, task?.title)
               const name = role === 'agent' ? agent : roleName(role)
               for (const key of [terminalId && 'terminal:' + terminalId, sessionId && 'session:' + sessionId]) {
                 if (!key) continue
@@ -143,7 +143,7 @@ export default async function activate(orca, runCli = runOrca) {
           row.agents = rowAgents(agents, outcomes)
           for (const agent of row.agents) {
             const cli = agents.find(pane => pane.terminalId === agent.terminalId && pane.title === agent.title &&
-              paneRole(pane.title, pane.agent) === agent.role)?.agent
+              paneRole(pane.title, pane.agent, pane.task?.title) === agent.role)?.agent
             if (cli) agent.cli = cli
             listedTerminals.add(agent.terminalId)
           }
