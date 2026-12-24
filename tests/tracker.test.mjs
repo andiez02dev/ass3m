@@ -1957,7 +1957,58 @@ test('Task activity names a started Builder whether the list or the event arrive
 const tester = { terminalId: null, sessionId: 'chat', agent: 'codex', title: null, state: 'working', stateStartedAt: 1,
   task: { title: 'Read ~/.agents/mergecraft/tester.md before anything else.' } }
 
+test('Task shows the selected session’s CLI for same-role chats in either order', async t => {
+  const waiting = { ...tester, sessionId: 'urgent', agent: 'claude', state: 'waiting' }
+  const { state, task, open, refresh } = await taskScanFixture(t)
+  await open(task.id)
+  for (const agents of [[tester, waiting], [waiting, tester]]) {
+    state.agents = agents
+    const card = (await refresh()).task.roles.find(agent => agent.role === 'tester')
+    assert.deepEqual([card.sessionId, card.cli, card.state], ['urgent', 'claude', 'needs'])
+  }
+})
+
 for (const order of ['list-first', 'event-first']) {
+  test('Task activity uses the full identity when a terminal is reused, ' + order, async t => {
+    const pane = { ...tester, terminalId: 'pane' }
+    const { state, task, open, get, change, refresh } = await taskScanFixture(t, [pane])
+    await open(task.id)
+    const event = { workspaceId: task.id, terminalId: 'pane', state: 'working' }
+    const activity = () => get().task.activity.filter(item => item.source === 'Agent').map(item => item.name + ' ' + item.text)
+    await change({ ...event, sessionId: tester.sessionId, receivedAt: 1 })
+    state.agents = [{ ...pane, sessionId: 'second', task: null }]
+    if (order === 'list-first') await refresh()
+    await change({ ...event, sessionId: 'second', receivedAt: 2 })
+    await refresh()
+    assert.deepEqual(activity(), ['codex Working', 'QA Tester Working'])
+
+    await change({ ...event, sessionId: 'third', state: 'waiting', receivedAt: 3 })
+    assert.equal(activity()[0], 'Unknown agent Needs you')
+    state.agents = [{ ...pane, sessionId: 'third', state: 'waiting' }]
+    await refresh()
+    await refresh()
+    assert.deepEqual(activity(), ['QA Tester Needs you', 'codex Working', 'QA Tester Working'])
+  })
+
+  test('Task activity names a reassigned chat without changing earlier events, ' + order, async t => {
+    const { state, task, open, change, refresh } = await taskScanFixture(t)
+    await open(task.id)
+    const expected = []
+    for (const [assignment, status, label] of [
+      [null, 'working', 'codex Working'],
+      [tester.task, 'waiting', 'QA Tester Needs you'],
+      [{ title: 'Read ~/.agents/mergecraft/builder.md before anything else.' }, 'working', 'Builder Working'],
+      [{ title: 'Free-form request' }, 'waiting', 'codex Needs you']
+    ]) {
+      state.agents = [{ ...tester, task: assignment, state: status }]
+      if (order === 'list-first') await refresh()
+      await change({ workspaceId: task.id, sessionId: tester.sessionId, state: status, receivedAt: expected.length + 1 })
+      expected.unshift(label)
+      const { activity } = (await refresh()).task
+      assert.deepEqual(activity.filter(item => item.source === 'Agent').map(item => item.name + ' ' + item.text), expected)
+    }
+  })
+
   test('Task, overview and activity keep a settled Tester, ' + order, async t => {
     const { state, task, open, refresh, change } = await taskScanFixture(t)
     state.agents = [tester]

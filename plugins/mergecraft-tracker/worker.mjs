@@ -17,6 +17,10 @@ const phaseLabel = {
 const activityLabel = { needs: 'Needs you', failed: 'Failed', stopped: 'Stopped', done: 'Done', working: 'Working' }
 const agentKeys = ({ terminalId, sessionId }) =>
   [terminalId && 'terminal:' + terminalId, sessionId && 'session:' + sessionId].filter(Boolean)
+function activityKeys(agent) {
+  const keys = agentKeys(agent)
+  return keys.length === 2 ? [JSON.stringify(keys), ...keys] : keys
+}
 let timer
 
 export default async function activate(orca, runCli = runOrca) {
@@ -126,6 +130,9 @@ export default async function activate(orca, runCli = runOrca) {
       const previousRows = new Map(snapshot.rows.map(row => [row.id, row]))
       await Promise.all(rows.map(async row => {
         try {
+          const history = agentEvents.get(row.id)
+          // Events arriving during agents.list need the next scan, as the task may have changed.
+          const pending = history?.entries.filter(entry => entry.name == null)
           const { agents: listed } = await orca.host.call('agents.list', { workspaceId: row.id })
           const previousTasks = roleTasks.get(row.id)
           const currentTasks = new Map()
@@ -142,30 +149,24 @@ export default async function activate(orca, runCli = runOrca) {
             return agent.task ? agent : { ...agent, task }
           })
           roleTasks.set(row.id, currentTasks)
-          const history = agentEvents.get(row.id)
           if (history) {
             const retained = new Set(history.entries.map(entry => entry.key))
-            history.names.clear()
+            const names = new Map()
             for (const pane of agents) {
               const role = paneRole(pane.title, null, pane.task?.title)
               const name = role === 'agent' ? pane.agent : roleName(role)
-              for (const key of agentKeys(pane)) {
+              for (const key of activityKeys(pane)) {
                 retained.add(key)
-                if (name) history.names.set(key, name)
+                if (name) names.set(key, name)
               }
             }
             for (const key of history.states.keys()) {
               if (!retained.has(key)) history.states.delete(key)
             }
-            for (const entry of history.entries) entry.name ??= history.names.get(entry.key) ?? null
+            for (const entry of pending) entry.name = names.get(entry.key) ?? null
           }
           row.agents = rowAgents(agents, outcomes)
-          for (const agent of row.agents) {
-            const cli = agents.find(pane => pane.terminalId === agent.terminalId && pane.title === agent.title &&
-              paneRole(pane.title, pane.agent, pane.task?.title) === agent.role)?.agent
-            if (cli) agent.cli = cli
-            listedTerminals.add(agent.terminalId)
-          }
+          for (const agent of row.agents) listedTerminals.add(agent.terminalId)
         } catch {
           row.agents = null
           const previous = previousRows.get(row.id)
@@ -377,10 +378,10 @@ export default async function activate(orca, runCli = runOrca) {
     }
     const id = workspaceListId ?? workspaceId
     if (trackedWorkspaces.has(id) && Number.isFinite(receivedAt)) {
-      const history = agentEvents.get(id) ?? { entries: [], states: new Map(), names: new Map() }
-      const key = agentKeys(event)[0] ?? null
+      const history = agentEvents.get(id) ?? { entries: [], states: new Map() }
+      const key = activityKeys(event)[0] ?? null
       const role = paneRole(title)
-      const name = role === 'agent' ? history.names.get(key) ?? null : roleName(role)
+      const name = role === 'agent' ? null : roleName(role)
       const text = activityLabel[paneState(state, outcome)]
       const previous = history.entries.at(-1)
       const repeated = key ? history.states.get(key) === text : previous?.name === name && previous.text === text
