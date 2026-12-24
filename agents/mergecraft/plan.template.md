@@ -3,6 +3,7 @@
 Status: planned
 Next: <Owner | Tech Lead | Builder | QA Tester | Code Reviewer> — <action>; <request, report or Dispatch>
 Ticket: <uppercase key or none>
+Branch: <this worktree's full branch ref, from git symbolic-ref --quiet HEAD>
 Base branch: main
 Base SHA: <commit the branch was cut from>
 Dispatch: <builder dispatch id>

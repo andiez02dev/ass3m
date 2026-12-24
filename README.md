@@ -161,6 +161,8 @@ ass3m model <role> [--for cli|worker-start]      # a role's agent command or wor
 ass3m status                                     # check link installs (for copy installs, run ./install.sh --status from the checkout)
 ass3m doctor                                     # report E2E tools and devices, including booted iOS simulators
 ```
+`ass3m set-status` warns if an older plan lacks `Branch:` and otherwise refuses updates when HEAD is detached or the worktree branch differs from `Branch:`, even at the same SHA.
+
 `ass3m set-status review-pass` requires a clean checkout and a PASS for the full current HEAD SHA with no blocking findings. Each round preserves a new `.flow/review-r<n>.md`. The gate and both Trackers read the highest numbered round, using `.flow/review.md` only when there are no numbered reports.
 
 For a task without a ticket, use a name such as `ass3m new explain-model-selection`. Supply the complete name. ASS3M passes it to Orca, which applies its configured Git branch prefix. See the [naming policy](agents/mergecraft/commit-policy.md#naming) for commit and PR examples.
