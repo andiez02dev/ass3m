@@ -71,7 +71,7 @@ export function planFacts(text) {
   }
 }
 
-async function header(file, boundary = /^## /m, requireComplete = false) {
+async function header(file, boundary = /^## /m, requireComplete = false, evidence) {
   let handle
   try {
     handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -81,6 +81,10 @@ async function header(file, boundary = /^## /m, requireComplete = false) {
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
     const text = bytes.toString('utf8', 0, bytesRead)
     const complete = bytesRead < stat.size ? text.slice(0, text.lastIndexOf('\n') + 1) : text
+    if (evidence) {
+      evidence.complete = bytesRead === stat.size || boundary.test(text)
+      if (stat.nlink !== 1) evidence.safe = false
+    }
     if (requireComplete && bytesRead < stat.size && !boundary.test(complete)) return ''
     return complete.split(boundary, 1)[0]
   } catch (error) {
@@ -91,19 +95,55 @@ async function header(file, boundary = /^## /m, requireComplete = false) {
   }
 }
 
+export function ticketKey(value) {
+  const key = value?.trim().toUpperCase()
+  return /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/.test(key) ? key : null
+}
+
+export function planBinding({ safe, complete, branchLines, ticketLines }, checkout) {
+  if (!safe) return { state: 'unsafe', branchState: null, ticketState: null, ticket: null,
+    planBranch: null, reason: 'Plan file unsafe' }
+  const planBranch = branchLines.length === 1 ? branchLines[0].trim() : null
+  let branchState
+  if (!complete) branchState = 'truncated'
+  else if (!branchLines.length) branchState = 'absent'
+  else if (!planBranch) branchState = 'ambiguous'
+  else if (checkout.branch && planBranch === 'refs/heads/' + checkout.branch) branchState = 'full'
+  else if (!planBranch.startsWith('refs/heads/') && planBranch === checkout.branch) branchState = 'short'
+  else branchState = 'other'
+  const raw = ticketLines.length === 1 ? ticketLines[0].trim() : null
+  const key = ticketKey(raw)
+  let ticketState
+  if (ticketLines.length > 1) ticketState = 'ambiguous'
+  else if (raw === null || raw.toLowerCase() === 'none' || raw === '<uppercase key or none>') ticketState = 'none'
+  else ticketState = key ? 'valid' : 'invalid'
+  const warning = { truncated: 'Plan header incomplete', ambiguous: 'Plan headers ambiguous',
+    other: 'Plan for ' + planBranch }[branchState] ?? (ticketState === 'ambiguous' ? 'Ticket headers ambiguous' : null)
+  const reason = warning ?? (ticketState === 'invalid' ? 'Ticket not recognized' :
+    { short: 'short ref', absent: 'Branch: not recorded in plan' }[branchState] ?? null)
+  return { state: warning ? 'held' : 'active', branchState, ticketState, ticket: warning ? null : key,
+    planBranch, rawTicket: raw, reason }
+}
+
 export async function progress(path, selected) {
   const flow = join(path, '.flow')
   try {
     if (!(await lstat(flow)).isDirectory()) return null
-  } catch {
-    return null
-  }
-  try {
-    const plan = await header(join(flow, 'plan.md'))
+    const file = await safeFlowFile(path, 'plan.md')
+    const evidence = { safe: Boolean(file), complete: false, branchLines: [], ticketLines: [] }
+    if (!file) {
+      const stat = await lstat(join(flow, 'plan.md')).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (stat?.isDirectory()) return { phase: 'unavailable' }
+    }
+    const plan = file ? await header(file, /^## /m, false, evidence) : ''
+    evidence.branchLines = [...plan.matchAll(/^Branch:(.*)$/gm)].map(match => match[1])
+    evidence.ticketLines = [...plan.matchAll(/^Ticket:(.*)$/gm)].map(match => match[1])
     const phase = /^Status:[ \t]*(.*)$/m.exec(plan)?.[1].trim()
     const baseHeaders = selected ? [...plan.matchAll(/^Base branch:[ \t]*(.*)$/gm)] : []
     const base = baseHeaders.length === 1 ? baseHeaders[0][1].trim().replace(/^refs\/heads\//, '') : ''
-    return { phase: phases.has(phase) ? phase : plan ? 'unknown' : 'no plan', base, facts: planFacts(plan) }
+    return { phase: phases.has(phase) ? phase : plan ? 'unknown' : 'no plan', base, facts: planFacts(plan), evidence }
   } catch {
     return { phase: 'unavailable' }
   }

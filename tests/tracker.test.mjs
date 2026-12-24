@@ -5,6 +5,7 @@ import fs, { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writ
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { runOrca } from '../plugins/mergecraft-tracker/tab.mjs'
 import activateWorker, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
 import { registerActions as registerWorkerActions } from '../plugins/mergecraft-tracker/actions.mjs'
 import { latestReview, planFacts } from '../plugins/mergecraft-tracker/flow.mjs'
@@ -41,7 +42,20 @@ function strictHost(orca) {
   }
 }
 
-const activate = (orca, ...args) => activateWorker(strictHost(orca), ...args)
+function cliStub({ repos = [], fail, defer, fallback } = {}) {
+  const calls = []
+  const run = async args => {
+    calls.push(args)
+    if (args[0] !== 'repo') return fallback(args)
+    if (fail) throw fail
+    if (defer) return defer()
+    return { stdout: JSON.stringify({ ok: true, result: { repos } }), stderr: '' }
+  }
+  return Object.assign(run, { calls })
+}
+
+const activate = (orca, fallback, launcher) =>
+  activateWorker(strictHost(orca), fallback?.calls ? fallback : cliStub({ fallback }), launcher)
 const registerActions = (orca, ...args) => registerWorkerActions(strictHost(orca), ...args)
 
 test('worker fixture rejects non-JSON answers and storage writes', async () => {
@@ -251,7 +265,7 @@ test('one phase per local worktree, including selection from a second layout', a
     host, log() {}, commands: { register(name, fn) { if (name === 'tracker.open') openTracker = fn } },
     events: { on(name, fn) { if (name === 'workspace.changed') refresh = fn } },
     panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() { posts++ } }
-  })
+  }, runOrca)
   assert.equal(status, 'ASS3M · Planned')
   assert.deepEqual(snapshot().rows.map(row => row.name), ['a', 'b', 'c'])
   assert.deepEqual(snapshot().lastSelected, {
@@ -2253,4 +2267,382 @@ test('Task activity discards expired sessions and untracked workspaces while ret
   await refresh()
   assert.equal((await open(other.id)).ok, true)
   assert.deepEqual(get().task.activity, [], 'a newly tracked workspace starts without events from before it was tracked')
+})
+
+const inventoryRepos = [
+  { id: 'folder', kind: 'folder', displayName: 'shop', projectGroupId: 'g1' },
+  { id: 'r-web', kind: 'git', displayName: 'web', projectGroupId: 'g1', projectGroupOrder: 0 },
+  { id: 'r-api', kind: 'git', displayName: 'api', projectGroupId: 'g1', projectGroupOrder: 1,
+    gitRemoteIdentity: { canonicalKey: 'git:example/shop-api' } },
+  { id: 'r-kiosk', kind: 'git', displayName: 'kiosk_app', projectGroupId: 'g2' },
+  { id: 'r-mc', kind: 'git', displayName: 'mergecraft' }
+]
+const gitAt = (path, ...args) => execFileSync('git', ['-C', path, '-c', 'user.name=t', '-c', 'user.email=t@t',
+  ...args], { encoding: 'utf8', stdio: 'pipe' }).trim()
+const planAt = ws => join(ws.path, '.flow/plan.md')
+const pane = (terminalId, state = 'working', title = 'builder · test') => ({ terminalId, state, title, stateStartedAt: 1 })
+
+async function projectFixture(t, runner = cliStub({ repos: inventoryRepos })) {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'tracker-project-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  t.after(deactivate)
+  const projects = []
+  const list = { workspaces: [], truncated: false }
+  const calls = [], posts = [], launches = []
+  const state = { agents: {}, time: 1000 }
+  const rpc = {}, events = {}
+  t.mock.method(Date, 'now', () => state.time)
+  t.mock.method(globalThis, 'setInterval', () => ({ unref() {} }))
+  async function add(id, projectId = 'r-' + id, branch = 'feature/' + id, ticket = 'DEMO-1201') {
+    const path = join(root, id)
+    const repo = join(root, projectId || 'unknown')
+    if (!projects.some(p => p.path === repo)) {
+      gitAt(root, 'init', '-qb', 'main', repo)
+      gitAt(repo, 'commit', '--allow-empty', '-qm', 'base')
+      projects.push({ id: projectId, hostId: 'local', kind: 'git', path: repo })
+    }
+    gitAt(repo, 'worktree', 'add', '-qb', branch, path)
+    const ws = { id, name: id, projectId, project: projectId, path, kind: 'worktree', hostId: 'local' }
+    list.workspaces.push(ws)
+    await mkdir(join(path, '.flow'))
+    await writeFile(planAt(ws), 'Status: built\nBranch: refs/heads/' + branch + '\nTicket: ' + ticket +
+      '\nNext: ' + (id === 'web' ? 'Builder — build' : 'Owner — approve') + '\nDispatch: ctx_' + id + '\n')
+    return ws
+  }
+  const start = () => activate({
+    panels: { handle(name, fn) { rpc[name.slice(8)] = fn }, post() { posts.push(rpc.get()) } },
+    events: { on(name, fn) { events[name] = fn } }, commands: { register() {} }, log: console.error,
+    host: { async call(name, input) {
+      calls.push([name, input])
+      switch (name) {
+        case 'workspace.list':
+          if (state.failed) throw Error('offline')
+          await state.onList?.()
+          return list
+        case 'workspace.readContext': return { workspaceId: state.selected }
+        case 'project.list': return { projects }
+        case 'agents.list': return { agents: state.agents[input.workspaceId] ?? [] }
+        case 'statusBar.update': state.status = input.text; return state.onStatus?.()
+        case 'terminal.focus': return { focused: true }
+        case 'workspace.open':
+        case 'editor.open': return { opened: true }
+        case 'storage.get': return { value: null }
+        case 'storage.set':
+        case 'storage.delete': return { ok: true }
+        case 'terminal.list': return { terminals: [] }
+        default: assert.fail(name)
+      }
+    } }
+  }, runner, async args => { launches.push(args) })
+  return { add, start, list, state, rpc, calls, posts, events, launches, runner,
+    refresh: () => rpc.get({ refresh: true }), open: workspaceId => rpc.task({ workspaceId }),
+    model: (scope = 'all') => trackerModel(rpc.get(), scope) }
+}
+
+test('a settled role follows its checkout but not a replacement under the same workspace id', async t => {
+  const { add, start, refresh, state, list } = await projectFixture(t)
+  const api = await add('api')
+  const replacement = await add('replacement', 'r-api')
+  state.agents.api = [tester]
+  await start()
+  state.agents.api = [{ ...tester, task: null, state: 'done' }]
+  assert.equal((await refresh()).rows.find(row => row.id === api.id).agents[0].role, 'tester')
+  list.workspaces = [{ ...api, path: replacement.path }]
+  assert.equal((await refresh()).rows[0].agents[0].role, 'codex')
+})
+
+test('only an unreadable checkout keeps finished agents’ roles, activity and failures for its recovery', async t => {
+  const { add, start, open, refresh, state, list, events, rpc } = await projectFixture(t)
+  const api = await add('api')
+  const replacement = await add('replacement', 'r-api')
+  const listed = list.workspaces = [api]
+  const plan = planAt(api)
+  const flow = join(api.path, '.flow')
+  const working = { ...tester, terminalId: 'pane' }
+  const finished = { ...working, task: null, state: 'done' }
+  await start()
+  async function read() {
+    assert.ok((await open('api')).ok)
+    const { task, rows } = rpc.get()
+    return [rows[0].agents[0].role, rows[0].agents[0].label,
+      task.activity.filter(item => item.source === 'Agent').map(item => item.name + ' ' + item.text)]
+  }
+  const remembered = ['tester', 'Failed', ['QA Tester Failed']]
+  const forgotten = ['codex', 'Done', []]
+  async function finish() {
+    state.agents.api = [working]
+    await refresh()
+    state.agents.api = [finished]
+    await events['agent.status.changed']({ workspaceId: 'api', terminalId: 'pane', sessionId: 'chat', state: 'done',
+      receivedAt: 2, mainAgent: { state: 'done', outcome: 'failure' } })
+    assert.deepEqual(await read(), remembered)
+  }
+  await finish()
+  await rename(plan, plan + '.saved')
+  await mkdir(plan)
+  for (let scan = 0; scan < 2; scan++) {
+    const { rows, unavailable } = await refresh()
+    assert.deepEqual([rows, unavailable.map(entry => entry.reason)], [[], ['unreadable']])
+  }
+  await rm(plan, { recursive: true })
+  await rename(plan + '.saved', plan)
+  await refresh()
+  assert.deepEqual(await read(), remembered)
+
+  const away = path => [() => rename(path, path + '.away'), () => rename(path + '.away', path)]
+  for (const [lose, restore] of [away(api.path), away(flow),
+    [() => { list.workspaces = [] }, () => { list.workspaces = listed }]]) {
+    await lose()
+    assert.deepEqual((await refresh()).rows, [])
+    await restore()
+    await refresh()
+    assert.deepEqual(await read(), forgotten)
+    await finish()
+  }
+  await rename(plan, plan + '.saved')
+  await mkdir(plan)
+  await refresh()
+  list.workspaces = [{ ...api, path: replacement.path }]
+  await refresh()
+  const [role, , activity] = await read()
+  assert.deepEqual([role, activity], ['codex', []])
+})
+
+test('T1 inventory validates IDs and projects names without inventing a group name', async t => {
+  const repo = inventoryRepos[1]
+  const runner = cliStub({ repos: [...inventoryRepos, ...[
+    { id: ' ' }, { id: 'bad', kind: 'other' }, { id: 'order', projectGroupOrder: '1' },
+    { id: 'key', gitRemoteIdentity: { canonicalKey: '' } }, { id: 'name', displayName: null },
+    { id: 'group', projectGroupId: '' }, { id: 'dup' }, { id: 'dup' }
+  ].map(fields => ({ ...repo, ...fields })), { ...repo, id: 'solo', projectGroupId: 'g3' },
+  { ...repo, id: 'two', projectGroupOrder: 2, projectGroupId: 'g3' }] })
+  const { start, rpc } = await projectFixture(t, runner)
+  await start()
+  const { repos, state, fetchedAt } = rpc.get().inventory
+  assert.deepEqual([state, fetchedAt], ['available', 1000])
+  assert.deepEqual(Object.keys(repos).sort(), ['folder', 'r-api', 'r-kiosk', 'r-mc', 'r-web', 'solo', 'two'])
+  assert.deepEqual(repos['r-api'], { id: 'r-api', name: 'api', kind: 'git', groupKey: 'group:g1',
+    sectionLabel: 'shop', order: 1, identity: 'git:example/shop-api' })
+  assert.equal(repos.solo.sectionLabel, 'web +1')
+  assert.equal(repos['r-kiosk'].sectionLabel, 'kiosk_app')
+  assert.equal(repos['r-mc'].sectionLabel, 'mergecraft')
+  assert.deepEqual(runner.calls, [['repo', 'list', '--environment', 'local', '--json']])
+})
+
+test('T2 inventory spans scans, retries with backoff, expires and ignores late settlements', async t => {
+  let resolve, reject
+  const runner = cliStub({ defer: () => new Promise((yes, no) => { resolve = yes; reject = no }) })
+  const { state, start, rpc, posts, calls, refresh, add } = await projectFixture(t, runner)
+  await add('api')
+  await start()
+  await refresh()
+  assert.equal(rpc.get().inventory.state, 'unavailable')
+  assert.equal(runner.calls.length, 1)
+  posts.length = 0
+  state.onList = () => {
+    delete state.onList
+    resolve({ stdout: JSON.stringify({ ok: true, result: { repos: inventoryRepos } }) })
+  }
+  await refresh()
+  assert.deepEqual(posts.map(s => s.inventory.state), ['available'])
+  const scan = async (seconds, count) => {
+    state.time = 1000 + seconds * 1000
+    await refresh()
+    assert.equal(runner.calls.length, count, seconds + 's')
+  }
+  await scan(59, 1)
+  await scan(61, 2)
+  await scan(62, 2)
+  const failed = async () => {
+    reject(Error('timeout'))
+    await new Promise(done => setImmediate(done))
+    await refresh()
+    assert.equal(rpc.get().inventory.state, 'stale')
+    assert.equal(rpc.get().inventory.repos['r-api'].sectionLabel, 'shop')
+  }
+  await failed()
+  for (const [seconds, count] of [[77, 3], [107, 4], [167, 5], [287, 6]]) {
+    await scan(seconds - 1, count - 1)
+    await scan(seconds, count)
+    await failed()
+  }
+  await scan(301, 6)
+  assert.deepEqual(rpc.get().inventory, { state: 'unavailable', fetchedAt: 1000, repos: {} })
+  await scan(587, 7)
+  deactivate()
+  calls.length = posts.length = 0
+  resolve({ stdout: JSON.stringify({ ok: true, result: { repos: inventoryRepos } }) })
+  await new Promise(done => setImmediate(done))
+  assert.deepEqual([calls, posts], [[], []])
+})
+
+test('T2 cold invalid inventory replies leave scans available', async t => {
+  const replies = ['?', '{"ok":false,"result":{"repos":[]}}', '{"ok":true,"result":{"repos":{}}}',
+    '{"ok":true,"result":{"repos":[],"truncated":true}}']
+  const { start, refresh, state, runner, add } = await projectFixture(t, cliStub({
+    defer: () => replies.length ? { stdout: replies.shift() } : Promise.reject(Error('offline'))
+  }))
+  await add('api')
+  await start()
+  for (let i = 1; i <= 5; i++) {
+    const snapshot = await refresh()
+    assert.equal(snapshot.inventory.state, 'unavailable')
+    assert.equal(snapshot.rows.length, 1)
+    assert.equal(runner.calls.length, i)
+    state.time += 300000
+  }
+})
+
+test('T6 only safe, complete, unambiguous plans on the current branch link or require attention', async t => {
+  const { add, start, state, refresh } = await projectFixture(t)
+  await add('web')
+  const ws = await add('api', 'r-api', 'feature/a')
+  const plan = planAt(ws)
+  const branch = 'Branch: refs/heads/feature/a\n'
+  const ticket = 'Ticket: demo-1201\n'
+  const next = 'Owner — approve'
+  const write = fields => writeFile(plan, 'Status: planned\nNext: ' + next + '\n' + fields)
+  await write(branch + ticket)
+  await start()
+  async function check(status, branchState, ticketState, reason = null) {
+    const snapshot = await refresh()
+    const row = snapshot.rows.find(r => r.id === 'api')
+    const binding = row.binding
+    assert.deepEqual([binding.state, binding.branchState, binding.ticketState, binding.reason],
+      [status, branchState, ticketState, reason])
+    const active = status === 'active'
+    const held = status === 'held'
+    assert.equal(row.owner, active)
+    assert.equal(row.next, active ? next : held ? reason + ': ' + next : null)
+    assert.equal(state.status, active ? 'ASS3M · 1 needs you' : 'ASS3M')
+    assert.equal(binding.ticket, active && ticketState === 'valid' ? 'DEMO-1201' : null)
+  }
+  await check('active', 'full', 'valid')
+  gitAt(ws.path, 'branch', 'feature/b')
+  gitAt(ws.path, 'symbolic-ref', 'HEAD', 'refs/heads/feature/b')
+  await check('held', 'other', 'valid', 'Plan for refs/heads/feature/a')
+  gitAt(ws.path, 'switch', '-q', '--detach')
+  await check('held', 'other', 'valid', 'Plan for refs/heads/feature/a')
+  gitAt(ws.path, 'switch', '-q', 'feature/a')
+  for (const makeLink of [link, symlink]) {
+    await rename(plan, plan + '.saved')
+    await makeLink(plan + '.saved', plan)
+    await check('unsafe', null, null, 'Plan file unsafe')
+    await rm(plan)
+    await rename(plan + '.saved', plan)
+  }
+  await write(ticket)
+  await check('active', 'absent', 'valid', 'Branch: not recorded in plan')
+  await write('')
+  await check('active', 'absent', 'none', 'Branch: not recorded in plan')
+  await write('Branch: feature/a\n' + ticket)
+  await check('active', 'short', 'valid', 'short ref')
+  for (const lines of [branch + branch, branch + 'Branch:\n', 'Branch: \n']) {
+    await write(lines + ticket)
+    await check('held', 'ambiguous', 'valid', 'Plan headers ambiguous')
+  }
+  await write(branch + ticket + 'x'.repeat(17000))
+  await check('held', 'truncated', 'valid', 'Plan header incomplete')
+  await write(branch + ticket + '## ' + 'x'.repeat(17000))
+  await check('active', 'full', 'valid')
+  for (const extra of [ticket, 'Ticket: \n']) {
+    await write(branch + ticket + extra)
+    await check('held', 'full', 'ambiguous', 'Ticket headers ambiguous')
+  }
+  await write(branch + 'Ticket: DEMO 1201')
+  await check('active', 'full', 'invalid', 'Ticket not recognized')
+  for (const value of ['none', '<uppercase key or none>']) {
+    await write(branch + 'Ticket: ' + value)
+    await check('active', 'full', 'none')
+  }
+})
+
+test('T6b nested workspace never borrows its own or its parent’s records', async t => {
+  const { start, add, state, rpc, list, refresh } = await projectFixture(t)
+  const parent = await add('parent', 'r-api', 'parent', 'P-1')
+  const inner = { ...parent, path: join(parent.path, 'inner'), id: 'w', name: 'inner' }
+  list.workspaces = [inner]
+  await mkdir(join(inner.path, '.flow'), { recursive: true })
+  await writeFile(planAt(inner), 'Next: Owner — C-2\nTicket: C-2')
+  for (const name of ['pr.md', 'review-r1.md', 'test-report-1.md']) await writeFile(join(parent.path, '.flow', name), 'P-1')
+  state.agents.w = [pane('inner-pane')]
+  await start()
+  const [row] = rpc.get().rows
+  assert.deepEqual([row.limited, row.label, row.stage, row.next, row.owner, row.agents[0].terminalId],
+    ['not-root', 'Nested path', null, null, false, 'inner-pane'])
+  assert.equal(state.status, 'ASS3M')
+  assert.doesNotMatch(JSON.stringify(rpc.get()), /P-1|C-2|review-r1|test-report-1|pr\.md/)
+  await rm(join(parent.path, '.flow'), { recursive: true })
+  assert.equal((await refresh()).rows[0].limited, 'not-root')
+})
+
+test('T10 only the same unavailable checkout retains one last active wait until recovery or removal', async t => {
+  const { start, add, list, state, refresh, calls, rpc } = await projectFixture(t)
+  const web = await add('web')
+  const api = await add('api')
+  const path = api.path
+  const marker = join(path, '.git')
+  await start()
+  assert.equal(state.status, 'ASS3M · 1 needs you')
+  const offline = async reason => {
+    state.time += 1000
+    calls.length = 0
+    const snapshot = await refresh()
+    assert.equal(snapshot.rows.some(r => r.id === 'api'), false)
+    assert.equal(state.status, 'ASS3M')
+    assert.equal(calls.some(([name, input]) => name === 'agents.list' && input.workspaceId === 'api'), false)
+    const entries = snapshot.unavailable.filter(w => w.workspaceId === 'api')
+    assert.deepEqual(entries.map(w => [w.name, w.branch, w.ticket, w.wait, w.reason]),
+      [['api', 'feature/api', 'DEMO-1201', 'Owner — approve', reason]])
+    assert.equal((await rpc.next()).message, 'No agent needs you.')
+    return entries[0]
+  }
+  const recover = async () => {
+    list.workspaces = [web, api]
+    list.truncated = state.failed = false
+    const snapshot = await refresh()
+    assert.deepEqual(snapshot.unavailable, [])
+    assert.equal(snapshot.rows.find(r => r.id === 'api').owner, true)
+    assert.equal(state.status, 'ASS3M · 1 needs you')
+  }
+  await rename(path, path + '-away')
+  const first = await offline('missing-path')
+  assert.deepEqual([first.seenAt, first.since], [1000, 2000])
+  assert.deepEqual(await offline('missing-path'), first)
+  await rename(path + '-away', path)
+  await recover()
+  list.truncated = true
+  await rename(marker, marker + '.save')
+  await offline('unreadable')
+  await rename(marker + '.save', marker)
+  await recover()
+  list.truncated = true
+  list.workspaces = [web]
+  await offline('partial-list')
+  await recover()
+  state.failed = true
+  await offline('list-unavailable')
+  assert.deepEqual(rpc.get().rows, [])
+  assert.equal(rpc.get().unavailable.length, 2)
+  await recover()
+  for (const replacement of [{ projectId: 'different' }, { path: path + '-other' }, { id: 'replacement' }]) {
+    await rename(path, path + '-away')
+    await offline('missing-path')
+    list.truncated = true
+    list.workspaces = [web, { ...api, ...replacement }]
+    assert.deepEqual((await refresh()).unavailable, [])
+    await rename(path + '-away', path)
+    await recover()
+  }
+  list.workspaces = [web]
+  assert.deepEqual((await refresh()).unavailable, [])
+  await recover()
+  await rename(join(path, '.flow'), join(path, 'saved'))
+  assert.deepEqual((await refresh()).unavailable, [])
+  await rename(join(path, 'saved'), join(path, '.flow'))
+  await recover()
+  await writeFile(planAt(api), 'Next: Owner — held\nBranch: other')
+  await refresh()
+  state.failed = true
+  assert.equal((await refresh()).unavailable.find(w => w.workspaceId === 'api').wait, null)
 })

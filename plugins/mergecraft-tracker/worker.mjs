@@ -1,8 +1,9 @@
-import { realpath } from 'node:fs/promises'
-import { basename, isAbsolute, resolve } from 'node:path'
-import { flowFiles, gitFacts, latestReview, planBody, planFacts, progress, reviewPhase, safeFlowFile, testerResult } from './flow.mjs'
+import { lstat, realpath } from 'node:fs/promises'
+import { basename, isAbsolute, join, resolve } from 'node:path'
+import { flowFiles, gitFacts, latestReview, planBody, planBinding, planFacts, progress, reviewPhase, safeFlowFile, testerResult } from './flow.mjs'
+import { createRepoInventory } from './repos.mjs'
 import { classify } from './checkout.mjs'
-import { actionTarget, registerActions, safePlan, trackedCheckout } from './actions.mjs'
+import { actionTarget, registerActions, trackedCheckout } from './actions.mjs'
 import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from './agents.mjs'
 import { ownerItems, stageFor } from './stages.mjs'
 import { openTab, runOrca, tabFolder } from './tab.mjs'
@@ -22,10 +23,28 @@ function activityKeys(agent) {
   const keys = agentKeys(agent)
   return keys.length === 2 ? [JSON.stringify(keys), ...keys] : keys
 }
-let timer
+let timer, disposeInventory
+
+const repoId = ws => typeof ws.projectId === 'string' && ws.projectId.trim() ? ws.projectId : null
+
+function projection(inventory, id, project) {
+  if (id && Object.hasOwn(inventory.repos, id)) return inventory.repos[id]
+  return { id, name: project || 'Unknown repository', groupKey: null, identity: null, order: null }
+}
+
+async function directoryState(path, absent) {
+  try {
+    return (await lstat(path)).isDirectory() ? null : absent === 'removed' ? 'removed' : 'unreadable'
+  } catch (error) {
+    return error.code === 'ENOENT' ? absent : 'unreadable'
+  }
+}
 
 export default async function activate(orca, runCli = runOrca) {
   let snapshot = { rows: [], note: 'Loading worktrees…', loading: true }
+  const inventory = createRepoInventory({ runCli, onChange: schedule })
+  disposeInventory = inventory.dispose
+  const known = new Map()
   const classifications = new Map()
   const outcomes = new Map()
   const agentEvents = new Map()
@@ -46,7 +65,11 @@ export default async function activate(orca, runCli = runOrca) {
   }
 
   async function refresh() {
+    inventory.refresh()
     let next
+    const now = Date.now()
+    const failures = new Map()
+    const replaced = new Set()
     let completeWorkspaces = null
     let unavailable = false
     const observedOutcomes = new Map(outcomes)
@@ -66,7 +89,7 @@ export default async function activate(orca, runCli = runOrca) {
         if (id && !workspace && list.truncated) continue
         const local = workspace?.kind === 'worktree' && workspace.hostId === 'local'
         lastSelected = {
-          workspaceId: id, projectId: local ? workspace.projectId || null : null,
+          workspaceId: id, projectId: local ? repoId(workspace) : null,
           project: local ? workspace.project?.trim() || null : null
         }
         break
@@ -82,38 +105,74 @@ export default async function activate(orca, runCli = runOrca) {
         if (!worktrees.has(path)) worktrees.set(path, ws)
         if (ws.id === context?.workspaceId) {
           selectedPath = path
-          projectId = typeof ws.projectId === 'string' && ws.projectId ? ws.projectId : null
+          projectId = repoId(ws)
           worktrees.set(path, ws)
         }
       }
       for (const path of classifications.keys()) {
         if (!worktrees.has(path)) classifications.delete(path)
       }
-      const now = Date.now()
+      const listed = new Map(list.workspaces.map(ws => [ws.id, ws]))
+      for (const [id, old] of known) {
+        const ws = listed.get(id)
+        const occupant = worktrees.get(old.listedPath)
+        if ((occupant && occupant.id !== id) || (ws && (repoId(ws) !== old.projectId ||
+            typeof ws.path !== 'string' || resolve(ws.path) !== old.listedPath))) {
+          replaced.add(id)
+          agentEvents.delete(id)
+          roleTasks.delete(id)
+        } else if (!ws && list.truncated) failures.set(id, 'partial-list')
+      }
       const rows = []
       let selectedBase
       for (const [path, ws] of worktrees) {
         const selected = path === selectedPath
-        const plan = await progress(path, selected)
-        if (!plan) {
-          classifications.delete(path)
+        const name = ws.name || basename(path)
+        const info = { id: ws.id, project: ws.project?.trim() || null, projectId: repoId(ws), selected }
+        const directory = await directoryState(path, 'missing-path')
+        if (directory) {
+          failures.set(ws.id, directory)
           continue
         }
-        const checkout = await classify(path, classifications, now)
-        if (!checkout || !await trackedCheckout(checkout)) continue
-        const name = checkout.linked ? ws.name || basename(path) : checkout.branch
+        const flow = await directoryState(join(path, '.flow'), 'removed')
+        if (flow) {
+          classifications.delete(path)
+          if (flow !== 'removed') failures.set(ws.id, flow)
+          continue
+        }
+        const root = await realpath(path).catch(() => null)
+        const checkout = root && await classify(path, classifications, now)
+        if (!checkout) {
+          failures.set(ws.id, 'unreadable')
+          continue
+        }
+        if (checkout.root !== root) {
+          rows.push({ ...info, name, limited: 'not-root', label: 'Nested path', stage: null, next: null, owner: false })
+          continue
+        }
+        if (!await trackedCheckout(checkout)) continue
+        const plan = await progress(root, selected)
+        if (!plan?.evidence) {
+          failures.set(ws.id, 'unreadable')
+          continue
+        }
+        const binding = planBinding(plan.evidence, checkout)
+        const held = binding.state === 'held'
+        const next = binding.state === 'unsafe' ? null : plan.facts.next
         const review = await latestReview(checkout.root)
         const phase = plan.phase === 'review-pass' ? await reviewPhase(checkout.root, review) : plan.phase
-        const row = { id: ws.id, name, branch: checkout.branch, phase, label: phaseLabel[phase],
-          project: ws.project?.trim() || null, projectId: ws.projectId ?? null, selected, review,
-          title: plan.facts?.title ?? name, next: plan.facts?.next ?? null, owner: plan.facts?.owner ?? false,
-          linked: checkout.linked, plan: phase !== 'no plan' && await safePlan(checkout.root) }
+        const row = { ...info, name: checkout.linked ? name : checkout.branch, branch: checkout.branch,
+          phase, label: phaseLabel[phase], review,
+          binding, title: held && plan.facts.title ? binding.reason + ': ' + plan.facts.title : plan.facts.title ?? name,
+          next: held && next ? binding.reason + ': ' + next : next, heldNext: held ? next : null,
+          owner: binding.state === 'active' && plan.facts.owner,
+          linked: checkout.linked, plan: phase !== 'no plan' && plan.evidence.safe }
         const tester = await testerResult(checkout.root)
         if (tester) row.tester = tester
         row.stage = stageFor(row)
-        if (selected) selectedBase = plan.base
+        if (selected && binding.state === 'active') selectedBase = plan.base
         rows.push(row)
-        roots.set(row.id, checkout.root)
+        roots.set(row.id, { root, listedPath: path })
       }
       rows.sort((a, b) => collator.compare(a.name, b.name) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
       if (!list.truncated) {
@@ -124,7 +183,7 @@ export default async function activate(orca, runCli = runOrca) {
       if (completeWorkspaces) {
         for (const cache of [agentEvents, roleTasks]) {
           for (const id of cache.keys()) {
-            if (!trackedWorkspaces.has(id)) cache.delete(id)
+            if (!trackedWorkspaces.has(id) && failures.get(id) !== 'unreadable') cache.delete(id)
           }
         }
       }
@@ -187,7 +246,7 @@ export default async function activate(orca, runCli = runOrca) {
           for (const agent of row.agents) listedTerminals.add(agent.terminalId)
         } catch {
           row.agents = null
-          const previous = previousRows.get(row.id)
+          const previous = !replaced.has(row.id) && previousRows.get(row.id)
           row.lastAgents = previous?.agents ?? previous?.lastAgents ?? null
           unavailable = true
         }
@@ -200,12 +259,34 @@ export default async function activate(orca, runCli = runOrca) {
       if (!unavailable && !list.truncated) {
         // Keep events received after the scan started for the next refresh.
         for (const [id, event] of observedOutcomes) {
-          if (!listedTerminals.has(id) && outcomes.get(id) === event) outcomes.delete(id)
+          if (!listedTerminals.has(id) && failures.get(event.workspaceId) !== 'unreadable' &&
+              outcomes.get(id) === event) outcomes.delete(id)
         }
       }
     } catch {
       completeWorkspaces = null
+      for (const id of known.keys()) failures.set(id, 'list-unavailable')
       next = { rows: [], lastSelected, note: 'Orca workspace list unavailable.' }
+    }
+    next.inventory = inventory.snapshot()
+    next.unavailable = []
+    for (const [id, entry] of known) {
+      const reason = failures.get(id)
+      if (!reason || replaced.has(id)) {
+        known.delete(id)
+        continue
+      }
+      entry.since ??= now
+      const { listedPath, projectId, project, ...details } = entry
+      next.unavailable.push({ ...details, reason, repo: projection(next.inventory, projectId, project) })
+    }
+    for (const row of next.rows) {
+      const { id, name, branch, projectId, project, binding } = row
+      row.repo = projection(next.inventory, projectId, project)
+      if (row.limited) continue
+      known.set(id, { workspaceId: id, listedPath: roots.get(id).listedPath, name, branch, projectId, project,
+        ticket: binding.branchState === 'full' ? binding.ticket : null,
+        wait: row.owner ? row.next : null, seenAt: now })
     }
     const total = counts(next.rows)
     const status = statusItem(next.rows.find(row => row.selected) ?? null, total,
@@ -228,7 +309,7 @@ export default async function activate(orca, runCli = runOrca) {
     const stale = 'Task data unavailable. Showing last known details.'
     if (row) {
       try {
-        const root = roots.get(row.id)
+        const { root } = roots.get(row.id)
         const [plan, files] = await Promise.all([planBody(root), flowFiles(root)])
         const git = await gitFacts(root, planFacts(plan.split(/^## /m, 1)[0]).baseSha)
         const planUnavailable = row.phase !== 'no plan' && !plan
@@ -388,13 +469,13 @@ export default async function activate(orca, runCli = runOrca) {
     const state = mainAgent?.state ?? liveState
     const outcome = mainAgent?.outcome ?? null
     const startedAt = mainAgent?.stateStartedAt ?? receivedAt
+    const id = workspaceListId ?? workspaceId
     if (typeof terminalId === 'string') {
       const previous = outcomes.get(terminalId)
       if (previous && previous.paneState === liveState && previous.state === state && previous.outcome === outcome &&
           previous.startedAt === startedAt && previous.sessionId === sessionId) return running
-      outcomes.set(terminalId, { paneState: liveState, state, outcome, startedAt, sessionId })
+      outcomes.set(terminalId, { paneState: liveState, state, outcome, startedAt, sessionId, workspaceId: id })
     }
-    const id = workspaceListId ?? workspaceId
     if (trackedWorkspaces.has(id) && Number.isFinite(receivedAt)) {
       const history = agentEvents.get(id) ?? { entries: [], states: new Map() }
       const key = activityKeys(event)[0] ?? null
@@ -421,4 +502,5 @@ export default async function activate(orca, runCli = runOrca) {
 
 export function deactivate() {
   clearInterval(timer)
+  disposeInventory?.()
 }
