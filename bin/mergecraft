@@ -316,7 +316,7 @@ print(p)') || die "cannot select agent for worktree: $sel"
     first=$(head -n 1 "$req" | tr -d '`\r')   # the path may be in backticks
     want="Read ~/.agents/mergecraft/$role.md before anything else."
     [[ $first == $want ]] || die "the first line of $2 must be: $want"
-    exec orca orchestration worker-start ${(Q)${(z)flags}} --worktree "$sel" --spec-file "$req" "${keep[@]}" --json ;;
+    exec orca orchestration worker-start ${(Q)${(z)flags}} --worktree "$sel" --spec-file "$req" --task-title "$want" "${keep[@]}" --json ;;
   ls)
     repo=""; [[ ${1:-} == (-r|--repo) ]] && repo=${2:?}
     args=(worktree list --limit 1000)
