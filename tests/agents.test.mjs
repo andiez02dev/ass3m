@@ -26,6 +26,22 @@ test('agent states and outcomes map to Tracker states', () => {
   ]) assert.equal(paneRole(title, agent), role)
 })
 
+const builderTask = 'Read ~/.agents/mergecraft/builder.md before anything else.'
+
+test('only exact ASS3M task titles supply a missing pane role', () => {
+  for (const role of ['lead', 'builder', 'reviewer', 'tester']) {
+    const path = '~/.agents/mergecraft/' + role + '.md'
+    assert.equal(paneRole('Summary', 'claude', 'Read ' + path + ' before anything else.'), role)
+    assert.equal(paneRole(null, null, 'Read `' + path + '` before anything else.'), role)
+  }
+  assert.equal(paneRole('lead · x', 'claude', builderTask), 'lead')
+  for (const task of ['Read ~/.agents/mergecraft/builder.md', builderTask + ' More', builderTask.toUpperCase(),
+    'Read ~/.agents/mergecraft/scribe.md before anything else.', 'AND-24: Builder']) {
+    assert.equal(paneRole('Summary', 'claude', task), 'claude')
+    assert.equal(paneRole(null, null, task), 'agent')
+  }
+})
+
 test('role labels preserve custom keys and fallback agent names', () => {
   assert.deepEqual(['lead', 'builder', 'tester', 'reviewer'].map(roleName),
     ['Tech Lead', 'Builder', 'QA Tester', 'Code Reviewer'])
@@ -50,6 +66,19 @@ test('rows keep role and title order and use outcomes from finished events', () 
     { terminalId: 'a', title: 'Builder · A', role: 'builder', state: 'done', label: 'Done', since: 10 },
     { terminalId: 'z', title: 'Builder · Z', role: 'builder', state: 'failed', label: 'Failed', since: 30 }
   ])
+})
+
+const startedBuilder = { terminalId: 'started', title: 'Summary', agent: 'claude', state: 'waiting', task: { title: builderTask } }
+
+test('the overview and needs list identify a waiting Builder by task title', () => {
+  const agents = rowAgents([startedBuilder], new Map())
+  assert.equal(agents[0].role, 'builder')
+  assert.equal(agents[0].task, builderTask)
+  const rows = [{ id: 'task', agents }]
+  const overview = trackerModel({ rows })
+  assert.equal(roleName(overview.groups[0].rows[0].roles[0].role), 'Builder')
+  assert.equal(roleName(overview.needs[0].agents[0].role), 'Builder')
+  assert.equal(counts(rows).needs, 1)
 })
 
 test('Next walks focusable attention across worktrees, wraps, and restarts at a new head', () => {
@@ -222,7 +251,32 @@ test('Task Build summarizes dispatch IDs and preserves the full detail', async (
   }
 })
 
-test('Task model keeps every pane without an ASS3M role title, including duplicate CLI names', async () => {
+test('Task shows a started Builder and keeps the card without focus when status is unavailable', async () => {
+  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const agents = rowAgents([startedBuilder], new Map())
+  for (const row of [{ agents }, { agents: null, lastAgents: agents }]) {
+    const model = taskModel(row)
+    const builder = model.roles.find(agent => agent.role === 'builder')
+    assert.equal(builder.state, 'needs')
+    assert.deepEqual(builder.focus, row.agents ? { terminalId: 'started' } : null)
+    assert.deepEqual(model.otherAgents, [])
+  }
+})
+
+test('Task shows the more urgent Builder across layout and started panes', async () => {
+  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  for (const waiting of ['started', 'layout']) {
+    const agents = rowAgents([
+      { ...startedBuilder, state: waiting === 'started' ? 'waiting' : 'done' },
+      { terminalId: 'layout', title: 'Builder · Task', state: waiting === 'layout' ? 'waiting' : 'done' }
+    ], new Map())
+    const builder = taskModel({ agents }).roles.find(agent => agent.role === 'builder')
+    assert.equal(builder.terminalId, waiting)
+    assert.equal(builder.state, 'needs')
+  }
+})
+
+test('Task model keeps every pane without an ASS3M role, including duplicate CLI names', async () => {
   const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
   const codex = { role: 'codex', title: null, terminalId: 'pane-1', cli: 'codex', state: 'working', label: 'Working', since: 1 }
   const claude = { role: 'claude', title: null, terminalId: 'pane-2', cli: 'claude', state: 'done', label: 'Done', since: 2 }
@@ -243,6 +297,13 @@ test('Task model keeps every pane without an ASS3M role title, including duplica
   assert.equal(partial.agentStatusUnavailable, true)
   assert.deepEqual(partial.otherAgents, lastAgents.map(agent => ({ ...withFocus(agent), terminalId: null, focus: null })))
   assert.deepEqual(taskModel({ ...row, agents: [lead] }).otherAgents, [])
+  for (const title of [null, 'AND-24: Builder', 'Read ~/.agents/mergecraft/scribe.md before anything else.',
+    builderTask + ' More', 'Read ~/.agents/mergecraft/builder.md']) {
+    const agents = rowAgents([{ ...startedBuilder, task: title && { title } }], new Map())
+    const model = taskModel({ agents })
+    assert.equal(model.otherAgents[0].terminalId, 'started')
+    assert.ok(model.roles.every(role => role.state === 'off'))
+  }
 })
 
 test('Task model keeps the review result and the parser reason available to the page', async () => {

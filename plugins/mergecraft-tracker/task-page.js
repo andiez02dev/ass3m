@@ -50,7 +50,7 @@ function roleCard(agent, run, compact) {
 function otherAgents(agents, run) {
   if (!agents.length) return null
   return element('div', 'task-other-agents',
-    element('p', 'muted', 'These agents have no ASS3M role in their titles. Orca chats open the worktree.'),
+    element('p', 'muted', 'These agents have no ASS3M role in their titles or tasks. Orca chats open the worktree.'),
     element('div', 'task-role-grid', ...agents.map((agent, index) => {
       const name = agent.cli || agent.role
       const card = agentButton(agent, name, run, 'other-agent:' + agentKey(agent, index), 'task-role task-other-agent',

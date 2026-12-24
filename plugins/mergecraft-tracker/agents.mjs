@@ -19,8 +19,10 @@ export function paneState(state, outcome) {
   return 'done'
 }
 
-export function paneRole(title, agent) {
-  return /^(lead|builder|reviewer|tester) · /i.exec(title ?? '')?.[1].toLowerCase() || agent || 'agent'
+export function paneRole(title, agent, task) {
+  return /^(lead|builder|reviewer|tester) · /i.exec(title ?? '')?.[1].toLowerCase() ||
+    /^Read `?~\/\.agents\/mergecraft\/(lead|builder|reviewer|tester)\.md`? before anything else\.$/.exec(task ?? '')?.[1] ||
+    agent || 'agent'
 }
 
 export function rowAgents(list, outcomes) {
@@ -28,8 +30,10 @@ export function rowAgents(list, outcomes) {
   return list.map(a => {
     const event = outcomes.get(a.terminalId)
     const state = paneState(a.state, event?.state === 'done' ? event.outcome : null)
-    return { terminalId: a.terminalId, role: paneRole(a.title, a.agent), title: a.title,
-      state, label: labels[state], since: a.stateStartedAt, ...(a.sessionId ? { sessionId: a.sessionId } : {}) }
+    const task = a.task?.title
+    return { terminalId: a.terminalId, role: paneRole(a.title, a.agent, task), title: a.title, ...(task ? { task } : {}),
+      state, label: labels[state], since: a.stateStartedAt, ...(a.sessionId ? { sessionId: a.sessionId } : {}),
+      ...(a.agent ? { cli: a.agent } : {}) }
   }).sort((a, b) => rank(a.role) - rank(b.role) || (a.title ?? '').localeCompare(b.title ?? ''))
 }
 

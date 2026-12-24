@@ -883,24 +883,26 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
     (home / '.agents').mkdir()
     (home / '.agents/mergecraft').symlink_to(REPO / 'agents/mergecraft')
     req = wt_path / ".flow/request ' $UNSET `touch INJECTED`.md"
+    task_title = lambda role: f'Read ~/.agents/mergecraft/{role}.md before anything else.'
     shutil.copyfile(REPO / 'agents/mergecraft/tester-request.template.md', req)
     r, calls, _ = mergecraft_cmd(['start', 'tester', str(req)], sandbox)
     assert r.returncode == 0 and calls == [['orchestration', 'worker-start', '--agent', tester_agent, *tester_worker_flags,
-                                          '--worktree', 'current', '--spec-file', str(req), '--json']], (r.stderr, calls)
+                                          '--worktree', 'current', '--spec-file', str(req),
+                                          '--task-title', task_title('tester'), '--json']], (r.stderr, calls)
     req.write_text('# Tester request\n\n' + req.read_text())
     r, calls, _ = mergecraft_cmd(['start', 'tester', str(req)], sandbox)
     assert r.returncode == 1 and not calls and 'the first line' in r.stderr, (r.stderr, calls)
 
     write_models()
     head = lambda role: f'Read `~/.agents/mergecraft/{role}.md` before anything else.\n\nRole: {role}\n'
-    for role, agent in [('reviewer', 'claude'), ('builder', 'codex')]:
+    for role in ['lead', 'tester', 'reviewer', 'builder']:
         req.write_text(head(role))
         for extra, sel in [([], 'current'), ([str(wt_path)], 'path:' + str(wt_path)), (['id:wt-1'], 'id:wt-1')]:
             for keep in [[], ['--keep-open']]:   # without the flag the worker closes after reporting
                 r, calls, _ = mergecraft_cmd(['start', *keep, role, str(req), *extra], sandbox)
                 assert r.returncode == 0, r.stderr
-                expected = [['orchestration', 'worker-start', '--agent', agent, *claude_flags(role.upper()),
-                             '--worktree', sel, '--spec-file', str(req), *keep, '--json']]
+                expected = [['orchestration', 'worker-start', '--agent', AGENTS[role.upper()], *claude_flags(role.upper()),
+                             '--worktree', sel, '--spec-file', str(req), '--task-title', task_title(role), *keep, '--json']]
                 if sel == 'id:wt-1':
                     expected.insert(0, ['worktree', 'show', '--worktree', sel, '--json'])
                 assert calls == expected, calls
@@ -1691,6 +1693,7 @@ exec(sys.stdin.read())
                                 (sandbox, [str(linked / 'sub')], 'path:' + str(linked)), (sandbox, ['id:wt-2'], 'id:wt-2')]:
             r, calls, _ = mergecraft_cmd(['start', role, str(req), *extra], cwd)
             assert r.returncode == 0 and calls[-1][2:8] == ['--agent', *want] and value(calls[-1], '--worktree') == sel, (role, extra, r.stderr, calls)
+            assert value(calls[-1], '--task-title') == task_title(role), calls
         # MERGECRAFT_<ROLE> beats the worktree's git config in mergecraft start, for both antigravity and agy.
         for agy_name in ['antigravity', 'agy']:
             r, calls, _ = mergecraft_cmd(['start', role, str(req)], linked,
@@ -1731,11 +1734,13 @@ exec(sys.stdin.read())
     req.write_text(head('scribe'))
     r, calls, _ = mergecraft_cmd(['start', 'scribe', str(req)], sandbox, copy, home2)
     assert r.returncode == 0 and calls == [['orchestration', 'worker-start', '--agent', 'antigravity', '--model', 't-test',
-                                            '--effort', 'e-test', '--worktree', 'current', '--spec-file', str(req), '--json']], (r.stderr, calls)
+                                            '--effort', 'e-test', '--worktree', 'current', '--spec-file', str(req),
+                                            '--task-title', task_title('scribe'), '--json']], (r.stderr, calls)
     r, calls, _ = mergecraft_cmd(['start', 'scribe', str(req)], sandbox, copy, home2,
                                  extra_env={'MERGECRAFT_SCRIBE': 'agy/t-env/e-env'})
     assert r.returncode == 0 and calls == [['orchestration', 'worker-start', '--agent', 'antigravity', '--model', 't-env',
-                                            '--effort', 'e-env', '--worktree', 'current', '--spec-file', str(req), '--json']], (r.stderr, calls)
+                                            '--effort', 'e-env', '--worktree', 'current', '--spec-file', str(req),
+                                            '--task-title', task_title('scribe'), '--json']], (r.stderr, calls)
     (copy / 'agents/mergecraft/scribe.md').unlink()
     r, calls, _ = mergecraft_cmd(['start', 'scribe', str(req)], sandbox, copy, home2)
     assert r.returncode != 0 and not calls and 'role file' in r.stderr, (r.stderr, calls)

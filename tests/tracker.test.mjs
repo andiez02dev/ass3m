@@ -1696,7 +1696,7 @@ test('Task requests keep a current page and open only safe records in the same t
   assert.deepEqual(opened, [])
 })
 
-async function taskScanFixture(t) {
+async function taskScanFixture(t, agents = []) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-task-scan-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   t.after(deactivate)
@@ -1712,7 +1712,7 @@ async function taskScanFixture(t) {
   await mkdir(join(task.path, '.flow'))
   await writeFile(plan, '# Task\nStatus: built\n')
   const list = { workspaces: [task, other], truncated: false }
-  const state = { list, failList: false, agents: [] }
+  const state = { list, failList: false, agents }
   const requests = new Map()
   const events = new Map()
   const published = []
@@ -1723,7 +1723,10 @@ async function taskScanFixture(t) {
         return list
       }
       if (method === 'workspace.readContext') return state.selected ? { workspaceId: state.selected } : null
-      if (method === 'agents.list') return { agents: state.agents }
+      if (method === 'agents.list') {
+        if (state.failAgents) throw new Error('temporary agent list failure')
+        return { agents: state.agents }
+      }
       assert.equal(method, 'statusBar.update')
       state.status = params.text
       await state.beforeStatus?.()
@@ -1930,6 +1933,303 @@ test('Task refresh keeps the last details through incomplete scans and falls bac
   assert.equal((await refresh()).task, null)
   list.workspaces = [task, other]
   assert.equal((await refresh()).task, null)
+})
+
+test('Task activity names a started Builder whether the list or the event arrives first', async t => {
+  const { state, task, get, open, refresh, change } = await taskScanFixture(t)
+  const builder = { terminalId: 'first', agent: 'claude', title: 'Summary', state: 'waiting', stateStartedAt: 1,
+    task: { title: 'Read ~/.agents/mergecraft/builder.md before anything else.' } }
+  state.agents = [builder]
+  assert.equal((await open(task.id)).ok, true)
+  const event = { workspaceId: task.id, title: 'Summary', state: 'waiting' }
+  const activity = () => get().task.activity.filter(item => item.source === 'Agent').map(item => item.name + ' · ' + item.text)
+  await change({ ...event, terminalId: 'first', receivedAt: 1 })
+  assert.deepEqual(activity(), ['Builder · Needs you'])
+  assert.equal(get().rows.find(row => row.id === task.id).agents[0].cli, 'claude')
+
+  await change({ ...event, terminalId: 'second', receivedAt: 2 })
+  assert.equal(activity()[0], 'Unknown agent · Needs you')
+  state.agents.push({ ...builder, terminalId: 'second' })
+  await refresh()
+  assert.deepEqual(activity(), ['Builder · Needs you', 'Builder · Needs you'])
+})
+
+const tester = { terminalId: null, sessionId: 'chat', agent: 'codex', title: null, state: 'working', stateStartedAt: 1,
+  task: { title: 'Read ~/.agents/mergecraft/tester.md before anything else.' } }
+
+test('Task activity reconciles cached task titles only for the latest matching state interval', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const { state, task, open, change, refresh, get } = await taskScanFixture(t, [tester])
+  await open(task.id)
+  const names = () => get().task.activity.filter(item => item.source === 'Agent').map(item => item.name)
+  const event = { workspaceId: task.id, sessionId: tester.sessionId, state: 'working' }
+  await change({ ...event, receivedAt: now })
+  now += 300
+  const waiting = { ...tester, state: 'waiting', stateStartedAt: now }
+  state.agents = [waiting]
+  await change({ ...event, state: 'waiting', receivedAt: now })
+  now += 300
+  await refresh()
+  assert.deepEqual(names(), ['QA Tester', 'QA Tester'])
+  now += 15000
+  state.agents = [{ ...waiting, task: { title: 'Read ~/.agents/mergecraft/builder.md before anything else.' } }]
+  await refresh()
+  await refresh()
+  assert.deepEqual(names(), ['Builder', 'QA Tester'])
+
+  now += 300
+  const chat = { ...tester, sessionId: 'new', task: null, stateStartedAt: now }
+  state.agents = [chat]
+  await change({ ...event, sessionId: 'new', receivedAt: now })
+  assert.equal(names()[0], 'codex')
+  state.agents = [{ ...chat, task: tester.task }]
+  await refresh()
+  assert.equal(names()[0], 'QA Tester')
+  now += 1
+  state.agents = [{ ...chat, stateStartedAt: now, task: { title: 'Unrelated' } }]
+  await refresh()
+  assert.deepEqual(names(), ['QA Tester', 'Builder', 'QA Tester'])
+})
+
+test('provisional activity ignores a previous state interval and respects an explicit layout title', async t => {
+  const { task, open, state, change, get, refresh } = await taskScanFixture(t, [tester])
+  await open(task.id)
+  const event = { workspaceId: task.id, sessionId: tester.sessionId, state: 'working', receivedAt: 2,
+    mainAgent: { state: 'working', stateStartedAt: 2 } }
+  await change(event)
+  const latest = () => get().task.activity.find(item => item.source === 'Agent').name
+  assert.equal(latest(), 'Unknown agent')
+  state.agents = [{ ...tester, stateStartedAt: 2, task: { title: 'Free-form request' } }]
+  await refresh()
+  assert.equal(latest(), 'codex')
+  await change({ workspaceId: task.id, sessionId: tester.sessionId, state: 'waiting', receivedAt: 3, title: 'Lead · Task' })
+  state.agents = [{ ...tester, state: 'waiting', stateStartedAt: 3 }]
+  await refresh()
+  assert.equal(latest(), 'Tech Lead')
+  state.agents = [{ ...tester, title: 'Reviewer · Task', stateStartedAt: 4 }]
+  await change({ workspaceId: task.id, sessionId: tester.sessionId, state: 'working', receivedAt: 4 })
+  state.agents = [{ ...tester, stateStartedAt: 4 }]
+  await refresh()
+  assert.equal(latest(), 'Code Reviewer')
+})
+
+test('Task shows the selected session’s CLI for same-role chats in either order', async t => {
+  const waiting = { ...tester, sessionId: 'urgent', agent: 'claude', state: 'waiting' }
+  const { state, task, open, refresh } = await taskScanFixture(t)
+  await open(task.id)
+  for (const agents of [[tester, waiting], [waiting, tester]]) {
+    state.agents = agents
+    const card = (await refresh()).task.roles.find(agent => agent.role === 'tester')
+    assert.deepEqual([card.sessionId, card.cli, card.state], ['urgent', 'claude', 'needs'])
+  }
+})
+
+test('a cached marker confirmed on the replacement session survives completion', async t => {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const pane = { ...tester, terminalId: 'pane' }
+  const { state, task, open, refresh } = await taskScanFixture(t, [pane])
+  await open(task.id)
+  const next = { ...pane, sessionId: 'replacement' }
+  state.agents = [next]
+  await refresh()
+  now += 15000
+  await refresh()
+  state.agents = [{ ...next, task: null }]
+  await refresh()
+  state.agents = [{ ...next, task: null, state: 'done' }]
+  const card = (await refresh()).task.roles.find(agent => agent.role === 'tester')
+  assert.deepEqual([card.sessionId, card.label], ['replacement', 'Done'])
+})
+
+for (const order of ['list-first', 'event-first']) {
+  test('a cached marker from a reused terminal is not retained on the replacement, ' + order, async t => {
+    let now = Date.now()
+    t.mock.method(Date, 'now', () => now)
+    const pane = { ...tester, terminalId: 'pane' }
+    const { state, task, open, change, refresh } = await taskScanFixture(t, [pane])
+    await open(task.id)
+    const next = { ...pane, sessionId: 'new', state: 'waiting', stateStartedAt: now }
+    state.agents = [next]
+    if (order === 'list-first') await refresh()
+    await change({ workspaceId: task.id, terminalId: 'pane', sessionId: 'new', state: 'waiting', receivedAt: now })
+    now += 400
+    await refresh()
+    now += 15000
+    state.agents = [{ ...next, task: null }]
+    const snapshot = await refresh()
+    assert.equal(snapshot.rows[0].agents[0].role, 'codex')
+    assert.equal(snapshot.task.otherAgents[0].sessionId, 'new')
+    assert.equal(snapshot.task.activity.find(item => item.source === 'Agent').name, 'codex')
+    state.agents = [{ ...next, task: null, state: 'done' }]
+    assert.equal((await refresh()).task.otherAgents[0].sessionId, 'new')
+  })
+
+  test('Task activity uses the full identity when a terminal is reused, ' + order, async t => {
+    const pane = { ...tester, terminalId: 'pane' }
+    const { state, task, open, get, change, refresh } = await taskScanFixture(t, [pane])
+    await open(task.id)
+    const event = { workspaceId: task.id, terminalId: 'pane', state: 'working' }
+    const activity = () => get().task.activity.filter(item => item.source === 'Agent').map(item => item.name + ' ' + item.text)
+    await change({ ...event, sessionId: tester.sessionId, receivedAt: 1 })
+    state.agents = [{ ...pane, sessionId: 'second', task: null }]
+    if (order === 'list-first') await refresh()
+    await change({ ...event, sessionId: 'second', receivedAt: 2 })
+    await refresh()
+    assert.deepEqual(activity(), ['codex Working', 'QA Tester Working'])
+
+    await change({ ...event, sessionId: 'third', state: 'waiting', receivedAt: 3 })
+    assert.equal(activity()[0], 'Unknown agent Needs you')
+    state.agents = [{ ...pane, sessionId: 'third', state: 'waiting' }]
+    await refresh()
+    await refresh()
+    assert.deepEqual(activity(), ['QA Tester Needs you', 'codex Working', 'QA Tester Working'])
+  })
+
+  test('Task activity names a reassigned chat without changing earlier events, ' + order, async t => {
+    const { state, task, open, change, refresh } = await taskScanFixture(t)
+    await open(task.id)
+    const expected = []
+    for (const [assignment, status, label] of [
+      [null, 'working', 'codex Working'],
+      [tester.task, 'waiting', 'QA Tester Needs you'],
+      [{ title: 'Read ~/.agents/mergecraft/builder.md before anything else.' }, 'working', 'Builder Working'],
+      [{ title: 'Free-form request' }, 'waiting', 'codex Needs you']
+    ]) {
+      state.agents = [{ ...tester, task: assignment, state: status }]
+      if (order === 'list-first') await refresh()
+      await change({ workspaceId: task.id, sessionId: tester.sessionId, state: status, receivedAt: expected.length + 1 })
+      expected.unshift(label)
+      const { activity } = (await refresh()).task
+      assert.deepEqual(activity.filter(item => item.source === 'Agent').map(item => item.name + ' ' + item.text), expected)
+    }
+  })
+
+  test('Task, overview and activity keep a settled Tester, ' + order, async t => {
+    const { state, task, open, refresh, change } = await taskScanFixture(t)
+    state.agents = [tester]
+    assert.equal((await open(task.id)).ok, true)
+    await change({ workspaceId: task.id, sessionId: 'chat', state: 'working', receivedAt: 1 })
+    if (order === 'list-first') {
+      state.agents = [{ ...tester, task: null }]
+      await refresh()
+    }
+    await change({ workspaceId: task.id, sessionId: 'chat', state: 'done', receivedAt: Date.now() })
+    state.agents = [{ ...tester, task: null, state: 'done', stateStartedAt: 2 }]
+    const snapshot = await refresh()
+    const card = snapshot.task.roles.find(agent => agent.role === 'tester')
+    assert.equal(card.label, 'Done')
+    assert.equal(card.cli, 'codex')
+    assert.deepEqual(snapshot.task.otherAgents, [])
+    assert.equal(snapshot.rows.find(row => row.id === task.id).agents[0].role, 'tester')
+    const latest = snapshot.task.activity.find(item => item.source === 'Agent')
+    assert.equal(latest.name + ' · ' + latest.text, 'QA Tester · Done')
+    assert.equal(snapshot.task.activity.find(item => item.text === 'Working').name, 'QA Tester')
+  })
+
+  for (const corrected of [false, true]) {
+    const assignment = corrected ? 'corrected assignment' : 'first assignment'
+    test('a paired session keeps its ' + assignment + ' through completion, ' + order, async t => {
+      let now = Date.now()
+      t.mock.method(Date, 'now', () => now)
+      const pane = { ...tester, terminalId: 'pane' }
+      const { state, task, open, change, refresh } = await taskScanFixture(t, corrected ? [pane] : [])
+      await open(task.id)
+      const next = { ...pane, sessionId: 'new', stateStartedAt: now }
+      const event = { workspaceId: task.id, terminalId: 'pane', sessionId: 'new' }
+      state.agents = [next]
+      await change({ ...event, state: 'working', receivedAt: now })
+      if (corrected) {
+        now += 15000
+        state.agents = [{ ...next, task: { title: 'Read ~/.agents/mergecraft/builder.md before anything else.' } }]
+        const fresh = await refresh()
+        assert.equal(fresh.task.activity.find(item => item.source === 'Agent').name, 'Builder')
+      }
+      const role = corrected ? 'builder' : 'tester'
+      now += 15000
+      if (order === 'list-first') {
+        state.agents = [{ ...next, task: corrected ? undefined : null }]
+        assert.equal((await refresh()).rows[0].agents[0].role, role)
+      }
+      await change({ ...event, state: 'done', receivedAt: now })
+      state.agents = [{ ...next, state: 'done', stateStartedAt: now, task: null }]
+      const snapshot = await refresh()
+      const card = snapshot.task.roles.find(agent => agent.role === role)
+      assert.deepEqual([card.sessionId, card.label, card.cli], ['new', 'Done', 'codex'])
+      assert.deepEqual(snapshot.task.otherAgents, [])
+      assert.equal(snapshot.rows[0].agents[0].role, role)
+      const latest = snapshot.task.activity.find(item => item.source === 'Agent')
+      assert.equal(latest.name + ' ' + latest.text, corrected ? 'Builder Done' : 'QA Tester Done')
+    })
+  }
+}
+
+test('a settled terminal keeps its role and failed outcome through a list failure', async t => {
+  const pane = { ...tester, terminalId: 'pane', sessionId: null }
+  const { state, task, open, refresh, change } = await taskScanFixture(t, [pane])
+  await open(task.id)
+  state.failAgents = true
+  assert.equal((await refresh()).task.agentStatusUnavailable, true)
+  state.failAgents = false
+  state.agents = [{ ...pane, task: undefined, state: 'done' }]
+  await change({ workspaceId: task.id, terminalId: 'pane', state: 'done', receivedAt: Date.now(),
+    mainAgent: { state: 'done', outcome: 'failure' } })
+  const snapshot = await refresh()
+  assert.equal(snapshot.task.roles.find(agent => agent.role === 'tester').label, 'Failed')
+  assert.equal(snapshot.task.activity.find(item => item.source === 'Agent').name, 'QA Tester')
+})
+
+test('a settled role follows a remaining session but never a replacement session or terminal', async t => {
+  const pane = { ...tester, terminalId: 'pane' }
+  const { state, task, open, refresh } = await taskScanFixture(t, [pane])
+  await open(task.id)
+  state.agents = [{ ...tester, task: null, state: 'done' }]
+  assert.equal((await refresh()).task.roles.find(agent => agent.role === 'tester').label, 'Done')
+  for (const identity of [{ sessionId: 'new' }, { terminalId: 'new' }, { sessionId: 'new', terminalId: 'new' }]) {
+    state.agents = [pane]
+    await refresh()
+    state.agents = [{ ...pane, ...identity, task: null }]
+    assert.equal((await refresh()).task.otherAgents.length, 1)
+  }
+})
+
+test('layout and explicit tasks override a settled role, and removed agents lose it', async t => {
+  const { state, task, open, refresh } = await taskScanFixture(t, [tester])
+  await open(task.id)
+  const settled = { ...tester, task: null, state: 'done' }
+  state.agents = [{ ...settled, title: 'Builder · Task' }]
+  assert.equal((await refresh()).task.roles.find(agent => agent.role === 'builder').label, 'Done')
+  state.agents = [{ ...tester, task: { title: 'Read ~/.agents/mergecraft/lead.md before anything else.' } }]
+  await refresh()
+  state.agents = [settled]
+  assert.equal((await refresh()).task.roles.find(agent => agent.role === 'lead').label, 'Done')
+  state.agents = [{ ...tester, task: { title: 'Free-form request' } }]
+  assert.equal((await refresh()).task.otherAgents.length, 1)
+  state.agents = [settled]
+  assert.equal((await refresh()).task.otherAgents.length, 1)
+  state.agents = [tester]
+  await refresh()
+  state.agents = []
+  await refresh()
+  state.agents = [settled]
+  assert.equal((await refresh()).task.otherAgents.length, 1)
+})
+
+test('settled roles expire on workspace removal and worker restart', async t => {
+  const settled = { ...tester, task: null, state: 'done' }
+  const { state, task, refresh } = await taskScanFixture(t, [tester])
+  state.list.workspaces = []
+  await refresh()
+  state.list.workspaces = [task]
+  state.agents = [settled]
+  assert.equal((await refresh()).rows[0].agents[0].role, 'codex')
+  state.agents = [tester]
+  assert.equal((await refresh()).rows[0].agents[0].role, 'tester')
+  deactivate()
+  const restarted = await taskScanFixture(t, [settled])
+  await restarted.open(restarted.task.id)
+  assert.equal(restarted.get().task.otherAgents.length, 1)
 })
 
 test('Task activity discards expired sessions and untracked workspaces while retaining still-open agents', async t => {

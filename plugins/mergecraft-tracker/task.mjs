@@ -100,6 +100,7 @@ export function taskModel(row, { plan = '', files = [], git = {}, events = [] } 
   const lastRecord = { lead: checkFile, builder: buildCount && planFile, tester: tests[0], reviewer: reviews[0] }
   const available = (row.agents ?? row.lastAgents ?? []).map(agent => ({
     role: agent.role ?? null, title: agent.title ?? null, cli: agent.cli ?? null,
+    ...(agent.task ? { task: agent.task } : {}),
     state: agent.state ?? null, label: agent.label ?? null, since: timestamp(agent.since),
     terminalId: row.agents ? agent.terminalId ?? null : null, sessionId: agent.sessionId ?? null,
     focus: row.agents ? focusFor(agent.terminalId) : null
@@ -116,13 +117,13 @@ export function taskModel(row, { plan = '', files = [], git = {}, events = [] } 
     ],
     waits, agentStatusUnavailable: row.agents === null,
     roles: roles.map(role => {
-      const agent = available.filter(agent => paneRole(agent.title) === role)
+      const agent = available.filter(agent => paneRole(agent.title, null, agent.task) === role)
         .sort((a, b) => urgency.indexOf(a.state) - urgency.indexOf(b.state))[0]
       if (agent) return agent
       return { role, state: 'off', label: row.agents === null ? 'Status unavailable' : 'Not open', focus: null,
         record: lastRecord[role]?.name ?? null }
     }),
-    otherAgents: available.filter(agent => paneRole(agent.title) === 'agent'),
+    otherAgents: available.filter(agent => paneRole(agent.title, null, agent.task) === 'agent'),
     stages, review: { result, reason },
     activity: [
       ...events.map(({ source, at, name, text }) => ({ source: source ?? null, at: timestamp(at),
