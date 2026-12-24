@@ -2127,6 +2127,42 @@ for (const order of ['list-first', 'event-first']) {
     assert.equal(latest.name + ' · ' + latest.text, 'QA Tester · Done')
     assert.equal(snapshot.task.activity.find(item => item.text === 'Working').name, 'QA Tester')
   })
+
+  for (const corrected of [false, true]) {
+    const assignment = corrected ? 'corrected assignment' : 'first assignment'
+    test('a paired session keeps its ' + assignment + ' through completion, ' + order, async t => {
+      let now = Date.now()
+      t.mock.method(Date, 'now', () => now)
+      const pane = { ...tester, terminalId: 'pane' }
+      const { state, task, open, change, refresh } = await taskScanFixture(t, corrected ? [pane] : [])
+      await open(task.id)
+      const next = { ...pane, sessionId: 'new', stateStartedAt: now }
+      const event = { workspaceId: task.id, terminalId: 'pane', sessionId: 'new' }
+      state.agents = [next]
+      await change({ ...event, state: 'working', receivedAt: now })
+      if (corrected) {
+        now += 15000
+        state.agents = [{ ...next, task: { title: 'Read ~/.agents/mergecraft/builder.md before anything else.' } }]
+        const fresh = await refresh()
+        assert.equal(fresh.task.activity.find(item => item.source === 'Agent').name, 'Builder')
+      }
+      const role = corrected ? 'builder' : 'tester'
+      now += 15000
+      if (order === 'list-first') {
+        state.agents = [{ ...next, task: corrected ? undefined : null }]
+        assert.equal((await refresh()).rows[0].agents[0].role, role)
+      }
+      await change({ ...event, state: 'done', receivedAt: now })
+      state.agents = [{ ...next, state: 'done', stateStartedAt: now, task: null }]
+      const snapshot = await refresh()
+      const card = snapshot.task.roles.find(agent => agent.role === role)
+      assert.deepEqual([card.sessionId, card.label, card.cli], ['new', 'Done', 'codex'])
+      assert.deepEqual(snapshot.task.otherAgents, [])
+      assert.equal(snapshot.rows[0].agents[0].role, role)
+      const latest = snapshot.task.activity.find(item => item.source === 'Agent')
+      assert.equal(latest.name + ' ' + latest.text, corrected ? 'Builder Done' : 'QA Tester Done')
+    })
+  }
 }
 
 test('a settled terminal keeps its role and failed outcome through a list failure', async t => {

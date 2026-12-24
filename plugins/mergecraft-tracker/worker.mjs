@@ -149,9 +149,10 @@ export default async function activate(orca, runCli = runOrca) {
               const { title } = agent.task
               if (paneRole(null, null, title) === 'agent') return agent
               if (!same || title !== previous.title) {
-                // A reused terminal may still report its previous session's marker.
-                const inherited = !same && keys.some(key => previousTasks?.get(key)?.title === title)
-                task = keys.length === 2 ? { title, inherited, confirmAt: scanAt + taskTitleCacheMs } : { title }
+                // The task can clear before Working ends, but a reused pane may still show its old marker.
+                const inherited = keys.some(key => previousTasks?.get(key)?.title === title)
+                const provisional = keys.length === 2 && !same && (inherited || agent.state !== 'working')
+                task = provisional ? { title, inherited, confirmAt: scanAt + taskTitleCacheMs } : { title }
               } else if (previous.confirmAt && scanAt >= previous.confirmAt) task = { title }
             } else if (!same || task.inherited || (task.confirmAt && agent.state !== 'done')) return agent
             for (const key of keys) currentTasks.set(key, task)
