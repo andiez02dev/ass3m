@@ -21,6 +21,7 @@ The mergecraft command remains available as a compatibility alias.
   publish-review .flow/review-r<n>.md
                                    publish a completed report from stdin at an unused round path
   set-status <status> [worktree]   change the Status line of .flow/plan.md (no status: show allowed moves)
+                                   refuses a mismatched Branch: or detached HEAD, warns if Branch: is missing
                                    review-pass requires a clean checkout and PASS for current HEAD with no blocking findings in the
                                    highest numbered .flow/review-r<n>.md (legacy .flow/review.md if none)
   model <role> [--for cli|worker-start]   print a role's agent command (cli, default) or
@@ -349,6 +350,10 @@ except OSError as error:
       for k in planned changes building built review-pass; do print -r -- "$k -> ${NEXT[$k]// / | }"; done
       exit 0
     fi
+    # Hooks export repository selectors that override git -C. Keep config overrides such as core.excludesFile.
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE GIT_PREFIX GIT_SHALLOW_FILE \
+      GIT_GRAFT_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_CONFIG
     new=$1; wt=$(resolve_wt "${2:-}"); plan="$wt/.flow/plan.md"
     (( ${+NEXT[$new]} )) || die "unknown status '$new' (one of: ${(k)NEXT})"
     [[ -f $plan ]] || die "no plan: $plan"
@@ -356,6 +361,37 @@ except OSError as error:
     hdr=$(awk '/^## /{exit} /^Status:/{v=$0; sub(/^Status:[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); print NR " " v; exit}' "$plan")
     [[ -n $hdr ]] || die "no Status: line before the first ## heading in $plan"
     ln=${hdr%% *}; cur=${hdr#* }
+    # Keep the line number so an empty Branch: cannot pass as a legacy plan.
+    branch_hdr=$(awk '/^## /{exit} /^Branch:/{sub(/^Branch:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print NR " " $0}' "$plan")
+    [[ $branch_hdr != *$'\n'* ]] || die "refused: more than one Branch: line before the first ## heading in $plan"
+    ref=''
+    reason=''
+    target='this folder'
+    if ! root=$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null) || [[ ${root:A} != ${wt:A} ]]; then
+      reason="$wt is not the top level of a Git worktree"
+    elif ref=$(git -C "$wt" symbolic-ref -q HEAD 2>/dev/null); then
+      if [[ $ref == refs/heads/* ]]; then
+        current=${ref#refs/heads/}
+        target="branch '$current'"
+      else
+        reason="HEAD in $wt points to '$ref', not a branch"
+        target='a non-branch HEAD'
+        ref=''
+      fi
+    elif (( $? == 1 )); then
+      target='detached HEAD'
+      reason="HEAD in $wt is detached; cannot verify the target branch"
+    else
+      reason="$wt is not on a Git branch that can be read"
+    fi
+    if [[ -n $branch_hdr ]]; then
+      expected=${branch_hdr#* }
+      expected=${expected#refs/heads/}
+      [[ -z $reason ]] || die "refused: plan is for branch '$expected' but $reason"
+      [[ $expected == "$current" ]] || die "refused: plan is for branch '$expected' but $wt is on branch '$current'; the plan was not changed"
+    else
+      print -ru2 -- "ass3m: warning: $plan has no Branch: line; cannot confirm it belongs to $target. Add 'Branch: ${ref:-<branch>}' to its header once you confirm the plan is for this work."
+    fi
     (( ${+NEXT[$cur]} )) || die "unknown current status '$cur' in $plan; fix it by hand"
     [[ $cur == $new ]] || (( ${${=NEXT[$cur]}[(Ie)$new]} )) || die "refused: $cur -> $new (allowed from $cur: ${NEXT[$cur]// / | })"
     if [[ $new == review-pass ]]; then

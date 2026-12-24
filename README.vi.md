@@ -124,6 +124,8 @@ ass3m status                                    # kiểm tra bản cài bằng l
 ass3m doctor                                    # kiểm tra công cụ và thiết bị E2E, kể cả trình mô phỏng iOS đang chạy
 ```
 
+Nếu plan cũ thiếu `Branch:`, `ass3m set-status` sẽ cảnh báo, còn nếu có `Branch:`, lệnh sẽ từ chối cập nhật khi HEAD ở trạng thái detached hoặc khi nhánh của worktree khác với `Branch:`, kể cả khi hai nhánh có cùng mã SHA.
+
 `ass3m set-status review-pass` yêu cầu worktree sạch và kết quả PASS cho mã SHA đầy đủ của HEAD hiện tại, không còn vấn đề cản trở. Mỗi vòng lưu một báo cáo mới ở `.flow/review-r<n>.md`. Lệnh này và cả hai Tracker đọc báo cáo có số vòng lớn nhất, chỉ dùng `.flow/review.md` khi chưa có báo cáo đánh số.
 
 Với task không có ticket, dùng tên như `ass3m new explain-model-selection`. Hãy truyền tên đầy đủ. ASS3M chuyển tên này cho Orca, còn Orca áp dụng tiền tố nhánh Git đã cấu hình. Xem ví dụ về commit và tiêu đề PR trong [quy tắc đặt tên](agents/mergecraft/commit-policy.md#naming).

@@ -334,6 +334,8 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f:
     wt_path.mkdir()
     listing = {'ok': True, 'result': {'worktrees': [
         {'repoId': 'r1', 'displayName': 'main', 'path': str(repo)},
+        {'repoId': 'r1', 'displayName': 'child', 'path': str(repo / 'nested')},
+        {'repoId': 'r3', 'displayName': 'destination', 'path': str(sandbox / 'right')},
         {'repoId': 'r1', 'displayName': 'FNX-1', 'path': str(wt_path)},
         {'repoId': 'r2', 'displayName': 'dup', 'path': '/x/a/dup'},
         {'repoId': 'r3', 'displayName': 'dup', 'path': '/x/b/dup'}]}}
@@ -548,6 +550,176 @@ os.execv({real_git!r}, [{real_git!r}, *sys.argv[1:]])
     r, _, _ = mergecraft_cmd(['set-status', 'review-pass', str(wt_path)], sandbox)
     assert r.returncode != 0 and plan.read_text().endswith('Status: built\n'), r.stderr
     print('PASS: set-status edits only the header Status line and refuses transitions outside its table')
+
+    def refuse_branch(wt, start, target, fields, *reasons):
+        file = wt / '.flow/plan.md'
+        file.write_text(header.format(start).replace('Next:', fields + '\nNext:') + log_lines)
+        original = file.read_bytes()
+        r, calls, _ = mergecraft_cmd(['set-status', target, str(wt)], sandbox)
+        assert r.returncode != 0 and not calls and file.read_bytes() == original, r
+        assert 'warning' not in r.stderr and all(reason in r.stderr for reason in reasons), r
+
+    review.write_text(evidence + clear)
+    branch_line = 'Branch: ignore-linked'
+    git('switch', '-c', 'other-ticket', cwd=linked)
+    for start, target in [('planned', 'building'), ('built', 'review-pass'), ('review-pass', 'review-pass')]:
+        refuse_branch(linked, start, target, branch_line, 'ignore-linked', 'other-ticket')
+    refuse_branch(linked, 'planned', 'building', 'Branch:', 'other-ticket')
+    git('switch', 'ignore-linked', cwd=linked)
+
+    for branch in ['ignore-linked', 'refs/heads/ignore-linked']:
+        body = header.replace('Next:', f'Branch: {branch}\nNext:') + log_lines + 'Branch: other\n'
+        linked_plan.write_text(body.format('built'))
+        r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], sandbox)
+        assert r.returncode == 0 and not calls and 'warning' not in r.stderr, r
+        assert linked_plan.read_text() == body.format('review-pass')
+
+    git('switch', '--detach', cwd=linked)
+    refuse_branch(linked, 'built', 'review-pass', branch_line, 'detached', 'ignore-linked')
+    git('switch', 'ignore-linked', cwd=linked)
+    refuse_branch(linked, 'planned', 'building', branch_line + '\n' + branch_line, 'more than one Branch:')
+
+    bare = sandbox / 'bare.git'
+    git('init', '--bare', '-b', 'x', str(bare), cwd=sandbox)
+    for wt, selector, parent_branch in [(repo / 'nested', 'child', 'x'), (repo / 'nested', 'child', 'y'),
+                                        (bare, str(bare), None)]:
+        file = wt / '.flow/plan.md'
+        file.parent.mkdir(parents=True, exist_ok=True)
+        args = ['set-status', 'building', selector]
+        expected_calls = []
+        if parent_branch:
+            git('symbolic-ref', 'HEAD', 'refs/heads/' + parent_branch, cwd=repo)
+            expected_calls = [['worktree', 'list', '--limit', '1000', '--json']]
+        file.write_text('Status: planned\nBranch: x\n')
+        original = file.read_bytes()
+        r, calls, _ = mergecraft_cmd(args, sandbox)
+        assert r.returncode != 0 and calls == expected_calls and file.read_bytes() == original, r
+        assert "branch 'x'" in r.stderr and 'not the top level of a Git worktree' in r.stderr, r
+        assert not list(file.parent.glob('plan.md.*'))
+        file.write_text('Status: planned\n')
+        r, calls, _ = mergecraft_cmd(args, sandbox)
+        assert r.returncode == 0 and calls == expected_calls and file.read_text() == 'Status: building\n', r
+        assert 'warning' in r.stderr and 'this folder' in r.stderr, r
+    refuse_branch(wt_path, 'planned', 'building', 'Branch: x', 'not the top level of a Git worktree')
+
+    for cwd in [linked / 'sub', logical_root]:
+        linked_plan.write_text(f'Status: planned\n{branch_line}\n')
+        r, calls, _ = mergecraft_cmd(['set-status', 'building'], cwd)
+        assert r.returncode == 0 and not calls and linked_plan.read_text() == f'Status: building\n{branch_line}\n', r
+    print('PASS: set-status verifies the worktree root for named, bare, subdirectory and symlink targets')
+
+    literal = sandbox / 'literal'
+    git('init', '-b', 'x', str(literal), cwd=sandbox)
+    commit(literal)
+    git('switch', '-c', 'refs/heads/x', cwd=literal)
+    full_ref = git('symbolic-ref', '--quiet', 'HEAD', cwd=literal).strip()
+    assert full_ref == 'refs/heads/refs/heads/x'
+    (literal / '.git/info/exclude').write_text('/.flow/\n')
+    literal_plan = literal / '.flow/plan.md'
+    literal_plan.parent.mkdir()
+    sha = git('rev-parse', 'HEAD', cwd=literal).strip()
+    (literal_plan.parent / 'review.md').write_text(f'Verdict: PASS\nReviewed SHA: {sha}\n' + clear)
+
+    def accept_literal_plan(start, target, value):
+        literal_plan.write_text(f'Status: {start}\nBranch: {value}\n')
+        r, calls, _ = mergecraft_cmd(['set-status', target], literal)
+        assert r.returncode == 0 and not calls and 'warning' not in r.stderr, r
+        assert literal_plan.read_text() == f'Status: {target}\nBranch: {value}\n'
+
+    moves = [('planned', 'building'), ('built', 'review-pass')]
+    for start, target in moves:
+        accept_literal_plan(start, target, full_ref)
+    refuse_branch(literal, 'planned', 'building', 'Branch: refs/heads/x', "branch 'x'", "branch 'refs/heads/x'")
+    git('switch', 'x', cwd=literal)
+    assert git('rev-parse', 'HEAD', cwd=literal).strip() == sha
+    for start, target in moves:
+        refuse_branch(literal, start, target, 'Branch: ' + full_ref, "branch 'refs/heads/x'", "branch 'x'")
+    for branch in ['x', 'refs/heads/x']:
+        accept_literal_plan('planned', 'building', branch)
+    print('PASS: full symbolic refs distinguish literal refs/heads/x from x at one SHA')
+
+    primary, left, right = sandbox / 'primary', sandbox / 'left', sandbox / 'right'
+    git('init', '-b', 'main', str(primary), cwd=sandbox)
+    commit(primary)
+    (primary / '.git/info/exclude').write_text('/.flow/\n')
+    for wt, branch in [(left, 'x'), (right, 'y')]:
+        git('worktree', 'add', '-b', branch, str(wt), cwd=primary)
+        (wt / '.flow').mkdir()
+    left_dir = git('rev-parse', '--absolute-git-dir', cwd=left).strip()
+    left_plan, right_plan = left / '.flow/plan.md', right / '.flow/plan.md'
+    right_report = right / '.flow/review-r1.md'
+    right_sha = git('rev-parse', 'HEAD', cwd=right).strip()
+    right_report.write_text(f'Verdict: PASS\nReviewed SHA: {right_sha}\n' + clear)
+    hook = sandbox / 'hooks/pre-commit'
+    hook.parent.mkdir()
+    hook.write_text('#!/bin/sh\nexec "$CLI" set-status "$MOVE" "$DEST"\n')
+    hook.chmod(0o755)
+    for start, target in moves:
+        original = f'Status: {start}\nBranch: refs/heads/x\n'.encode()
+        left_plan.write_bytes(original)
+        right_plan.write_bytes(original)
+        for args in [[str(right)], ['destination'], []]:
+            inherited = {'GIT_DIR': left_dir}
+            if not args:
+                inherited['GIT_WORK_TREE'] = str(left)
+            r, calls, _ = mergecraft_cmd(['set-status', target, *args], right, extra_env=inherited)
+            assert r.returncode != 0 and "branch 'x'" in r.stderr and "branch 'y'" in r.stderr, r
+            assert left_plan.read_bytes() == right_plan.read_bytes() == original
+        r = subprocess.run(['git', '-C', left, '-c', f'core.hooksPath={hook.parent}', 'hook', 'run', 'pre-commit'],
+                           env=dict(env, CLI=str(REPO / 'bin/ass3m'), MOVE=target, DEST=str(right)),
+                           capture_output=True, text=True)
+        assert r.returncode != 0 and "branch 'y'" in r.stderr and right_plan.read_bytes() == original, r
+
+    # Different HEADs and indices make a check against the caller observable.
+    commit(left)
+    (left / 'untracked').touch()
+    inherited = {'GIT_DIR': left_dir, 'GIT_INDEX_FILE': str(Path(left_dir) / 'index')}
+    for start, target in moves:
+        right_plan.write_text(f'Status: {start}\nBranch: refs/heads/y\n')
+        r, calls, _ = mergecraft_cmd(['set-status', target, str(right)], left, extra_env=inherited)
+        assert r.returncode == 0 and not calls and right_plan.read_text() == f'Status: {target}\nBranch: refs/heads/y\n', r
+    (left / 'untracked').unlink()
+    right_plan.write_text('Status: built\nBranch: refs/heads/y\n')
+    original = right_plan.read_bytes()
+    left_sha = git('rev-parse', 'HEAD', cwd=left).strip()
+    right_report.write_text(f'Verdict: PASS\nReviewed SHA: {left_sha}\n' + clear)
+    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(right)], left, extra_env=inherited)
+    assert r.returncode != 0 and 'outdated' in r.stderr and right_plan.read_bytes() == original, r
+    right_report.write_text(f'Verdict: PASS\nReviewed SHA: {right_sha}\n' + clear)
+    (right / 'staged').touch()
+    git('add', 'staged', cwd=right)
+    (right / 'staged').unlink()
+    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(right)], left, extra_env=inherited)
+    assert r.returncode != 0 and 'dirty' in r.stderr and right_plan.read_bytes() == original, r
+    print('PASS: set-status uses the destination plan, HEAD, evidence and index even from a linked-worktree hook')
+
+    git('tag', 'release', cwd=literal)
+    git('switch', '-c', 'refs/tags/release', cwd=literal)
+    recorded = git('symbolic-ref', '--quiet', 'HEAD', cwd=literal).strip()
+    assert recorded == 'refs/heads/refs/tags/release'
+    for start, target in moves:
+        accept_literal_plan(start, target, recorded)
+    git('symbolic-ref', 'HEAD', 'refs/tags/release', cwd=literal)
+    assert git('rev-parse', 'HEAD', cwd=literal).strip() == sha
+    for start, target in moves:
+        refuse_branch(literal, start, target, 'Branch: ' + recorded, "branch 'refs/tags/release'", 'not a branch')
+    literal_plan.write_text('Status: planned\n')
+    r, calls, _ = mergecraft_cmd(['set-status', 'building'], literal)
+    assert r.returncode == 0 and not calls and literal_plan.read_text() == 'Status: building\n', r
+    assert 'warning' in r.stderr and 'Branch: <branch>' in r.stderr and 'refs/tags/' not in r.stderr, r
+    print('PASS: a symbolic tag cannot stand in for a branch with the same name and SHA')
+
+    review.write_text(evidence.replace(current_head, old_head) + clear)
+    linked_plan.write_text(header.format('built').replace('Next:', branch_line + '\nNext:') + log_lines)
+    refuse_review('outdated')
+
+    review.write_text(evidence + clear)
+    linked_plan.write_text(header.format('built') + log_lines)
+    r, calls, _ = mergecraft_cmd(['set-status', 'review-pass', str(linked)], sandbox)
+    assert r.returncode == 0 and not calls and 'warning' in r.stderr, r
+    assert 'Branch: refs/heads/ignore-linked' in r.stderr, r
+    assert linked_plan.read_text() == header.format('review-pass') + log_lines
+    print('PASS: set-status checks the plan branch before writes and no-ops and warns for legacy plans')
 
     def tracker_frame():
         frame = subprocess.run(
@@ -1731,6 +1903,11 @@ for doc in ['README.md', 'README.vi.md']:
         assert f'ass3m new {name}' in texts[doc], (doc, name)
 assert '`commit-policy.md` § Naming' in texts['agents/mergecraft/lead.md'].split('## Finish after PASS', 1)[1]
 assert 'Ticket: <uppercase key or none>' in texts['agents/mergecraft/plan.template.md']
+plan_header = texts['agents/mergecraft/plan.template.md'].split('## Goal', 1)[0]
+lead_plan = texts['agents/mergecraft/lead.md'].split('## Plan\n', 1)[1].split('\n## ', 1)[0]
+assert '\nBranch: <' in plan_header and 'Branch:' in lead_plan
+for section in [plan_header, lead_plan]:
+    assert 'git symbolic-ref --quiet HEAD' in section and 'git branch --show-current' not in section
 print('PASS: ticketed and ticketless naming examples and the Lead handoff use the shared policy')
 
 # All published role names match their guide headings.
