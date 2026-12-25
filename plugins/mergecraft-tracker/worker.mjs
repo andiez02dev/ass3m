@@ -1,6 +1,6 @@
 import { realpath } from 'node:fs/promises'
 import { basename, isAbsolute, resolve } from 'node:path'
-import { flowFiles, gitFacts, latestReview, planBody, planFacts, progress, reviewPhase, safeFlowFile, testerResult } from './flow.mjs'
+import { flowFiles, gitFacts, latestReview, planBody, planFacts, progress, reviewPhase, safeFlowFile, testerEvidence } from './flow.mjs'
 import { classify } from './checkout.mjs'
 import { actionTarget, registerActions, safePlan, trackedCheckout } from './actions.mjs'
 import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from './agents.mjs'
@@ -108,9 +108,7 @@ export default async function activate(orca, runCli = runOrca) {
           project: ws.project?.trim() || null, projectId: ws.projectId ?? null, selected, review,
           title: plan.facts?.title ?? name, next: plan.facts?.next ?? null, owner: plan.facts?.owner ?? false,
           linked: checkout.linked, plan: phase !== 'no plan' && await safePlan(checkout.root) }
-        const tester = await testerResult(checkout.root)
-        if (tester) row.tester = tester
-        row.stage = stageFor(row)
+        Object.assign(row, await testerEvidence(checkout.root, row))
         if (selected) selectedBase = plan.base
         rows.push(row)
         roots.set(row.id, checkout.root)
@@ -191,6 +189,7 @@ export default async function activate(orca, runCli = runOrca) {
           row.lastAgents = previous?.agents ?? previous?.lastAgents ?? null
           unavailable = true
         }
+        row.stage = stageFor(row)
       }))
       if (projectId && selectedBase) {
         const matches = rows.filter(row => row.projectId === projectId && row.branch === selectedBase)

@@ -1957,6 +1957,113 @@ test('Task activity names a started Builder whether the list or the event arrive
 const tester = { terminalId: null, sessionId: 'chat', agent: 'codex', title: null, state: 'working', stateStartedAt: 1,
   task: { title: 'Read ~/.agents/mergecraft/tester.md before anything else.' } }
 
+test('Tester rerun keeps the row and Task in Verify through Done until a new report', async t => {
+  const { task, state, open, change, refresh } = await taskScanFixture(t)
+  const put = (name, body) => writeFile(join(task.path, '.flow', name), body)
+  const git = (...args) => execFileSync('git', ['-C', task.path, ...args]).toString().trim()
+  const old = git('rev-parse', 'HEAD')
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'update')
+  const head = git('rev-parse', 'HEAD')
+  await put('plan.md', 'Status: review-pass\n')
+  await put('review-r1.md', 'Reviewed SHA: ' + head + '\nVerdict: PASS\n')
+  await put('pr.md', '# Draft\n')
+  await put('test-report-1.md', 'Tested SHA: ' + old + '\nResult: FAIL\n## Cases\n')
+  assert.equal((await open(task.id)).ok, true)
+  const check = async (stage, waits = 0) => {
+    const { rows, task: page } = await refresh()
+    const row = rows.find(r => r.id === task.id)
+    assert.deepEqual([row.stage, page.stage, page.waits.length], [stage, stage, waits])
+    assert.equal(row.label, 'Review passed')
+    assert.equal(page.review.result, 'Passed')
+    assert.equal(page.stages.ship.summary, 'PR draft present')
+    return page
+  }
+  await check('ship')
+  await put('tester-request-2.md', tester.task.title + '\nMode: e2e\nSHA: ' + head +
+    '\nPrevious report: .flow/test-report-1.md\n## Cases\n')
+  assert.equal((await check('verify')).stages.verify.summary, 'test-report-1.md · FAIL (outdated)')
+  state.agents = [tester]
+  await change({ workspaceId: task.id, sessionId: 'chat', state: 'working', receivedAt: Date.now() })
+  await check('verify')
+  state.agents = [{ ...tester, state: 'waiting' }]
+  await check('verify', 1)
+  await change({ workspaceId: task.id, sessionId: 'chat', state: 'done', receivedAt: Date.now() })
+  state.agents = [{ ...tester, state: 'done', task: null }]
+  const page = await check('verify')
+  assert.ok(page.activity.some(item => item.name === 'QA Tester' && item.text === 'Done'))
+  state.failAgents = true
+  await check('verify')
+  state.failAgents = false
+  await put('test-report-2.md', 'Tested SHA: ' + old + '\nResult: PASS\n')
+  await check('verify')
+  await put('test-report-2.md', 'Tested SHA: ' + head + '\n')
+  await check('verify')
+  state.agents = [tester]
+  await put('test-report-2.md', 'Tested SHA: ' + head + '\nResult: BLOCKED\n## Cases\n')
+  await check('verify')
+  state.agents = [{ ...tester, state: 'blocked' }]
+  await check('verify', 1)
+  state.failAgents = true
+  await check('verify')
+  state.failAgents = false
+  state.agents = []
+  assert.equal((await check('ship')).stages.verify.summary, 'test-report-2.md · BLOCKED')
+  await put('plan.md', 'Status: review-pass\nNext: Owner — confirm rerun\n')
+  await put('tester-request.md', tester.task.title + '\nSHA: ' + head +
+    '\nPrevious report: ' + join(task.path, '.flow', 'test-report-2.md') + '\n')
+  await check('verify', 1)
+  await put('test-report-3.md', 'Tested SHA: ' + head + '\nResult: FAIL\n')
+  await check('ship', 1)
+})
+
+test('Tester rerun matches current requests by prior report, regardless of request number', async t => {
+  const { git, flow, plan, refresh } = await primaryFixture(t)
+  const head = git('rev-parse', 'HEAD').toString().trim()
+  const stage = async () => (await refresh()).rows.find(row => row.id === 'repo').stage
+  const request = join(flow, 'tester-request.md')
+  const body = tester.task.title + '\nSHA: ' + head + '\nPrevious report: test-report-9.md\n'
+  const report = 'Tested SHA: ' + head + '\nResult: PASS\n'
+  await writeFile(plan, 'Status: built\n')
+  await writeFile(request, body.replace('test-report-9.md', 'none'))
+  assert.equal(await stage(), 'verify')
+  await writeFile(join(flow, 'test-report-9.md'), report)
+  assert.equal(await stage(), 'review')
+  for (const invalid of [body.replace(head, 'f'.repeat(40)), body + 'SHA: ' + head,
+    body.replace('test-report-9', '../test-report-9'), '## Cases\n' + body, body + 'x'.repeat(17000)]) {
+    await writeFile(request, invalid)
+    assert.equal(await stage(), 'review')
+  }
+  await writeFile(request, body)
+  await link(request, join(flow, 'copy.md'))
+  assert.equal(await stage(), 'review')
+  await rm(join(flow, 'copy.md'))
+  assert.equal(await stage(), 'verify')
+  await rename(request, join(flow, 'tester-request-retry.md'))
+  assert.equal(await stage(), 'verify')
+  await rename(join(flow, 'tester-request-retry.md'), join(flow, 'qa-recheck.md'))
+  assert.equal(await stage(), 'verify')
+  await writeFile(join(flow, 'test-report-10.md'), report)
+  assert.equal(await stage(), 'review')
+  await writeFile(plan, 'Status: built\nNext: Code Reviewer — round 2; QA Tester — e2e on ' + head +
+    ', .flow/test-report-11.md, dispatch ctx_test\n')
+  assert.equal(await stage(), 'verify')
+  await writeFile(join(flow, 'test-report-11.md'), report)
+  assert.equal(await stage(), 'review')
+  await writeFile(plan, 'Status: built\nNext: QA Tester — e2e on ' + head + '; .flow/test-report-12.md\n')
+  assert.equal(await stage(), 'verify')
+  await writeFile(join(flow, 'test-report-12.md'), report)
+  assert.equal(await stage(), 'review')
+  await writeFile(join(flow, 'tester-request-2.md'), '# Legacy request\nSHA: ' + head +
+    '\nPrevious report: test-report-12.md\n')
+  assert.equal(await stage(), 'verify')
+  await writeFile(join(flow, 'test-report-13.md'), report)
+  assert.equal(await stage(), 'review')
+  const outside = join(flow, '..', 'outside-request.md')
+  await writeFile(outside, tester.task.title + '\nSHA: ' + head + '\nPrevious report: test-report-13.md\n')
+  await symlink(outside, join(flow, 'tester-request-link.md'))
+  assert.equal(await stage(), 'review')
+})
+
 test('Task activity reconciles cached task titles only for the latest matching state interval', async t => {
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
