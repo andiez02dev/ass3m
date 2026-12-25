@@ -3551,7 +3551,11 @@ test('Tester rerun accepts annotated, backticked, and abbreviated-SHA fields whi
     [head + ' (this worktree)', '.flow/test-report-1.md (R1 on base, before fix)'],
     ['`' + head + '` — current HEAD', '`.flow/test-report-1.md` (prior run)'],
     [short7 + ' (short HEAD)', 'none (fresh run)'],
-    ['`' + short7 + '`', '`none` — initial']
+    ['`' + short7 + '`', '`none` — initial'],
+    [head + '. Detached scratch clone only.', '.flow/test-report-1.md. Keep it and its evidence.'],
+    ['`' + head + '`. Detached.', '`.flow/test-report-1.md`: Keep it.'],
+    [short7 + ': current commit', 'none. The Lead ran some cases earlier.'],
+    ['`' + short7 + '`: current commit', '`none`: initial']
   ]) {
     state.agents = []
     await put('tester-request-2.md', tester.task.title + '\nSHA: ' + shaLine + '\nPrevious report: ' + prevLine + '\n## Cases\n')
@@ -3572,12 +3576,17 @@ test('Tester rerun accepts annotated, backticked, and abbreviated-SHA fields whi
     tester.task.title + '\nSHA: ' + short6 + ' (too short)\nPrevious report: .flow/test-report-1.md\n',
     tester.task.title + '\nSHA: ' + wrong7 + '\nPrevious report: .flow/test-report-1.md\n',
     tester.task.title + '\nSHA: ' + short7 + 'z\nPrevious report: .flow/test-report-1.md\n',
+    tester.task.title + '\nSHA: ' + head + '0\nPrevious report: .flow/test-report-1.md\n',
     tester.task.title + '\nSHA: ' + head + '\nSHA: ' + head + '\nPrevious report: .flow/test-report-1.md\n',
     tester.task.title + '\nSHA: ' + head + '\nPrevious report: other.md (after .flow/test-report-1.md)\n',
     tester.task.title + '\nSHA: ' + head + '\nPrevious report: see .flow/test-report-1.md\n',
     tester.task.title + '\nSHA: ' + head + '\nPrevious report: .flow/test-report-1.md.bak\n',
+    tester.task.title + '\nSHA: ' + head + '\nPrevious report: .flow/test-report-1.md-old\n',
     tester.task.title + '\nSHA: ' + head + '\nPrevious report: .flow/test-report-1.md2\n',
+    tester.task.title + '\nSHA: ' + head + '\nPrevious report: .flow/test-report-10.md\n',
     tester.task.title + '\nSHA: ' + head + '\nPrevious report: none.md\n',
+    tester.task.title + '\nSHA: ' + head + '\nPrevious report: none-such\n',
+    tester.task.title + '\nSHA: ' + head + '\nPrevious report: nonexistent\n',
     tester.task.title + '\nSHA: ' + head + '\nPrevious report: .flow/test-report-1.md\nPrevious report: .flow/test-report-1.md\n'
   ]) {
     await put('tester-request-2.md', body)
@@ -3585,12 +3594,16 @@ test('Tester rerun accepts annotated, backticked, and abbreviated-SHA fields whi
   }
   await rm(join(task.path, '.flow', 'tester-request-2.md'))
 
-  // Abbreviated SHA in Next: QA Tester — positive (>= 7 hex prefix) and negative (6 hex, wrong hex).
+  // Abbreviated SHA in Next: QA Tester — positive (>= 7 hex prefix, period/colon endings) and negative.
   for (const [nextLine, expected] of [
     ['QA Tester — e2e on ' + short7 + ', .flow/test-report-2.md, dispatch ctx_1', 'verify'],
     ['QA Tester — e2e on `' + short7 + '`; .flow/test-report-2.md', 'verify'],
+    ['QA Tester — e2e on ' + short7 + '. .flow/test-report-2.md.', 'verify'],
+    ['QA Tester — e2e on `' + short7 + '`: `.flow/test-report-2.md`: dispatch ctx_1', 'verify'],
     ['QA Tester — e2e on ' + short6 + ', .flow/test-report-2.md', 'ship'],
-    ['QA Tester — e2e on ' + wrong7 + ', .flow/test-report-2.md', 'ship']
+    ['QA Tester — e2e on ' + wrong7 + ', .flow/test-report-2.md', 'ship'],
+    ['QA Tester — e2e on ' + short7 + ', .flow/test-report-2.md.bak', 'ship'],
+    ['QA Tester — e2e on ' + head + '0, .flow/test-report-2.md', 'ship']
   ]) {
     await put('plan.md', 'Status: review-pass\nNext: ' + nextLine + '\n')
     await check(expected)

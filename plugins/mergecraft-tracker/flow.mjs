@@ -246,27 +246,37 @@ function field(text, pattern) {
   return matches.length === 1 ? matches[0][1].trim() : null
 }
 
+const tokenEnd = /^(?:$|[.:](?=$|\s)|[^A-Za-z0-9_./:\\-])/
+
 function matchesHead(candidate, head) {
   const sha = candidate?.toLowerCase()
   return Boolean(sha && /^[a-f0-9]{7,64}$/.test(sha) && sha.length <= head.length && head.startsWith(sha))
 }
 
+function leadingBacktick(value) {
+  const match = value?.startsWith('`') ? /^`([^`\r\n]+)`([\s\S]*)/.exec(value) : null
+  return match && tokenEnd.test(match[2]) ? match[1] : null
+}
+
 function leadingSha(value) {
-  const match = value && /^(?:`([a-f0-9]{7,64})`(?=$|[\s,;()—–-])|([a-f0-9]{7,64})(?=$|[\s,;()—–-]))/i.exec(value)
-  return match?.[1] ?? match?.[2] ?? null
+  if (!value) return null
+  if (value.startsWith('`')) return leadingBacktick(value)
+  const match = /^([a-f0-9]{7,64})([\s\S]*)/i.exec(value)
+  return match && tokenEnd.test(match[2]) ? match[1] : null
 }
 
 function leadingPreviousReport(value, root, reports) {
   if (!value) return -1
   if (value.startsWith('`')) {
-    const token = /^`([^`\r\n]+)`(?=$|[\s,;()—–-])/.exec(value)?.[1]
+    const token = leadingBacktick(value)
     if (!token) return -1
     return token.toLowerCase() === 'none' ? reports.length :
       reports.findIndex(report => [report, '.flow/' + report, join(root, '.flow', report)].includes(token))
   }
-  if (/^none(?=$|[\s,;()—–-])/i.test(value)) return reports.length
+  const none = /^none([\s\S]*)/i.exec(value)
+  if (none && tokenEnd.test(none[1])) return reports.length
   return reports.findIndex(report => [report, '.flow/' + report, join(root, '.flow', report)].some(target =>
-    value.startsWith(target) && (value.length === target.length || /[\s,;()—–]/.test(value[target.length]))))
+    value.startsWith(target) && tokenEnd.test(value.slice(target.length))))
 }
 
 async function testReport(root, name) {
@@ -308,9 +318,11 @@ export async function testerEvidence(root, { phase, review, next }, reportHeads)
     if (report?.sha === head) break
     current++
   }
-  const expected = qa?.match(/(?:^|[\s;`])(?:\.flow\/)?(test-report-[1-9][0-9]*\.md)(?=[,;\s`]|$)/)?.[1]
-  if (expected && [...qa.matchAll(/(?:^|[\s`(,;])([a-f0-9]{7,64})(?=$|[\s`),;])/gi)].some(m => matchesHead(m[1], head)) &&
-      reports.indexOf(expected) < current) {
+  const expected = qa && [...qa.matchAll(/(?:^|[\s;(])(?:`(?:\.flow\/)?(test-report-[1-9][0-9]*\.md)`|(?:\.flow\/)?(test-report-[1-9][0-9]*\.md))/g)]
+    .find(m => tokenEnd.test(qa.slice(m.index + m[0].length)))?.slice(1).find(Boolean)
+  const qaMatchesHead = expected && [...qa.matchAll(/(?:^|[\s(,;])(?:`([a-f0-9]{7,64})`|([a-f0-9]{7,64}))/gi)]
+    .some(m => tokenEnd.test(qa.slice(m.index + m[0].length)) && matchesHead(m[1] ?? m[2], head))
+  if (qaMatchesHead && reports.indexOf(expected) < current) {
     evidence.testerPending = true
   }
   if (!evidence.testerPending) {
