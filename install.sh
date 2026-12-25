@@ -20,7 +20,7 @@ import unicodedata
 
 repo = Path(sys.argv[1])
 args = sys.argv[2:]
-usage = 'Usage: install.sh [[--copy] [--replace-instructions] | --status | --uninstall | --restore <backup-id> | -h | --help]'
+usage = 'Usage: install.sh [[--copy] [--replace-instructions] | --copy --plugin [--dry-run] | --status | --uninstall [--plugin] | --restore <backup-id> | -h | --help]'
 if args in (['-h'], ['--help']):
     print(usage)
     sys.exit()
@@ -28,12 +28,16 @@ run_pattern = r'[0-9]{14}-[0-9a-f]{32}'
 legacy_pattern = r'[0-9]{14}-[A-Za-z0-9]{6}'
 if len(args) == 2 and args[0] == '--restore' and re.fullmatch(run_pattern + '|' + legacy_pattern, args[1]):
     action = 'restore'
-elif args in (['--uninstall'], ['--status']):
+elif args in (['--uninstall'], ['--uninstall', '--plugin'], ['--status']):
     action = args[0][2:]
-elif len(args) == len(set(args)) and set(args) <= {'--copy', '--replace-instructions'}:
+elif args in (['--copy', '--plugin'], ['--copy', '--plugin', '--dry-run']) or \
+        len(args) == len(set(args)) and set(args) <= {'--copy', '--replace-instructions'}:
     action = 'install'
 else:
     sys.exit(usage)
+
+plugin = '--plugin' in args
+dry_run = '--dry-run' in args
 
 home = Path(os.environ['HOME']).resolve(strict=True)
 common = '.agents/AGENTS.md'
@@ -153,7 +157,7 @@ else:
             yield os.fsencode(name), os.getxattr(node, name, follow_symlinks=False)
 
 
-def image(path, *, package=False):
+def image(path, *, package=False, without=None):
     """Fingerprint the leaf without following links, including modes and directory membership."""
     digest = hashlib.sha256()
 
@@ -179,6 +183,8 @@ def image(path, *, package=False):
             field(os.fsencode(os.readlink(node)))
         elif stat.S_ISDIR(mode):
             for child in sorted(node.iterdir()):
+                if child == without:
+                    continue
                 field(os.fsencode(child.name))
                 visit(child)
             field(b'')
@@ -210,6 +216,8 @@ def valid_record(record):
 
 def load_state():
     if not lexists(private):
+        return
+    if plugin and private.is_dir() and not private.is_symlink() and all(p.name.startswith('tmp') for p in private.iterdir()):
         return
     require(private.is_dir() and not private.is_symlink() and receipt.is_file() and not receipt.is_symlink(),
             f'unrecognized installer state: {private}')
@@ -301,7 +309,11 @@ def route_conflict(route, *leaves):
 def matches_install(path, src, link):
     if link:
         return path.is_symlink() and os.readlink(path) == str(src)
-    return not path.is_symlink() and lexists(path) and image(path, package=True) == image(src, package=True)
+    if path.is_symlink() or not lexists(path):
+        return False
+    if plugin and path == home / runtime and config_bytes(path / 'models.conf') is not None:
+        return image(path, package=True, without=path / 'models.conf') == image(src, package=True, without=src / 'models.conf')
+    return image(path, package=True) == image(src, package=True)
 
 
 def require_dependencies(changes, protected_routes, resuming=False):
@@ -319,6 +331,12 @@ def require_dependencies(changes, protected_routes, resuming=False):
             require(path.is_file() and os.access(path, mode), f'{home / canonical} requires an accessible {path}')
 
 
+def same_config(old, new):
+    if old.is_symlink() or new.is_symlink():
+        return old.is_symlink() and new.is_symlink() and os.readlink(old) == os.readlink(new)
+    return config_bytes(old) is not None and config_bytes(old) == config_bytes(new)
+
+
 def config_bytes(path):
     try:
         if path.is_file():
@@ -331,6 +349,11 @@ def config_bytes(path):
 def preserve_runtime():
     live = home / runtime
     if not lexists(live):
+        return
+    if plugin:
+        config = live / 'models.conf'
+        require(live.is_dir() and not live.is_symlink(), f'{live} is not a folder; retained')
+        require(not lexists(config) or config.is_file() and os.access(config, os.R_OK), f'cannot read model settings in {config}; retained')
         return
     src = sources[runtime]
     link = '--copy' not in args
@@ -423,6 +446,8 @@ def finish(pending, resuming=False):
             return
         old_config = runtime_config(prior, path)
         new_config = runtime_config(replacement, path)
+        if plugin and (not lexists(old_config) or same_config(old_config, new_config)):
+            return
         old_bytes = config_bytes(old_config)
         if old_bytes is not None and old_bytes == config_bytes(new_config):
             return
@@ -473,18 +498,61 @@ def finish(pending, resuming=False):
     print(action, path)
 
 
+def settle(pending):
+    """Plugin runs: undo a step that was not published, record one that was. Live entries are never overwritten or deleted."""
+    require(isinstance(pending, dict) and pending.get('args') == args and valid_name(pending.get('name'))
+            and isinstance(pending.get('run'), str) and re.fullmatch(run_pattern, pending['run'])
+            and isinstance(pending.get('work'), str) and re.fullmatch(r'tmp[a-zA-Z0-9_-]+', pending['work']),
+            f'interrupted operation needs {pending.get("args") if isinstance(pending, dict) else None}; inspect {receipt}')
+    name, key, before, after = pending['name'], pending['run'], pending.get('before'), pending.get('after')
+    for token in (before, after):
+        require(token is None or isinstance(token, list) and valid_record([key, *token]), f'invalid fingerprint for {name}')
+    require((after is None) == (action == 'uninstall'), f'invalid pending action at {name}')
+    path, work = home / name, private / pending['work']
+    staged = work / 'new'
+    outgoing = backups / key / name if action == 'install' and before else work / 'previous'
+    for leaf in (path, staged, outgoing):
+        safe_path(leaf)
+    published = action == 'install' and not lexists(staged) and (before is None or lexists(outgoing))
+    if action == 'install' and not published and lexists(outgoing) and not lexists(path):
+        place(outgoing, path)
+    if before and lexists(outgoing) or published:
+        old = state['owned'].pop(name, None)
+        if action == 'install' and before:
+            state['backups'].setdefault(key, {})[name] = [before[-1], old if old and old[1:] == before else None]
+        if published:
+            state['owned'][name] = [key, *after]
+        state['restored'].pop(name, None)
+    state['pending'] = None
+    save()
+    for leaf, token in ((staged, after), (work / 'previous', before)):
+        if token and lexists(leaf) and identity(leaf) == token:
+            shutil.rmtree(leaf) if leaf.is_dir() and not leaf.is_symlink() else leaf.unlink()
+    if work.is_dir() and not any(work.iterdir()):
+        work.rmdir()
+
+
 def main():
     global run
     safe_path(private)
     safe_path(backups)
     fd = os.open(home, os.O_RDONLY)
     try:
-        fcntl.flock(fd, (fcntl.LOCK_SH if action == 'status' else fcntl.LOCK_EX) | fcntl.LOCK_NB)
+        fcntl.flock(fd, (fcntl.LOCK_SH if action == 'status' or dry_run else fcntl.LOCK_EX) | fcntl.LOCK_NB)
     except BlockingIOError:
         raise ValueError(f'another installer is active in {home}')
     load_state()
+    if dry_run and state['pending'] is not None:
+        print(json.dumps({'state': 'interrupted', 'pendingArgs': state['pending'].get('args')}))
+        return
     if state['pending'] is not None:
-        finish(state['pending'], resuming=True)
+        settle(state['pending']) if plugin else finish(state['pending'], resuming=True)
+    if plugin:
+        links = [home / name for name in dependencies if (home / name).is_symlink()]
+        if links and dry_run:
+            print(json.dumps({'state': 'linked', 'links': [{'path': str(p), 'target': os.readlink(p), 'exists': p.exists()} for p in links]}))
+            return
+        require(not links, f'{links and links[0]} is linked to {links and os.readlink(links[0])}; use install.sh in that checkout')
     entries = restore_entries() if action == 'restore' else {}
     legacy_warnings = len(problems)
     names = dict.fromkeys([*sources, *state['owned'], *entries])
@@ -507,6 +575,7 @@ def main():
     common_blocked = not lexists(home / common) and dependent(common)
     replacing = '--replace-instructions' in args
     changes = {}
+    kept = []
     for name in names:
         path = home / name
         src = sources.get(name)
@@ -549,17 +618,30 @@ def main():
                 continue
             changes[name] = (saved, False, identity(path) if exists else None)
         elif action == 'uninstall':
+            if plugin and name in instructions:
+                if exists:
+                    print('preserved instructions', path)
+                continue
+            if plugin and name == runtime and record and exists and not managed and matches_install(path, src, False):
+                state['owned'][name] = record = [record[0], *identity(path)]   # only models.conf differs
+                managed = True
             if managed:
                 changes[name] = (None, False, record[1:])
             elif exists or record:
                 conflict(path, 'unowned or changed; retained' if exists else 'managed entry already absent')
         elif src:
+            if plugin and name in instructions:
+                continue
+            if plugin and '/skills/' in name and exists and not managed and not matches_install(path, src, False):
+                kept.append(str(path))
+                print('kept existing skill', path)
+                continue
             if name == canonical and exists:
                 require(managed, f'{path} is occupied or edited; retained')
             if (protected or skip_alias) and not replacing:
                 print('preserved instructions' if exists else 'skipped alias', path)
                 continue
-            if record and not managed and exists and not (replacing and name in instructions):
+            if record and not managed and exists and not (replacing and name in instructions) and not (plugin and name == runtime):
                 conflict(path, 'edited managed entry; retained')
                 continue
             link = name in (*aliases, canonical) or '--copy' not in args
@@ -613,11 +695,29 @@ def main():
             if name in changes:
                 del changes[name]
                 conflict(home / name, f'{home / canonical} retained to preserve {home / owner}')
+    if dry_run:
+        print(json.dumps({'state': 'ready' if not changes else 'update' if lexists(home / canonical) else 'missing',
+                          'changes': [{'path': str(home / n), 'replaces': bool(c[2])} for n, c in changes.items()], 'kept': kept}))
+        return
     if action == 'restore' and len(problems) > legacy_warnings:
         return
     if changes and not private.exists():
         private.mkdir(mode=0o700)
         save()
+    if plugin and action == 'uninstall' and runtime in changes:
+        config = home / runtime / 'models.conf'
+        data = config_bytes(config)
+        require(data is not None or not lexists(config), f'cannot read model settings in {config}; nothing was removed')
+        if data is not None and data != config_bytes(sources[runtime] / 'models.conf'):
+            backups.mkdir(mode=0o700, exist_ok=True)
+            (backups / run).mkdir(mode=0o700)
+            saved = backups / run / 'models.conf'
+            with saved.open('xb') as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+            require(saved.read_bytes() == data, f'cannot verify {saved}; nothing was removed')
+            print('saved model settings', saved, flush=True)
     if action == 'uninstall':
         # Remove managed aliases before their common target, including on interruption.
         changes = {name: changes[name] for name in dict.fromkeys([canonical, *aliases, *changes]) if name in changes}
@@ -635,6 +735,9 @@ def main():
                 staged.symlink_to(src)
             else:
                 copy_entry(src, staged)
+                if plugin and name == runtime and lexists(path / 'models.conf'):
+                    (staged / 'models.conf').unlink()
+                    copy_entry(path / 'models.conf', staged / 'models.conf')
             installed = identity(staged)
             if action == 'restore':
                 require(installed[-1] == entries[name][0], f'backup changed during restore: {src}')
