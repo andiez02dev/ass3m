@@ -62,13 +62,13 @@ async function liveTabTitles(path, worktreeId, terminals) {
   }
 }
 
-export async function safePlan(root) {
-  return Boolean(await safeFlowFile(root, 'plan.md'))
+export async function safePlan(root, options) {
+  return Boolean(await safeFlowFile(root, 'plan.md', options))
 }
 
-export async function trackedCheckout(checkout) {
+export async function trackedCheckout(checkout, options) {
   return checkout.linked || checkout.branch.startsWith('feature/') ||
-    (checkout.branch !== '' && await safePlan(checkout.root))
+    (checkout.branch !== '' && await safePlan(checkout.root, options))
 }
 
 async function localRoot(path) {
@@ -76,7 +76,7 @@ async function localRoot(path) {
   return realpath(path).catch(() => null)
 }
 
-export async function actionTarget(host, expected) {
+export async function actionTarget(host, expected, published) {
   const [list, projects] = await Promise.all([
     host.call('workspace.list'), host.call('project.list')
   ])
@@ -94,6 +94,8 @@ export async function actionTarget(host, expected) {
   const path = await localRoot(workspace.path)
   const checkout = path && await classify(path, new Map(), Date.now())
   if (!checkout || checkout.root !== path || dirname(checkout.common) !== repo) return null
+  if (published && (published.root !== path || published.branch !== checkout.branch ||
+      published.common !== checkout.common || published.head !== checkout.head || published.projectId !== expected.projectId)) return null
   return { ...checkout, path, repo, list }
 }
 
@@ -155,7 +157,8 @@ async function switchToLayout(host, input, path) {
   return (await host.call('workspace.open', { workspaceId }))?.opened === true
 }
 
-export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
+export function registerActions(orca, runMergecraft = runInstalledMergecraft, available = () => true,
+  { staleTask = () => null, checkoutFor } = {}) {
   const { host } = orca
   let busy = false
   // Native terminal listings can lag the result of a successful launcher command.
@@ -173,15 +176,19 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft) {
         Object.entries(input).some(([key, value]) => !fields.includes(key) || typeof value !== 'string')) {
       return refused('Invalid Tracker action.')
     }
+    if (kind !== 'new' && !available(input.workspaceId)) {
+      return staleTask(input) ?? refused('That worktree is no longer available.', 'neutral')
+    }
     if (busy) return refused('A Tracker action is already in progress.', 'neutral')
     busy = true
     try {
-      const target = await actionTarget(host, input)
+      const published = kind === 'new' ? null : checkoutFor?.(input.workspaceId)
+      const target = await actionTarget(host, input, published)
       const stale = 'The local target changed or is unavailable. Try again.'
       if (!target) return refused(stale)
       const stillSame = async () => {
         if (signal?.aborted) return false
-        const current = await actionTarget(host, input)
+        const current = await actionTarget(host, input, published)
         return !signal?.aborted && current?.path === target.path &&
           current.repo === target.repo && current.linked === target.linked &&
           (kind !== 'plan' || await trackedCheckout(current))

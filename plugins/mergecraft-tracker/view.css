@@ -278,3 +278,31 @@ button:is(.task-role, .task-party):hover { border-color: var(--c); cursor: point
   .task-party .task-role-state, .task-lines { display: none; }
   .task-tab { padding-inline: 6px; }
 }
+
+.ticket-head { border: 1px solid var(--border); border-radius: var(--radius); background: var(--card); }
+.ticket-info { display: grid; grid-template-columns: auto 1fr; gap: 6px 18px; margin: 0; padding: 14px 16px; }
+.ticket-info dd { margin: 0; overflow-wrap: anywhere; }
+.ticket-info dd:first-of-type { font-weight: 650; }
+.repo-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-top: 1px solid var(--border); padding: 0 8px; }
+.repo-tab { background: transparent; border: 0; border-bottom: 3px solid transparent; padding: 10px 12px 8px; font-weight: 600; overflow-wrap: anywhere; cursor: pointer; }
+.repo-tab[aria-selected="true"] { border-color: var(--primary); color: var(--primary); }
+.repo-tab .warn-text { margin-left: 6px; }
+.repo-tab[aria-disabled="true"], .task-page button:disabled { cursor: default; opacity: .65; color: var(--muted-fg); }
+
+button.group { width: 100%; text-align: left; border: 0; border-top: 1px solid var(--border); color: var(--fg); cursor: pointer; flex-wrap: wrap; overflow-wrap: anywhere; }
+button.group:focus-visible { outline-offset: -2px; }
+.group .chevron { width: 12px; color: var(--muted-fg); }
+.group.band { padding-left: 32px; background: var(--card); }
+.group.project > .count:not(.warn) { background: var(--bg); }
+.group:hover { background: color-mix(in srgb, var(--primary) 8%, var(--bg)); }
+.band-body .c-name { padding-left: 30px; }
+.c-name, .branch { min-width: 0; }
+.branch { display: block; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.binding-note, .needrow .what, .needrow.inert { overflow-wrap: anywhere; }
+.needrow.inert .what { grid-column: 3 / -1; }
+.offline-row { display: flex; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.band-body .offline-row { padding-left: 44px; }
+@media (max-width: 768px) {
+  .needrow.inert .what { grid-column: 2 / -1; }
+  .needrow.inert small { grid-column: 2 / -1; }
+}
