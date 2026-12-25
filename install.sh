@@ -304,13 +304,13 @@ def matches_install(path, src, link):
     return not path.is_symlink() and lexists(path) and image(path, package=True) == image(src, package=True)
 
 
-def require_dependencies(changes, protected_routes):
+def require_dependencies(changes, protected_routes, resuming=False):
     for name, files in dependencies.items():
         live = home / name
         safe_path(live)
         src = sources[name]
         location = src if name in changes else live
-        if name not in changes and not matches_install(live, src, '--copy' not in args):
+        if name not in changes and not (resuming and owned(name)) and not matches_install(live, src, '--copy' not in args):
             owner = next((home / key for key, route in protected_routes.items() if route_conflict(route, live)), None)
             detail = f'; retained to preserve {owner}' if owner else ''
             raise ValueError(f'{home / canonical} requires {live} in the selected install mode{detail}')
@@ -409,7 +409,7 @@ def finish(pending, resuming=False):
                 require(not route_conflict(route, path, work, outgoing, receipt),
                         f'interrupted at {path}; dependent {home / instruction}, retained {work} and {outgoing}')
     if action == 'install' and name == canonical:
-        require_dependencies({}, routes)
+        require_dependencies({}, routes, resuming)
     previous = None
     if action == 'uninstall' or (action == 'restore' and before):
         owner = state['owned'].get(name)
@@ -474,6 +474,7 @@ def finish(pending, resuming=False):
 
 
 def main():
+    global run
     safe_path(private)
     safe_path(backups)
     fd = os.open(home, os.O_RDONLY)
@@ -568,6 +569,9 @@ def main():
                 continue
             before = record[1:] if managed else identity(path) if exists else None
             changes[name] = (src, link, before)
+
+    if action == 'install' and any(c[2] and lexists(backups / run / name) for name, c in changes.items()):
+        run = datetime.datetime.now().strftime('%Y%m%d%H%M%S-') + uuid.uuid4().hex   # the resumed run already saved an older version
 
     # A skipped alias can depend on another skipped alias. Close the protected set before writes.
     while changes:

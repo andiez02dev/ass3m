@@ -1477,6 +1477,26 @@ def interrupt(event, args):
                 and list(home.glob('.mergecraft-backups/*/.orca/mergecraft'))
                 and not list(home.glob('.mergecraft-install/*/new'))):
             os._exit(71)
+    stop_entry = os.environ.get('STOP_ENTRY')
+    if stop_entry and event in ('ctypes.dlopen', 'os.rename'):
+        import json
+        receipt = home / '.mergecraft-install/state.json'
+        if receipt.is_file():
+            pending = json.loads(receipt.read_bytes()).get('pending')
+            if pending and pending['name'] == stop_entry:
+                stage = os.environ.get('STOP_STAGE', 'moved')
+                work = home / '.mergecraft-install' / pending['work']
+                staged = work / 'new'
+                is_uninstall = '--uninstall' in pending.get('args', [])
+                outgoing = (work / 'previous') if is_uninstall else (home / '.mergecraft-backups' / pending['run'] / stop_entry)
+                if stage == 'staged' and event == 'ctypes.dlopen' and (os.path.lexists(staged) or is_uninstall) and not os.path.lexists(outgoing):
+                    os._exit(71)
+                if stage == 'moved' and os.path.lexists(outgoing) and (
+                        (event == 'ctypes.dlopen' and os.path.lexists(staged))
+                        or (is_uninstall and event == 'os.rename')):
+                    os._exit(71)
+                if stage == 'published' and event == 'os.rename' and not os.path.lexists(staged) and (pending.get('before') is None or os.path.lexists(outgoing)):
+                    os._exit(71)
     stop = os.environ.get('STOP_CANONICAL')
     if stop:
         if event == 'ctypes.dlopen' and stop == 'staged':
@@ -1672,6 +1692,40 @@ exec(sys.stdin.read())
                 assert live.read_text() == original
         assert backup.read_text() == original and backup.stat().st_ino == backup_inode
     print('PASS: interrupted restore verifies the staged original before moving the live successor')
+
+    # I1: terminal --copy upgrade interrupted midway through guides or runtime, retried from a newer package.
+    v1_pkg, v2_pkg, v3_pkg = sandbox / 'pkg-v1', sandbox / 'pkg-v2', sandbox / 'pkg-v3'
+    for pkg, tag in [(v1_pkg, 'v1'), (v2_pkg, 'v2'), (v3_pkg, 'v3')]:
+        shutil.copytree(REPO, pkg, symlinks=True, ignore=shutil.ignore_patterns('.git', '.flow'))
+        (pkg / 'agents/mergecraft/lead.md').write_text((pkg / 'agents/mergecraft/lead.md').read_text() + f'\n<!-- {tag} -->\n')
+        (pkg / 'mergecraft/track.sh').write_text((pkg / 'mergecraft/track.sh').read_text() + f'\n# {tag}\n')
+    for target in ('.agents/mergecraft', '.orca/mergecraft'):
+        h = fresh_install_home()
+        assert run_install(h, '--copy', checkout=v1_pkg).returncode == 0
+        stopped = run_install(h, '--copy', checkout=v2_pkg, extra_env={**audit, 'STOP_ENTRY': target, 'STOP_STAGE': 'moved'})
+        assert stopped.returncode == 71, (target, stopped)
+        resumed = run_install(h, '--copy', checkout=v3_pkg)
+        assert resumed.returncode == 0, (target, resumed.stderr)
+        assert json.loads((h / '.mergecraft-install/state.json').read_bytes())['pending'] is None
+        assert '<!-- v3 -->' in (h / '.agents/mergecraft/lead.md').read_text()
+        assert '# v3' in (h / '.orca/mergecraft/track.sh').read_text()
+        saved = list(h.glob(f'.mergecraft-backups/*/{target}'))
+        assert len(saved) == 2, (target, saved)
+        check_file = 'lead.md' if target == '.agents/mergecraft' else 'track.sh'
+        markers = {(p / check_file).read_text().splitlines()[-1] for p in saved}
+        assert markers == ({'<!-- v1 -->', '<!-- v2 -->'} if target == '.agents/mergecraft' else {'# v1', '# v2'}), (target, markers)
+    # I2: terminal --copy first install interrupted before/after ass3m link, retried from a newer package.
+    for stage in ('staged', 'published'):
+        h = fresh_install_home()
+        stopped = run_install(h, '--copy', checkout=v1_pkg, extra_env={**audit, 'STOP_ENTRY': '.local/bin/ass3m', 'STOP_STAGE': stage})
+        assert stopped.returncode == 71, (stage, stopped)
+        resumed = run_install(h, '--copy', checkout=v2_pkg)
+        assert resumed.returncode == 0, (stage, resumed.stderr)
+        assert json.loads((h / '.mergecraft-install/state.json').read_bytes())['pending'] is None
+        assert (h / '.local/bin/ass3m').is_symlink()
+        assert '<!-- v2 -->' in (h / '.agents/mergecraft/lead.md').read_text()
+        assert '# v2' in (h / '.orca/mergecraft/track.sh').read_text()
+    print('PASS: I1/I2 interrupted terminal --copy runs recover from a newer package')
 
     for args, want in [(('--help',), 0), (('-h',), 0), (('--stauts',), 1), (('--copy', 'extra'), 1), (('',), 1)]:
         install_home = fresh_install_home()
