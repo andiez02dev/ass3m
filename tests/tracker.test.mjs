@@ -122,7 +122,12 @@ for (const [header, ticket] of [
 }
 
 test('the shared editor link is created once, ignored by Git, and opened by exact argv', async t => {
-  const { ensureTabFile, openTab } = await import('../plugins/mergecraft-tracker/tab.mjs')
+  const { ensureTabFile, openTab, pluginKey } = await import('../plugins/mergecraft-tracker/tab.mjs')
+  const hash = 'a'.repeat(64)
+  assert.equal(pluginKey(new URL('file:///Users/dev/mergecraft/plugins/mergecraft-tracker/tab.mjs').href), 'local.mergecraft-tracker')
+  assert.equal(pluginKey(new URL(`file:///Users/dev/Library/Application%20Support/orca/plugins/local.mergecraft-tracker/${hash}/plugins/mergecraft-tracker/tab.mjs`).href), 'local.mergecraft-tracker')
+  assert.equal(pluginKey(new URL(`file:///Users/dev/Library/Application%20Support/orca/plugins/andiez02dev.mergecraft-tracker/${hash}/plugins/mergecraft-tracker/tab.mjs`).href), 'andiez02dev.mergecraft-tracker')
+  assert.equal(pluginKey(new URL('file:///Users/dev/Library/Application%20Support/orca/plugins/andiez02dev.mergecraft-tracker/not-a-hash/plugins/mergecraft-tracker/tab.mjs').href), 'local.mergecraft-tracker')
   const repo = await realpath(await mkdtemp(join(tmpdir(), 'ass3m tab ')))
   t.after(() => rm(repo, { recursive: true, force: true }))
   const home = join(repo, 'test home')
@@ -133,10 +138,11 @@ test('the shared editor link is created once, ignored by Git, and opened by exac
   const ignore = join(file, '../.gitignore')
   const calls = []
   const stub = async args => { calls.push(args) }
-  await Promise.all([openTab(stub, env), openTab(stub, env)])
-  assert.deepEqual(calls, Array(2).fill([
-    'plugin', 'open', 'local.mergecraft-tracker', '--editor', file, '--environment', 'local', '--json'
-  ]))
+  await Promise.all([openTab(stub, env), openTab(stub, env, 'andiez02dev.mergecraft-tracker')])
+  assert.deepEqual(calls, [
+    ['plugin', 'open', 'local.mergecraft-tracker', '--editor', file, '--environment', 'local', '--json'],
+    ['plugin', 'open', 'andiez02dev.mergecraft-tracker', '--editor', file, '--environment', 'local', '--json']
+  ])
   assert.equal(await ensureTabFile(env), file)
   assert.equal(await readFile(file, 'utf8'), '')
   assert.equal(await readFile(ignore, 'utf8'), '*\n')
@@ -197,7 +203,7 @@ test('the status bar and sole Tracker palette command share the isolated editor 
     calls.push(args)
     if (fail) throw new Error('Editor unavailable')
   })
-  const { contributes } = JSON.parse(await readFile(new URL('../plugins/mergecraft-tracker/orca-plugin.json', import.meta.url), 'utf8'))
+  const { contributes } = JSON.parse(await readFile(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
   const opener = contributes.statusBarItems.find(item => item.id === 'phase').command
   assert.equal(opener, 'tracker.open')
   assert.deepEqual(contributes.commands.map(({ id }) => id), [opener, 'tracker.next'])

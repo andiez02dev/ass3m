@@ -1482,6 +1482,7 @@ test('Doctor only deletes a confirmed, unchanged, merged branch with no checkout
   assert.ok(doctor.installLinks.some(link => link.status === 'missing'))
   assert.ok(doctor.clis.some(cli => cli.name === 'git' && cli.found))
   assert.equal(doctor.plugin.valid, true)
+  assert.equal(doctor.plugin.id, 'mergecraft-tracker')
   assert.equal(doctor.plugin.hostStatus, 'running')
   assert.deepEqual(doctor.mergedBranches.branches.map(branch => [branch.name, branch.checkedOut]), [
     ['checked-out', true], ['merged', false]
@@ -1498,4 +1499,25 @@ test('Doctor only deletes a confirmed, unchanged, merged branch with no checkout
   assert.equal((await removeBranch(confirmation)).status, 200)
   assert.equal(gitAt(repo, 'branch', '--list', 'merged'), '')
   assert.equal(gitAt(repo, 'branch', '--list', 'checked-out', 'unmerged'), '+ checked-out\n  unmerged')
+})
+
+test('Doctor skips unrelated root plugin manifests and prefers a running installed tracker copy (K2)', async t => {
+  const { root, repo, request } = await controlFixture(t)
+  // Write an unrelated plugin's root manifest in the fixture repo; Doctor should skip it and still find ASS3M's manifest.
+  await writeFile(join(repo, 'orca-plugin.json'), JSON.stringify({
+    manifestVersion: 2, id: 'other-plugin', name: 'Other', version: '1.0.0', main: 'index.mjs'
+  }))
+  const tools = join(root, 'bin')
+  await writeFile(join(tools, 'orca'), `#!/bin/sh
+if [ "$1" = plugin ] && [ "$2" = list ]; then
+  printf '%s\\n' '{"ok":true,"result":{"plugins":[{"pluginKey":"local.mergecraft-tracker","status":"disabled","needsReconsent":false},{"pluginKey":"andiez02dev.mergecraft-tracker","status":"running","needsReconsent":false}]}}'
+else
+  printf '%s\\n' 'orca fixture'
+fi
+`, { mode: 0o755 })
+  const doctor = (await request('/api/doctor')).json
+  assert.equal(doctor.plugin.found, true)
+  assert.equal(doctor.plugin.valid, true)
+  assert.equal(doctor.plugin.id, 'mergecraft-tracker')
+  assert.equal(doctor.plugin.hostStatus, 'running')
 })

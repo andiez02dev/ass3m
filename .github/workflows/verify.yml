@@ -101,7 +101,10 @@ jobs:
           test "$version" = 1.4.312
 
       - name: Validate Tracker plugin
-        run: '"$RUNNER_TEMP/extracted/opt/Orca/resources/bin/orca-ide" plugin validate plugins/mergecraft-tracker'
+        run: '"$RUNNER_TEMP/extracted/opt/Orca/resources/bin/orca-ide" plugin validate .'
 
       - name: Check Tracker plugin
-        run: '"$RUNNER_TEMP/extracted/opt/Orca/resources/bin/orca-ide" plugin check plugins/mergecraft-tracker'
+        run: '"$RUNNER_TEMP/extracted/opt/Orca/resources/bin/orca-ide" plugin check .'
+
+      - name: Inspect Tracker plugin
+        run: '"$RUNNER_TEMP/extracted/opt/Orca/resources/bin/orca-ide" plugin inspect . --json'

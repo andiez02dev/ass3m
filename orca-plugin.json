@@ -3,11 +3,11 @@
   "id": "mergecraft-tracker",
   "name": "ASS3M",
   "description": "See every AI coding task from plan to PR, and which agent needs you.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "engines": { "orca": ">=1.4.312" },
   "execution": "trusted-worker",
   "pluginApi": 1,
-  "main": "worker.mjs",
+  "main": "plugins/mergecraft-tracker/worker.mjs",
   "capabilities": [
     { "kind": "workspace:read" },
     { "kind": "workspace:write" },
@@ -20,7 +20,7 @@
       "id": "view",
       "title": "ASS3M",
       "filenames": ["ASS3M Tracker"],
-      "entry": "view.html",
+      "entry": "plugins/mergecraft-tracker/view.html",
       "priority": "default",
       "frame": "isolated"
     }],
@@ -33,24 +33,24 @@
   "author": { "name": "andiez02dev", "url": "https://github.com/andiez02dev" },
   "repository": "https://github.com/andiez02dev/ass3m",
   "license": "MIT",
-  "icon": "assets/listing/icon.png",
+  "icon": "plugins/mergecraft-tracker/assets/listing/icon.png",
   "cover": {
-    "path": "assets/listing/cover.png",
+    "path": "plugins/mergecraft-tracker/assets/listing/cover.png",
     "alt": "ASS3M Tracker: two tasks that need you above a list of tasks grouped by project, each with its stage, agents and next step."
   },
   "screenshots": [
     {
-      "path": "assets/listing/tasks.png",
+      "path": "plugins/mergecraft-tracker/assets/listing/tasks.png",
       "alt": "Tracker task list: five tasks grouped by project, with stage from Plan to Ship, active agents, next step and review result.",
       "caption": "Every task across your projects, with its stage and next step."
     },
     {
-      "path": "assets/listing/task.png",
+      "path": "plugins/mergecraft-tracker/assets/listing/task.png",
       "alt": "Task page: Git facts, the four agent roles, and a diagram of stages from Intake to Review with Verify marked as current.",
       "caption": "Open a task to see who is working, each stage and its latest activity."
     },
     {
-      "path": "assets/listing/needs-you.png",
+      "path": "plugins/mergecraft-tracker/assets/listing/needs-you.png",
       "alt": "Task page with a Waiting for you box: approve the plan, and Tech Lead needs you, with buttons to open the plan and focus the agent.",
       "caption": "When an agent needs you, open the plan or jump to its terminal."
     }

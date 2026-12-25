@@ -191,12 +191,14 @@ Click a task row to see its Task page, including Git facts, live roles, stage re
 
 Each tracked worktree shows its agents’ live status. Click an agent chip to focus its terminal or, for an Orca chat, open the worktree. The status bar counts each readable task once if its active plan’s `Next:` line starts with `Owner —` (or reads `Next: Owner`), or if any agent is waiting, blocked or failed. The tooltip shows task and agent counts separately. Use **Next agent** in the Tracker or **ASS3M: Jump to next agent that needs you** in the command palette to cycle through panes that need you. Waiting and blocked agents come first, followed by failed agents, oldest first within each group. Finished agents appear as **Done** chips.
 
-From the checkout you intend to keep, with Orca 1.4.312 or newer:
+From the checkout you intend to keep (not a task worktree, because editing any file in a loaded checkout can reload the plugin), with Orca 1.4.312 or newer:
 
 ```sh
-orca plugin inspect plugins/mergecraft-tracker --json
-orca plugin dev load plugins/mergecraft-tracker --json
+orca plugin inspect . --json
+orca plugin dev load . --json
 ```
+
+If both a development copy and an installed copy are enabled, Orca shows two status bar items; disable one in Settings → Plugins.
 
 If plugins are off, turn them on in Orca Settings → Plugins first. Inspect the access request. The plugin requests `workspace:read` for project, workspace and terminal information and workspace change events, `workspace:write` to open records and focus terminal panes, `agent:read` to list agents and receive their status changes, and `storage:own` to remember interrupted launches and prevent duplicate retries. The `trusted-worker` profile runs Node.js with your account’s access on the host. The worker reads local flow files and invokes the Orca CLI to open its editor tab. To activate, run the approval command printed by Orca with the fingerprint it supplies.
 
@@ -204,11 +206,18 @@ Use **New** to choose a local Git repository, enter a task name and optionally c
 
 `ass3m new` and `ass3m open` use two panes while Orca reports the Tracker running or idle. Otherwise, a terminal tracker opens below the Tech Lead. You can also run `ass3m track` at any time.
 
-**Upgrading from the sidebar plugin?** The Tracker now opens in an editor tab. From the updated checkout, run `orca plugin dev reload plugins/mergecraft-tracker --json`. Review the editor contribution and approve the new fingerprint if Orca asks.
+**Upgrading from an earlier checkout where the manifest lived in `plugins/mergecraft-tracker`?** Run once from the updated checkout:
+
+```sh
+orca plugin dev unload plugins/mergecraft-tracker --json
+orca plugin dev load . --json
+```
+
+Review the access request and approve the new fingerprint if Orca asks.
 
 ### Remove the Tracker
 
-1. Unload the development plugin with `orca plugin dev unload local.mergecraft-tracker --json`.
+1. Unload the development plugin with `orca plugin dev unload local.mergecraft-tracker --json` (or uninstall the installed copy in Orca Settings → Plugins / `orca plugin uninstall <publisher>.mergecraft-tracker --json`).
 2. If you opened the Tracker tab, remove the **ASS3M** folder project in Orca.
 3. Delete the generated folder `<state>/mergecraft/ASS3M`, which contains `.gitignore` and the empty `ASS3M Tracker` file. The state directory is `$XDG_STATE_HOME` when set to an absolute path, otherwise `$HOME/.local/state`.
 
@@ -247,8 +256,9 @@ node --test tests/tracker.test.mjs
 node --test tests/agents.test.mjs
 node --test tests/ui.test.mjs
 node --test tests/e2e-harness.test.mjs
-orca plugin validate plugins/mergecraft-tracker
-orca plugin check plugins/mergecraft-tracker
+orca plugin validate .
+orca plugin check .
+orca plugin inspect . --json
 ```
 
 The Python suite uses Git and zsh in temporary repositories with stub Orca and agent commands. The Tracker worker, agent and Web UI tests use Node's built-in test runner, with temporary Git repositories for the worker and Web UI suites. Manifest validation and plugin checks use the Orca CLI and can run without opening the app. A live build and review round exercises the IDE, account and orchestration integration separately.

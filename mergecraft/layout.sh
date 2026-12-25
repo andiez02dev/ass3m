@@ -69,7 +69,8 @@ import json, sys
 try:
     reply = json.load(sys.stdin)
     active = reply.get("ok") is True and any(
-        p.get("pluginKey") == "local.mergecraft-tracker" and p.get("status") in ("running", "idle")
+        isinstance(p.get("pluginKey"), str) and len(p["pluginKey"]) > len(".mergecraft-tracker")
+        and p["pluginKey"].endswith(".mergecraft-tracker") and p.get("status") in ("running", "idle")
         and p.get("needsReconsent") is False for p in reply["result"]["plugins"])
 except (AttributeError, KeyError, TypeError, ValueError):
     active = False

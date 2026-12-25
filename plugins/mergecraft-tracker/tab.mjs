@@ -1,10 +1,22 @@
 import { execFile } from 'node:child_process'
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, isAbsolute, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
+
+export function pluginKey(moduleUrl = import.meta.url) {
+  const root = resolve(dirname(fileURLToPath(moduleUrl)), '..', '..')
+  const hash = basename(root)
+  const key = basename(dirname(root))
+  const parent = basename(dirname(dirname(root)))
+  if (parent === 'plugins' && /^[0-9a-f]{64}$/.test(hash) && /^[^./\\]+\.mergecraft-tracker$/.test(key)) {
+    return key
+  }
+  return 'local.mergecraft-tracker'
+}
 
 export function runOrca(args) {
   const cli = process.env.ORCA_CLI_COMMAND || (process.platform === 'darwin' && process.resourcesPath
@@ -60,10 +72,10 @@ export function ensureTabFile(env) {
   return file
 }
 
-export async function openTab(runCli = runOrca, env) {
+export async function openTab(runCli = runOrca, env, key = pluginKey()) {
   const file = ensureTabFile(env)
   try {
-    await runCli(['plugin', 'open', 'local.mergecraft-tracker', '--editor', file, '--environment', 'local', '--json'])
+    await runCli(['plugin', 'open', key, '--editor', file, '--environment', 'local', '--json'])
   } catch (error) {
     let message
     try { message = JSON.parse(error.stdout)?.error?.message } catch {}

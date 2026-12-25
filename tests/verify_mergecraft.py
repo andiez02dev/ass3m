@@ -400,17 +400,18 @@ else: sys.exit(9)
     fenv['MERGECRAFT_NEW_PATH'] = str(linked)
     r, calls, _ = mergecraft_cmd(['new', 'FNX-5'], repo)
     assert r.returncode == 0 and calls[0][:2] == ['worktree', 'create'] and value(calls[1], '--worktree') == 'path:' + str(linked), (r.stderr, calls)
-    for state in ['idle', 'running', 'disabled', 'pending', 'errored', 'invalid']:
-        plugin = {'pluginKey': 'local.mergecraft-tracker', 'status': state, 'needsReconsent': False}
-        fenv['MERGECRAFT_PLUGINS'] = json.dumps({'ok': True, 'result': {'plugins': [plugin]}})
-        for command in [['new', 'FNX-5'], ['open', str(linked)]]:
-            r, calls, _ = mergecraft_cmd(command, repo)
-            assert r.returncode == 0, r.stderr
-            splits = [value(c, '--direction') for c in calls if c[:2] == ['terminal', 'split']]
-            assert splits == (['vertical'] if state in ('running', 'idle') else ['vertical', 'horizontal']), (state, splits)
-            assert not any('--focus' in c for c in calls)
-            if state in ('running', 'idle'):
-                assert (linked / '.flow').is_dir()
+    for plugin_key in ['local.mergecraft-tracker', 'andiez02dev.mergecraft-tracker']:
+        for state in ['idle', 'running', 'disabled', 'pending', 'errored', 'invalid']:
+            plugin = {'pluginKey': plugin_key, 'status': state, 'needsReconsent': False}
+            fenv['MERGECRAFT_PLUGINS'] = json.dumps({'ok': True, 'result': {'plugins': [plugin]}})
+            for command in [['new', 'FNX-5'], ['open', str(linked)]]:
+                r, calls, _ = mergecraft_cmd(command, repo)
+                assert r.returncode == 0, r.stderr
+                splits = [value(c, '--direction') for c in calls if c[:2] == ['terminal', 'split']]
+                assert splits == (['vertical'] if state in ('running', 'idle') else ['vertical', 'horizontal']), (plugin_key, state, splits)
+                assert not any('--focus' in c for c in calls)
+                if state in ('running', 'idle'):
+                    assert (linked / '.flow').is_dir()
     logical_root, logical_nongit = sandbox / 'linked-alias', sandbox / 'nongit-alias'
     logical_root.symlink_to(linked)
     logical_nongit.symlink_to(wt_path)
@@ -1861,6 +1862,21 @@ ui_stray = sorted(
         and p != ui_dir / 'static/mergecraft-logo.svg')
 )
 assert not ui_stray, ('mergecraft/ui/ holds only runtime web assets', ui_stray)
+# Package hygiene: tracked files cannot be symlinks, submodules, or under .flow/ (Orca inspect refuses symlinks).
+git_ls = subprocess.run(['git', '-C', str(REPO), 'ls-files', '--stage'], capture_output=True, text=True)
+if git_ls.returncode == 0:
+    bad_entries = []
+    for line in git_ls.stdout.splitlines():
+        meta, path = line.split('\t', 1)
+        mode = meta.split()[0]
+        if mode in ('120000', '160000') or path == '.flow' or path.startswith('.flow/'):
+            bad_entries.append((mode, path))
+    assert not bad_entries, ('tracked files must not be symlinks, submodules or under .flow/', bad_entries)
+else:
+    # Fallback when .git is unavailable (e.g. archive/sandbox): check working tree for symlinks.
+    symlinks = [p.relative_to(REPO).as_posix() for p in REPO.rglob('*')
+                if not p.relative_to(REPO).parts[0] in ('.git', '.flow') and p.is_symlink()]
+    assert not symlinks, ('repo files must not be symlinks', symlinks)
 for name, text in texts.items():
     for prefix, name_ref in re.findall(r'(~/\.agents/mergecraft/|~/\.orca/mergecraft/)([\w.-]+)', text):
         assert (installed[prefix] / name_ref).exists(), (name, prefix + name_ref)

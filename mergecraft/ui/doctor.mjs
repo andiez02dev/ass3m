@@ -178,8 +178,8 @@ async function inspectCliBinaries(env) {
 
 async function inspectTrackerPlugin(repoRoot) {
   const candidates = [
-    join(repoRoot, 'plugins', 'mergecraft-tracker', 'orca-plugin.json'),
-    resolve(UI_DIR, '..', '..', 'plugins', 'mergecraft-tracker', 'orca-plugin.json')
+    join(repoRoot, 'orca-plugin.json'),
+    resolve(UI_DIR, '..', '..', 'orca-plugin.json')
   ]
 
   for (const manifestPath of candidates) {
@@ -188,14 +188,14 @@ async function inspectTrackerPlugin(repoRoot) {
       if (!st.isFile()) continue
       const raw = await readFile(manifestPath, 'utf8')
       const data = JSON.parse(raw)
+      if (data.id !== 'mergecraft-tracker') continue
       const mainFile = typeof data.main === 'string' ? join(dirname(manifestPath), data.main) : null
       let mainExists = false
       if (mainFile) {
         mainExists = await stat(mainFile).then(s => s.isFile()).catch(() => false)
       }
       const valid = Boolean(
-        typeof data.id === 'string' &&
-          data.id &&
+        data.id === 'mergecraft-tracker' &&
           typeof data.version === 'string' &&
           data.version &&
           mainExists
@@ -204,7 +204,7 @@ async function inspectTrackerPlugin(repoRoot) {
         found: true,
         valid,
         path: manifestPath,
-        id: data.id ? `local.${data.id}` : null,
+        id: data.id || null,
         version: data.version || null,
         execution: data.execution || null,
         orcaEngine: data.engines?.orca || null,
@@ -234,7 +234,12 @@ async function trackerHostStatus(env) {
     const { stdout } = await run(orca, ['plugin', 'list', '--json'], { env, timeout: 1500 })
     const data = JSON.parse(stdout)
     if (!data.ok || !Array.isArray(data.result?.plugins)) return null
-    const tracker = data.result.plugins.find(plugin => plugin.pluginKey === 'local.mergecraft-tracker')
+    const matches = data.result.plugins.filter(plugin =>
+      typeof plugin?.pluginKey === 'string' && /^[^.]+\.mergecraft-tracker$/.test(plugin.pluginKey))
+    const active = p => ['running', 'idle'].includes(p?.status)
+    const tracker = matches.find(p => active(p) && !p.needsReconsent)
+      || matches.find(active)
+      || matches[0]
     if (tracker?.needsReconsent) return 'Consent required'
     return tracker?.status || 'Not loaded'
   } catch {
