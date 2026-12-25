@@ -1,6 +1,6 @@
 import { lstat, realpath } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve } from 'node:path'
-import { flowFiles, gitFacts, latestReview, planBody, planBinding, planFacts, progress, reviewPhase, safeFlowFile, testerResult } from './flow.mjs'
+import { flowFiles, gitFacts, latestReview, planBody, planBinding, planFacts, progress, reviewPhase, safeFlowFile, testerEvidence } from './flow.mjs'
 import { createRepoInventory } from './repos.mjs'
 import { classify } from './checkout.mjs'
 import { actionTarget, registerActions, trackedCheckout } from './actions.mjs'
@@ -178,9 +178,8 @@ export default async function activate(orca, runCli = runOrca, runMergecraft) {
           next: held && next ? binding.reason + ': ' + next : next, heldNext: held ? next : null,
           owner: binding.state === 'active' && plan.facts.owner,
           linked: checkout.linked, plan: phase !== 'no plan' && plan.evidence.safe }
-        const tester = await testerResult(checkout.root, reportHeads)
-        if (tester) row.tester = tester
-        row.stage = stageFor(row)
+        Object.assign(row, await testerEvidence(checkout.root,
+          { phase, review, next: binding.state === 'active' ? next : null }, reportHeads))
         if (selected && binding.state === 'active') selectedBase = plan.base
         rows.push(row)
         roots.set(row.id, { ...checkout, listedPath: path, projectId: row.projectId })
@@ -260,6 +259,7 @@ export default async function activate(orca, runCli = runOrca, runMergecraft) {
           row.lastAgents = previous?.agents ?? previous?.lastAgents ?? null
           unavailable = true
         }
+        if (!row.limited) row.stage = stageFor(row)
       }))
       if (projectId && selectedBase) {
         const matches = rows.filter(row => row.projectId === projectId && row.branch === selectedBase)

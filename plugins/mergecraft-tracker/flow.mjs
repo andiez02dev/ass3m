@@ -3,6 +3,7 @@ import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
+import { paneRole } from './agents.mjs'
 
 const run = promisify(execFile)
 const phases = new Set(['planned', 'building', 'built', 'review-pass', 'changes'])
@@ -150,15 +151,14 @@ export async function progress(path, selected) {
   }
 }
 
-async function latestReport(root, pattern, fallback) {
+async function flowNames(root) {
   const flow = join(root, '.flow')
   if (await realpath(flow) !== flow) throw new Error('Invalid flow directory')
-  let latest = fallback
-  for (const name of await readdir(flow)) {
-    if (pattern.test(name) && (!latest || name.length > latest.length ||
-        (name.length === latest.length && name > latest))) latest = name
-  }
-  return latest && join(flow, latest)
+  return readdir(flow)
+}
+
+function numberedReports(names, pattern) {
+  return names.filter(name => pattern.test(name)).sort((a, b) => b.length - a.length || b.localeCompare(a))
 }
 
 const fullSha = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/
@@ -200,7 +200,8 @@ async function commitState(root, sha, reportHeads) {
 export async function latestReview(root, reportHeads) {
   const missing = { type: null, verdict: null, sha: null, state: 'missing', reason: 'No review report found.' }
   try {
-    const latest = await latestReport(root, /^review-r[1-9][0-9]*\.md$/, 'review.md')
+    const reports = numberedReports(await flowNames(root), /^review-r[1-9][0-9]*\.md$/)
+    const latest = join(root, '.flow', reports[0] ?? 'review.md')
     const review = await header(latest, /^ {0,3}##(?:[ \t]|$)|^Blocking findings:[ \t]*\r?$/m)
     const verdicts = [...review.matchAll(/^Verdict:[ \t]*(.*)$/gm)]
     const shas = [...review.matchAll(/^Reviewed SHA:[ \t]*(.*)$/gm)]
@@ -235,19 +236,107 @@ export async function reviewPhase(root, review) {
   return state === 'outdated' ? 'review-outdated' : 'review-unverified'
 }
 
-export async function testerResult(root, reportHeads) {
-  try {
-    const latest = await latestReport(root, /^test-report-[1-9][0-9]*\.md$/)
-    if (!latest) return undefined
-    const report = await header(latest, /^ {0,3}##(?:[ \t]|$)/m, true)
-    const results = [...report.matchAll(/^Result:[ \t]*(.*)$/gm)]
-    const shas = [...report.matchAll(/^Tested SHA:[ \t]*(.*)$/gm)]
-    const result = results[0]?.[1].trim()
-    if (results.length !== 1 || !['PASS', 'FAIL', 'BLOCKED'].includes(result) || shas.length !== 1) return 'unverified'
-    const state = await commitState(root, shas[0][1].trim().toLowerCase(), reportHeads)
-    if (state === 'current') return result
-    return state === 'outdated' ? result + ' (outdated)' : 'unverified'
-  } catch {
-    return 'unverified'
+async function testerHeader(root, name) {
+  const file = await safeFlowFile(root, name)
+  return file ? header(file, /^ {0,3}##(?:[ \t]|$)/m, true).catch(() => '') : ''
+}
+
+function field(text, pattern) {
+  const matches = [...text.matchAll(pattern)]
+  return matches.length === 1 ? matches[0][1].trim() : null
+}
+
+const tokenEnd = /^(?:$|[.:](?=$|\s)|[^A-Za-z0-9_./:\\-])/
+
+function matchesHead(candidate, head) {
+  const sha = candidate?.toLowerCase()
+  return Boolean(sha && /^[a-f0-9]{7,64}$/.test(sha) && sha.length <= head.length && head.startsWith(sha))
+}
+
+function leadingBacktick(value) {
+  const match = value?.startsWith('`') ? /^`([^`\r\n]+)`([\s\S]*)/.exec(value) : null
+  return match && tokenEnd.test(match[2]) ? match[1] : null
+}
+
+function leadingSha(value) {
+  if (!value) return null
+  if (value.startsWith('`')) return leadingBacktick(value)
+  const match = /^([a-f0-9]{7,64})([\s\S]*)/i.exec(value)
+  return match && tokenEnd.test(match[2]) ? match[1] : null
+}
+
+function leadingPreviousReport(value, root, reports) {
+  if (!value) return -1
+  if (value.startsWith('`')) {
+    const token = leadingBacktick(value)
+    if (!token) return -1
+    return token.toLowerCase() === 'none' ? reports.length :
+      reports.findIndex(report => [report, '.flow/' + report, join(root, '.flow', report)].includes(token))
   }
+  const none = /^none([\s\S]*)/i.exec(value)
+  if (none && tokenEnd.test(none[1])) return reports.length
+  return reports.findIndex(report => [report, '.flow/' + report, join(root, '.flow', report)].some(target =>
+    value.startsWith(target) && tokenEnd.test(value.slice(target.length))))
+}
+
+async function testReport(root, name) {
+  const report = await testerHeader(root, name)
+  const sha = field(report, /^Tested SHA:[ \t]*(.*)$/gm)?.toLowerCase()
+  const result = field(report, /^Result:[ \t]*(.*)$/gm)
+  return fullSha.test(sha) && ['PASS', 'FAIL', 'BLOCKED'].includes(result) ? { sha, result } : null
+}
+
+export async function testerEvidence(root, { phase, review, next }, reportHeads) {
+  const names = await flowNames(root).catch(() => null)
+  if (!names) return { tester: 'unverified' }
+  const reports = numberedReports(names, /^test-report-[1-9][0-9]*\.md$/)
+  const latest = reports.length ? await testReport(root, reports[0]) : null
+  const evidence = {}
+  let head = review?.state === 'current' ? review.sha : null
+  if (reports.length) {
+    const state = latest && await commitState(root, latest.sha, reportHeads).catch(() => 'unverified')
+    if (state === 'current') head = latest.sha
+    evidence.tester = state === 'current' ? latest.result :
+      state === 'outdated' ? latest.result + ' (outdated)' : 'unverified'
+  }
+  if (phase !== 'built' && phase !== 'review-pass') return evidence
+  const requests = names.filter(name => name.endsWith('.md') &&
+    !/^(?:plan(?:-check)?|pr|review(?:-r\d+)?|test-report-\d+)\.md$/.test(name))
+  const qa = next?.split(/;(?=\s*[^;—]+ — )/).map(entry => entry.trim()).find(entry => entry.startsWith('QA Tester — '))
+  if (!qa && !requests.length) return evidence
+  if (!head) {
+    head = await run('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root, timeout: 2000 })
+      .then(({ stdout }) => stdout.trim(), () => null)
+    if (!fullSha.test(head)) return evidence
+    reportHeads?.add(head)
+  }
+
+  // A report for another commit or a partial write cannot close this request.
+  let current = 0
+  while (current < reports.length) {
+    const report = current === 0 ? latest : await testReport(root, reports[current])
+    if (report?.sha === head) break
+    current++
+  }
+  const expected = qa && [...qa.matchAll(/(?:^|[\s;(])(?:`(?:\.flow\/)?(test-report-[1-9][0-9]*\.md)`|(?:\.flow\/)?(test-report-[1-9][0-9]*\.md))/g)]
+    .find(m => tokenEnd.test(qa.slice(m.index + m[0].length)))?.slice(1).find(Boolean)
+  const qaMatchesHead = expected && [...qa.matchAll(/(?:^|[\s(,;])(?:`([a-f0-9]{7,64})`|([a-f0-9]{7,64}))/gi)]
+    .some(m => tokenEnd.test(qa.slice(m.index + m[0].length)) && matchesHead(m[1] ?? m[2], head))
+  if (qaMatchesHead && reports.indexOf(expected) < current) {
+    evidence.testerPending = true
+  }
+  if (!evidence.testerPending) {
+    for (const name of requests) {
+      const request = await testerHeader(root, name)
+      const role = paneRole(null, null, request.split(/\r?\n/, 1)[0])
+      if (role !== 'tester' && !/^tester-request(?:-[a-z0-9]+)?\.md$/.test(name)) continue
+      if (!matchesHead(leadingSha(field(request, /^SHA:[ \t]*(.*)$/gm)), head)) continue
+      const previous = leadingPreviousReport(field(request, /^Previous report:[ \t]*(.*)$/gm), root, reports)
+      if (previous >= 0 && previous <= current) {
+        evidence.testerPending = true
+        break
+      }
+    }
+  }
+  return evidence
 }

@@ -148,7 +148,17 @@ test('the stage and review label use independently verified evidence', () => {
         ['review-pass', review === pass ? 'ship' : 'review'],
         ['review-unverified', 'review'], ['review-outdated', 'review'],
         ['unknown', 'unknown'], ['unavailable', 'unknown']
-      ]) assert.equal(stageFor({ phase, review, tester }), stage)
+      ]) {
+        const row = { phase, review, tester }
+        assert.equal(stageFor(row), stage)
+        const pending = phase === 'built' || (phase === 'review-pass' && review === pass) ? 'verify' : stage
+        assert.equal(stageFor({ ...row, testerPending: true }), pending)
+        for (const state of ['working', 'needs', 'done', 'failed', 'stopped']) {
+          const expected = ['working', 'needs'].includes(state) ? pending : stage
+          assert.equal(stageFor({ ...row, agents: [{ role: 'tester', state }] }), expected)
+          assert.equal(stageFor({ ...row, agents: null, lastAgents: [{ role: 'tester', state }] }), expected)
+        }
+      }
     }
   }
   assert.equal(reviewReport(pass), 'Passed')

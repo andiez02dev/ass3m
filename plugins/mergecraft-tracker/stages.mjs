@@ -25,7 +25,9 @@ export function reviewReport(review) {
   return 'Unverified'
 }
 
-export function stageFor({ phase, review, tester }) {
+export function stageFor({ phase, review, tester, testerPending, agents, lastAgents }) {
+  const activeTester = (agents ?? lastAgents)?.some(agent => agent.role === 'tester' && ['working', 'needs'].includes(agent.state))
+  if ((testerPending || activeTester) && (phase === 'built' || (phase === 'review-pass' && reviewReport(review) === 'Passed'))) return 'verify'
   switch (phase) {
     case 'no plan': return 'intake'
     case 'planned': return 'plan'
