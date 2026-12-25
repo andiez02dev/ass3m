@@ -59,6 +59,9 @@ jobs:
       - name: Test Tracker agents
         run: node --test tests/agents.test.mjs
 
+      - name: Test Tracker setup
+        run: node --test tests/setup.test.mjs
+
       - name: Test Web UI
         run: node --test tests/ui.test.mjs
 

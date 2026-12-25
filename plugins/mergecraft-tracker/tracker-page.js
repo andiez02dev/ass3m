@@ -1,5 +1,6 @@
 import { roleName } from './agents.mjs'
 import { ROLE_ICONS, STAGE_ICONS, UI_ICONS } from './icons.mjs'
+import { isSetupBlocking, renderSetupCard, renderSetupDetails, renderUpdateNotice } from './setup-page.js'
 import { relativeTime, reviewReport, stageProgress, trackerModel } from './stages.mjs'
 
 export function element(tag, className, ...children) {
@@ -314,9 +315,16 @@ export function renderTracker(state, actions) {
         snapshot.agents?.unavailable ? element('div', 'muted', 'Agent status unavailable. Showing last known roles where available.') : null),
       button('Retry', () => void actions.refresh(true))))
   }
+  const updateNotice = renderUpdateNotice(state.setup, actions)
+  if (updateNotice) view.append(updateNotice)
+  const setupBlocking = isSetupBlocking(state.setup)
+  const setupCard = renderSetupCard(state, actions)
+  const setupDetails = renderSetupDetails(state, actions)
+  if (setupDetails) view.append(setupDetails)
   const needs = attention(model, snapshot, actions.run)
   if (needs) view.append(needs)
   view.append(toolbar)
+  if (setupCard && (model.count || model.sections.length)) view.append(setupCard)
   if (state.draft && model.count) view.append(newForm(state, actions))
   if (model.count || model.sections.length) {
     const header = element('div', 'thead',
@@ -330,17 +338,26 @@ export function renderTracker(state, actions) {
       for (const group of model.groups) for (const row of group.rows) list.append(taskRow(row, actions.run))
     }
     view.append(list)
+  } else if (setupCard) {
+    view.append(setupCard)
   } else if (!snapshot.note) {
     view.append(element('section', 'first', element('div', 'logo', icon(UI_ICONS.list, 20)),
       element('h2', '', model.all ? 'No ASS3M tasks yet' : 'No ASS3M tasks in ' + (model.repo.project || 'this repository') + ' yet'),
       element('p', '', 'Create a task to open a worktree for the Tech Lead and Builder.')))
   }
-  if (state.draft && !model.count) view.append(newForm(state, actions))
+  if (state.draft && !model.count && !setupBlocking) view.append(newForm(state, actions))
   const inventory = snapshot.inventory
   const note = inventory?.state === 'unavailable' ? 'Project groups unavailable; showing repositories' :
     inventory?.state === 'stale' ? 'Project groups from ' + new Date(inventory.fetchedAt).toLocaleString() + '; Orca CLI not responding' : ''
+  const footerVersion = state.setup && ['ready', 'update', 'linked'].includes(state.setup.state)
+    ? element('span', 'setup-footer',
+      'ASS3M ' + (state.setup.installedVersion || state.setup.packageVersion),
+      ' ',
+      button('Setup', () => actions.openSetupDetails(), { key: 'footer-setup' }))
+    : null
   view.append(element('footer', 'footer-line',
     note ? element('span', 'warn-text', note) : null,
+    footerVersion,
     element('span', '', 'Phases come from .flow and Git. Agent status comes from Orca.'),
     element('span', '', 'Local worktrees only')))
   return view

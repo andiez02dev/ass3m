@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { realpath } from 'node:fs/promises'
+import { lstat, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -158,9 +158,8 @@ async function switchToLayout(host, input, path) {
 }
 
 export function registerActions(orca, runMergecraft = runInstalledMergecraft, available = () => true,
-  { staleTask = () => null, checkoutFor } = {}) {
+  { staleTask = () => null, checkoutFor, lock = { busy: false } } = {}) {
   const { host } = orca
-  let busy = false
   // Native terminal listings can lag the result of a successful launcher command.
   let lastLayout
   orca.panels.handle('tracker.projects', async () => {
@@ -179,8 +178,8 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft, av
     if (kind !== 'new' && !available(input.workspaceId)) {
       return staleTask(input) ?? refused('That worktree is no longer available.', 'neutral')
     }
-    if (busy) return refused('A Tracker action is already in progress.', 'neutral')
-    busy = true
+    if (lock.busy) return refused('A Tracker action is already in progress.', 'neutral')
+    lock.busy = true
     try {
       const published = kind === 'new' ? null : checkoutFor?.(input.workspaceId)
       const target = await actionTarget(host, input, published)
@@ -260,6 +259,11 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft, av
       } catch (error) {
         if (error.syscall?.startsWith('spawn ') && ['ENOENT', 'EACCES'].includes(error.code)) {
           await host.call('storage.delete', { key })
+          const binPath = join(process.env.HOME || homedir(), '.local/bin/mergecraft')
+          const exists = await lstat(binPath).then(() => true).catch(() => false)
+          if (!exists) {
+            return { ok: false, message: 'ASS3M is not set up yet. Set up ASS3M first.', tone: 'neutral', missingRuntime: true }
+          }
           return refused('The installed ass3m command could not start.')
         }
         const created = kind === 'new' && createdWorktree(error.stdout)
@@ -288,7 +292,7 @@ export function registerActions(orca, runMergecraft = runInstalledMergecraft, av
     } catch {
       return refused('Tracker could not complete the action. Check Orca before trying again.')
     } finally {
-      busy = false
+      lock.busy = false
     }
   })
 }

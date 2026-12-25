@@ -191,6 +191,19 @@ Click a task row to see its Task page, including Git facts, live roles, stage re
 
 Each tracked worktree shows its agents’ live status. Click an agent chip to focus its terminal or, for an Orca chat, open the worktree. The status bar counts each readable task once if its active plan’s `Next:` line starts with `Owner —` (or reads `Next: Owner`), or if any agent is waiting, blocked or failed. The tooltip shows task and agent counts separately. Use **Next agent** in the Tracker or **ASS3M: Jump to next agent that needs you** in the command palette to cycle through panes that need you. Waiting and blocked agents come first, followed by failed agents, oldest first within each group. Finished agents appear as **Done** chips.
 
+### Set up ASS3M from the Orca plugin (macOS)
+
+You can install ASS3M directly from the Orca Tracker plugin without cloning this repository or running `install.sh` in a terminal:
+
+1. Install the plugin in Orca, then open **ASS3M Tracker** from the status bar or command palette.
+2. Review the Setup preview (package version, target paths in your home folder, any personal skills that will be kept, and missing tools). Nothing is written before you click **Set up ASS3M**.
+3. Press **Set up ASS3M**, then press **New** to create your first task.
+
+- **Updates and configuration:** Plugin Setup copies files (never links into Orca's plugin folder), keeps your global `AGENTS.md` / `CLAUDE.md` untouched, keeps any same-named personal or edited skill, and keeps your `models.conf` on upgrade. When a newer plugin version arrives, the Tracker shows an **Update ASS3M** notice above the task list.
+- **Recovery:** If Orca quits or Setup is interrupted, the next visit shows **Resume setup** (or **Finish removing** for an interrupted Remove).
+- **Remove:** Open **Setup** in the Tracker footer and press **Remove ASS3M** **before** uninstalling the plugin from Orca, because Orca does not run plugin cleanup on uninstall. If you already uninstalled the plugin, reinstall it and press **Remove ASS3M**. Changed model settings are saved to `~/.mergecraft-backups` before removal; global instruction files from an earlier terminal install stay (remove them with `./install.sh --uninstall` from a checkout if desired).
+- **Limits:** Setup from the plugin supports macOS and local Git projects only. If you set a custom `CLAUDE_CONFIG_DIR`, add the skills to that folder yourself.
+
 From the checkout you intend to keep (not a task worktree, because editing any file in a loaded checkout can reload the plugin), with Orca 1.4.312 or newer:
 
 ```sh
@@ -200,7 +213,7 @@ orca plugin dev load . --json
 
 If both a development copy and an installed copy are enabled, Orca shows two status bar items; disable one in Settings → Plugins.
 
-If plugins are off, turn them on in Orca Settings → Plugins first. Inspect the access request. The plugin requests `workspace:read` for project, workspace and terminal information and workspace change events, `workspace:write` to open records and focus terminal panes, `agent:read` to list agents and receive their status changes, and `storage:own` to remember interrupted launches and prevent duplicate retries. The `trusted-worker` profile runs Node.js with your account’s access on the host. The worker reads local flow files and invokes the Orca CLI to open its editor tab. To activate, run the approval command printed by Orca with the fingerprint it supplies.
+If plugins are off, turn them on in Orca Settings → Plugins first. Inspect the access request. The plugin requests `workspace:read` for project, workspace and terminal information and workspace change events, `workspace:write` to open records and focus terminal panes, `agent:read` to list agents and receive their status changes, and `storage:own` to remember interrupted launches and prevent duplicate retries. The `trusted-worker` profile runs Node.js with your account’s access on the host. The worker reads local flow files and invokes the Orca CLI to open its editor tab. Setup, Update and Remove run the bundled installer, which writes to your home folder. To activate, run the approval command printed by Orca with the fingerprint it supplies.
 
 Use **New** to choose a local Git repository, enter a task name and optionally choose a base branch. **Create and open layout** runs the installed `ass3m new` in that repository. **Layout** runs `ass3m open` for the linked worktree in that row or Task page. **Plan** opens its `.flow/plan.md` in Orca. If a launch may have partially completed, check Orca for the worktree and its terminals before continuing from a terminal.
 
@@ -254,6 +267,7 @@ for f in install.sh bin/ass3m bin/mergecraft mergecraft/*.sh agents/mergecraft/e
 python3 tests/verify_mergecraft.py
 node --test tests/tracker.test.mjs
 node --test tests/agents.test.mjs
+node --test tests/setup.test.mjs
 node --test tests/ui.test.mjs
 node --test tests/e2e-harness.test.mjs
 orca plugin validate .
