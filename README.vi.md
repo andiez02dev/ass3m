@@ -147,6 +147,10 @@ Mặc định mở **một tab: Tech Lead bên trái, Builder (mặc định là
 
 Bấm **ASS3M** trên thanh trạng thái hoặc chọn **Open ASS3M Tracker** trong bảng lệnh của Orca để mở tab **ASS3M Tracker** trong dự án thư mục **ASS3M**. Tracker mặc định hiển thị repo được chọn gần nhất và liệt kê các task đang cần bạn ở tất cả repo. Chọn **All worktrees** để xem task ở các repo khác, hoặc **New** để tạo task trong một repo Git cục bộ. [Hướng dẫn bật ASS3M Tracker](README.md#optional-orca-tracker).
 
+**All worktrees** nhóm các task theo dự án Orca. Trong cùng dự án, các worktree được xếp chung dưới một ticket khi mỗi plan có đúng một dòng `Ticket:` với cùng mã hợp lệ và một dòng `Branch:` khớp tên nhánh đầy đủ của checkout, chẳng hạn `refs/heads/fix/login`. Mở task rồi chọn tab repo để xem sáu giai đoạn, vai trò, thông tin Git và hồ sơ riêng của từng worktree. **Shared Lead** hiển thị **Not verified** vì Orca không ghi nhận Lead phụ trách những worktree nào.
+
+**Needs you** vẫn hiển thị khi bạn thu gọn dự án hoặc ticket. Yêu cầu Owner của plan thuộc nhánh khác hoặc có thông tin định danh mơ hồ chỉ hiển thị để đọc. Nếu không truy cập được checkout, Tracker giữ lại yêu cầu Owner gần nhất đang chờ cho đến khi checkout trở lại hoặc được xác nhận đã bị xóa hay thay thế. Thanh trạng thái chỉ đếm các task đọc được và đang cần bạn xử lý. Dòng **Nested path** chỉ hiển thị thông tin nhận diện workspace và các agent đang mở.
+
 **Nâng cấp từ plugin ở thanh bên?** Tracker nay mở trong một tab trình chỉnh sửa. Từ bản checkout đã cập nhật, chạy `orca plugin dev reload plugins/mergecraft-tracker --json`. Xem lại thông tin về tab mới và phê duyệt dấu vân tay mới nếu Orca yêu cầu.
 
 Khi bản checkout chính của repo có tệp `.flow/plan.md` an toàn trên một nhánh có tên, Tracker hiển thị nhãn **Primary checkout** cho bản đó và **Layout** vẫn chỉ dùng được với worktree liên kết.

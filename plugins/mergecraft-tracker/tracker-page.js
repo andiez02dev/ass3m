@@ -57,23 +57,23 @@ function avatar(agent) {
 
 function attention(model, snapshot, run) {
   const partial = Boolean(snapshot.note || snapshot.agents?.unavailable)
-  if (!model.needs.length) {
+  if (!model.needs.length && !model.inert.length) {
     if (partial) return null
     const working = snapshot.agents?.counts.working ?? 0
     return element('p', 'calm', icon(UI_ICONS.check), element('strong', '', 'Nothing needs you.'),
       working === 1 ? '1 agent is working.' : working + ' agents are working.')
   }
   const heading = element('h2', 'waits-title', icon(UI_ICONS.bell), 'Needs you',
-    element('span', 'count warn', model.needs.length + (model.needs.length === 1 ? ' task' : ' tasks')))
+    element('span', 'count warn', model.needs.length + (model.needs.length === 1 ? ' task' : ' tasks') +
+      (model.inert.length ? ' · ' + model.inert.length + ' not active' : '')))
   const next = snapshot.agents?.next ? button('Next agent', () => run('tracker.next'),
     { path: UI_ICONS.terminal }) : null
   const list = element('div', 'needlist')
-  for (const { row, agents } of model.needs) {
+  for (const { row, agents, path, target, held } of model.needs) {
     const agent = agents.find(item => item.state === 'failed') ?? agents[0]
     const time = relativeTime(agent?.since)
     const agentText = agent ? roleName(agent.role) + ' · ' + agent.label + (time ? ' · ' + time : '') : ''
-    const focus = !row.owner && agent?.terminalId
-    const target = focus ? { terminalId: agent.terminalId } : { workspaceId: row.id }
+    const focus = Boolean(target.terminalId)
     const ownerText = row.next?.slice('Owner — '.length).trim() || 'Waiting for you'
     const ownerDisplay = ownerText[0].toUpperCase() + ownerText.slice(1)
     const task = element('span', 'mono ellipsis', row.name)
@@ -83,13 +83,21 @@ function attention(model, snapshot, run) {
     })
     list.append(element('div', 'needrow',
       avatar(row.owner ? null : agent),
-      element('div', 'need-task', task, element('small', 'muted', row.project || 'Unknown repository')),
+      element('div', 'need-task', task, element('small', 'muted', path.join(' › '))),
       element('div', 'what', row.owner
         ? withTooltip(element('strong', 'owner-note', ownerDisplay), 'owner-note:' + row.id, ownerDisplay)
         : element('strong', '', agentText),
-        row.owner && agent ? element('small', 'muted', agentText) : null),
+        row.owner && agent ? element('small', 'muted', agentText) : null,
+        held ? element('small', 'muted', held + ' (read-only)') : null),
       element('span', 'from muted', row.owner ? 'plan.md · Next: Owner' : 'Orca agent status'),
       action))
+  }
+  for (const item of model.inert) {
+    const text = item.kind === 'held' ? item.reason + ': ' + item.text + ' (read-only)' :
+      'Last known: ' + item.text + ' · ' + (item.branch || 'Detached HEAD') +
+      ' · checkout not available since ' + new Date(item.since).toLocaleString()
+    list.append(element('div', 'needrow inert muted', icon(UI_ICONS.alert),
+      element('small', '', item.path.join(' › ')), element('div', 'what', text)))
   }
   return element('section', 'waits', element('div', 'waits-head', heading, next), list)
 }
@@ -155,33 +163,75 @@ function reports(row) {
     item('QA', row.tester, row.tester === 'PASS' ? 'ok' : row.tester === 'FAIL' ? 'bad' : 'muted'))
 }
 
-function taskRow(row, run) {
-  const open = button('Open worktree ' + row.name, () => run('tracker.focus', row.open),
+function taskRow(row, run, all = false) {
+  const label = all && row.bandKey ? row.repoLabel : row.title || row.name
+  const open = button('Open worktree ' + row.repoLabel + ' · ' + row.name, () => run('tracker.focus', row.open),
     { path: UI_ICONS.open, iconOnly: true, key: 'open:' + row.id })
   open.append(element('span', 'row-open-label', 'Open worktree'))
   const showTask = () => run('tracker.task', row.open)
-  const title = button(row.title, showTask, { className: 'tname ellipsis', key: 'task:' + row.id })
-  title.title = row.title
-  const name = element('span', 'mono ellipsis', row.name)
-  name.title = row.name
+  const title = button(label, showTask, { className: 'tname ellipsis', key: 'task:' + row.id })
+  title.title = row.title || row.name
+  title.setAttribute('aria-label', 'Task ' + row.repoLabel + ' · ' + (row.title || row.name))
+  const name = element('span', 'mono branch', !all || row.limited ? row.name : row.branch || 'Detached HEAD')
+  name.title = name.textContent
   const next = element('div', 'next' + (row.owner ? ' warn-text' : ''), row.next ||
     element('span', 'muted', row.stage === 'intake' ? 'No plan yet' : '—'))
   next.title = row.next ?? ''
   const result = element('article', row.waiting ? 'trow needs' : 'trow',
     element('div', 'c-name', title,
       element('div', 'tsub', name,
+        all && !row.bandKey && row.ticket ? element('span', 'here', row.ticket) : null,
+        row.binding?.reason ? element('span', 'binding-note', row.binding.reason) : null,
         row.linked === false ? element('span', 'here', 'Primary checkout') : null,
         row.lastSelected ? element('span', 'here', 'last selected') : null,
         row.base ? element('span', 'here', 'base') : null)),
-    stageCell(row), rolesCell(row, run), next, reports(row),
+    row.limited ? element('span', 'muted', row.label) : stageCell(row), rolesCell(row, run), next, reports(row),
     element('div', 'acts',
       open,
-      button('Plan', row.plan ? () => run('tracker.action', row.plan) : null, { key: 'plan:' + row.id }),
-      button('Layout', row.layout ? () => run('tracker.action', row.layout) : null, { key: 'layout:' + row.id })))
+      row.limited ? null : button('Plan', row.plan ? () => run('tracker.action', row.plan) : null, { key: 'plan:' + row.id }),
+      row.limited ? null : button('Layout', row.layout ? () => run('tracker.action', row.layout) : null, { key: 'layout:' + row.id })))
   result.addEventListener('click', event => {
     if (!event.target.closest('button, .with-tooltip') && !document.getSelection()?.toString()) showTask()
   })
   return result
+}
+
+function projectSection(section, state, actions) {
+  function disclosure(key, label, className, content, ...chips) {
+    const expanded = !state.collapsed.has(key)
+    const toggle = button(label, () => {
+      if (expanded) state.collapsed.add(key)
+      else state.collapsed.delete(key)
+      actions.render()
+    }, { key, className: 'group ' + className })
+    toggle.prepend(element('span', 'chevron', expanded ? '▾' : '▸'))
+    if (className === 'project') toggle.firstChild.after(icon(UI_ICONS.folder))
+    toggle.append(...chips)
+    content.id = encodeURIComponent(key)
+    content.hidden = !expanded
+    toggle.setAttribute('aria-controls', content.id)
+    toggle.setAttribute('aria-expanded', String(expanded))
+    return element('div', 'disclosure', toggle, content)
+  }
+  const renderRow = row => row.unavailable
+    ? element('div', 'offline-row muted', element('strong', '', row.repoLabel),
+      'Checkout not available · last seen ' + relativeTime(row.seenAt) + ' · ' + (row.branch || 'Detached HEAD'))
+    : taskRow(row, actions.run, true)
+  const body = element('div', 'project-body')
+  for (const band of section.bands) {
+    body.append(disclosure('band:' + band.key, band.label, 'band',
+      element('div', 'band-body', ...band.rows.map(renderRow))))
+  }
+  body.append(...section.rows.map(renderRow))
+  const chips = [element('span', 'count', section.count + (section.count === 1 ? ' task' : ' tasks'))]
+  for (const { path } of section.waits.slice(0, 2)) {
+    chips.push(element('span', 'count warn', '⚑ ' + path.slice(1).join(' › ')))
+  }
+  if (section.waits.length > 2) chips.push(element('span', 'count warn', '+' + (section.waits.length - 2)))
+  if (section.unavailable.length) {
+    chips.push(element('span', 'count warn', '⚠ ' + section.unavailable.length + ' checkout not available'))
+  }
+  return disclosure('section:' + section.key, section.label, 'project', body, ...chips)
 }
 
 function newForm(state, actions) {
@@ -268,16 +318,16 @@ export function renderTracker(state, actions) {
   if (needs) view.append(needs)
   view.append(toolbar)
   if (state.draft && model.count) view.append(newForm(state, actions))
-  if (model.count) {
+  if (model.count || model.sections.length) {
     const header = element('div', 'thead',
       ...['Task', 'Stage', 'Agents', 'Next', 'Reports', ''].map((label, i) =>
         element('span', i === 4 ? 'checks' : '', label)))
     const list = element('section', 'tlist', header)
     list.setAttribute('aria-label', 'Tasks')
-    for (const group of model.groups) {
-      if (model.all) list.append(element('h2', 'group', icon(UI_ICONS.folder), group.name,
-        element('span', 'count', String(group.rows.length))))
-      for (const row of group.rows) list.append(taskRow(row, actions.run))
+    if (model.all) {
+      for (const section of model.sections) list.append(projectSection(section, state, actions))
+    } else {
+      for (const group of model.groups) for (const row of group.rows) list.append(taskRow(row, actions.run))
     }
     view.append(list)
   } else if (!snapshot.note) {
@@ -286,7 +336,11 @@ export function renderTracker(state, actions) {
       element('p', '', 'Create a task to open a worktree for the Tech Lead and Builder.')))
   }
   if (state.draft && !model.count) view.append(newForm(state, actions))
+  const inventory = snapshot.inventory
+  const note = inventory?.state === 'unavailable' ? 'Project groups unavailable; showing repositories' :
+    inventory?.state === 'stale' ? 'Project groups from ' + new Date(inventory.fetchedAt).toLocaleString() + '; Orca CLI not responding' : ''
   view.append(element('footer', 'footer-line',
+    note ? element('span', 'warn-text', note) : null,
     element('span', '', 'Phases come from .flow and Git. Agent status comes from Orca.'),
     element('span', '', 'Local worktrees only')))
   return view

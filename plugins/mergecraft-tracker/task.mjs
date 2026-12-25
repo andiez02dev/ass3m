@@ -15,8 +15,29 @@ export function taskFileName(name) {
     reviewName.test(name) || testerName.test(name) || requestName.test(name))
 }
 
-export function taskModel(row, { plan = '', files = [], git = {}, events = [] } = {}) {
+export function ticketHeader(band, workspaceId) {
+  if (!band) return null
+  return {
+    ticket: band.ticket, label: band.label,
+    sharedLead: { state: 'unverified',
+      text: 'Not verified — Orca records no Lead scope across worktrees. Each tab shows its repo’s own Lead.' },
+    tabs: band.rows.map(row => ({ workspaceId: row.id, label: row.repoLabel, branch: row.branch,
+      waiting: Boolean(row.waiting), unavailable: Boolean(row.unavailable), selected: row.id === workspaceId }))
+  }
+}
+
+export function taskModel(row, { band, plan = '', files = [], git = {}, events = [] } = {}) {
   const facts = planFacts(plan.split(/^## /m, 1)[0])
+  const { binding } = row
+  const limited = row.limited === 'not-root'
+  const held = binding?.state === 'held'
+  const ticket = binding ? binding.ticket : facts.ticket
+  const intake = [['Ticket', binding?.planTicket && !ticket ? binding.planTicket + ' (plan)' : ticket], ['Worktree', row.name]]
+  if (held) intake.push(['Plan branch', binding.planBranch])
+  if (binding?.branchState === 'absent') intake.push(['Branch', 'not recorded in plan'])
+  if (binding?.branchState === 'short') intake.push(['Plan branch', binding.planBranch + ' (short ref)'])
+  const heldWait = held && row.heldNext?.split(' — ', 1)[0] === 'Owner'
+    ? { text: row.heldNext, reason: binding.reason, source: 'plan.md · Next: Owner (read-only)' } : null
   const section = name => plan.match(new RegExp('^## ' + name + '[ \\t]*\\r?\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))', 'm'))?.[1] ?? ''
   const acceptance = [...section('Acceptance').matchAll(/^\|[ \t]*A[1-9][0-9]*\b[^|\n]*\|([^|\n]*)\|/gm)]
   const passed = acceptance.filter(([, cell]) => /^\s*PASS\b/.test(cell)).length
@@ -71,8 +92,8 @@ export function taskModel(row, { plan = '', files = [], git = {}, events = [] } 
   const upstream = git.upstream && git.head ? (git.upstream === git.head ? 'Matches HEAD' : 'Differs from HEAD') : null
 
   const stages = {
-    intake: { summary: planFile ? [facts.ticket && 'Ticket ' + facts.ticket, 'Plan present'].filter(Boolean).join(' · ') : 'No plan yet',
-      facts: [['Ticket', facts.ticket], ['Worktree', row.name]], records: [planFile], last: changed(planFile) },
+    intake: { summary: planFile ? [ticket && 'Ticket ' + ticket, 'Plan present'].filter(Boolean).join(' · ') : 'No plan yet',
+      facts: intake, records: [planFile], last: changed(planFile) },
     plan: { summary: planSummary, facts: [['Status', row.label], ['Acceptance rows', acceptance.length || null],
       ['Plan check', checkFile?.name]], records: [planFile, checkFile], last: changed(checkFile ?? planFile) },
     build: { summary: buildSummary, facts: [['Commits since base', commitCount], ['Builder dispatch', facts.dispatch],
@@ -90,6 +111,10 @@ export function taskModel(row, { plan = '', files = [], git = {}, events = [] } 
       records: [prFile], last: changed(prFile) }
   }
   for (const stage of STAGES) {
+    if (limited) {
+      stages[stage.id] = { summary: 'Not available for a nested path', records: [], facts: [], last: null }
+      continue
+    }
     const detail = stages[stage.id]
     detail.summary ||= 'No record yet'
     detail.facts = detail.facts.map(([label, value]) => [label, value ?? null])
@@ -106,14 +131,20 @@ export function taskModel(row, { plan = '', files = [], git = {}, events = [] } 
     focus: row.agents ? focusFor(agent.terminalId) : null
   }))
   return {
+    ticketHeader: ticketHeader(band, row.id),
     workspaceId: row.id ?? null, projectId: row.projectId ?? null, title: row.title ?? row.name ?? null,
     worktree: row.name ?? null, stage: row.stage ?? null, label: row.label ?? null,
-    plan: row.plan ?? null, linked: row.linked ?? null, ticket: facts.ticket, round: facts.round,
+    plan: row.plan ?? null, linked: row.linked ?? null, ticket, round: facts.round, heldWait, limited,
+    notice: limited ? 'This workspace is inside another checkout. ASS3M records are read only at a worktree root.' : null,
+    warning: binding?.branchState === 'absent' && !held && binding.ticketState !== 'invalid' ? null : binding?.reason ?? null,
     facts: [
+      ['Repo', row.repo?.name || row.project || 'Unknown repository'], ['Repo ID', row.projectId || 'Unknown'],
+      ['Repo identity', row.repo?.identity || 'Not available'], ['Worktree', row.name ?? null], ['Workspace ID', row.id ?? null],
+      ...limited ? [] : [
       ['Branch', row.branch ?? null],
       ['HEAD', git.head ? git.head.slice(0, 7) + (git.dirty == null ? '' : git.dirty ? ' · dirty' : ' · clean') : null],
       ['Base', [facts.baseBranch, facts.baseSha?.slice(0, 7)].filter(Boolean).join(' @ ') || null],
-      ['Last reviewed', facts.lastReviewedSha], ['Plan changed', planFile?.at ?? null]
+      ['Last reviewed', facts.lastReviewedSha], ['Plan changed', planFile?.at ?? null]]
     ],
     waits, agentStatusUnavailable: row.agents === null,
     roles: roles.map(role => {

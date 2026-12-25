@@ -8,7 +8,7 @@ import { paneRole } from './agents.mjs'
 const run = promisify(execFile)
 const phases = new Set(['planned', 'building', 'built', 'review-pass', 'changes'])
 
-export async function safeFlowFile(root, name) {
+export async function safeFlowFile(root, name, { reportErrors = false } = {}) {
   if (typeof name !== 'string' || name !== basename(name) || /[\\\x00-\x1f\x7f]/.test(name)) return null
   const flow = join(root, '.flow')
   const file = join(flow, name)
@@ -16,7 +16,8 @@ export async function safeFlowFile(root, name) {
     if (!(await lstat(flow)).isDirectory()) return null
     const stat = await lstat(file)
     return stat.isFile() && stat.nlink === 1 && await realpath(file) === file ? file : null
-  } catch {
+  } catch (error) {
+    if (reportErrors && error.code !== 'ENOENT') throw error
     return null
   }
 }
@@ -72,7 +73,7 @@ export function planFacts(text) {
   }
 }
 
-async function header(file, boundary = /^## /m, requireComplete = false) {
+async function header(file, boundary = /^## /m, requireComplete = false, evidence) {
   let handle
   try {
     handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
@@ -82,6 +83,10 @@ async function header(file, boundary = /^## /m, requireComplete = false) {
     const { bytesRead } = await handle.read(bytes, 0, bytes.length, 0)
     const text = bytes.toString('utf8', 0, bytesRead)
     const complete = bytesRead < stat.size ? text.slice(0, text.lastIndexOf('\n') + 1) : text
+    if (evidence) {
+      evidence.complete = bytesRead === stat.size || boundary.test(text)
+      if (stat.nlink !== 1) evidence.safe = false
+    }
     if (requireComplete && bytesRead < stat.size && !boundary.test(complete)) return ''
     return complete.split(boundary, 1)[0]
   } catch (error) {
@@ -92,19 +97,55 @@ async function header(file, boundary = /^## /m, requireComplete = false) {
   }
 }
 
+export function ticketKey(value) {
+  const key = value?.trim().toUpperCase()
+  return /^[A-Z][A-Z0-9]*-[1-9][0-9]*$/.test(key) ? key : null
+}
+
+export function planBinding({ safe, complete, branchLines, ticketLines }, checkout) {
+  if (!safe) return { state: 'unsafe', branchState: null, ticketState: null, ticket: null,
+    planBranch: null, reason: 'Plan file unsafe' }
+  const planBranch = branchLines.length === 1 ? branchLines[0].trim() : null
+  let branchState
+  if (!complete) branchState = 'truncated'
+  else if (!branchLines.length) branchState = 'absent'
+  else if (!planBranch) branchState = 'ambiguous'
+  else if (checkout.branch && planBranch === 'refs/heads/' + checkout.branch) branchState = 'full'
+  else if (!planBranch.startsWith('refs/heads/') && planBranch === checkout.branch) branchState = 'short'
+  else branchState = 'other'
+  const raw = ticketLines.length === 1 ? ticketLines[0].trim() : null
+  const key = ticketKey(raw)
+  let ticketState
+  if (ticketLines.length > 1) ticketState = 'ambiguous'
+  else if (raw === null || raw.toLowerCase() === 'none' || raw === '<uppercase key or none>') ticketState = 'none'
+  else ticketState = key ? 'valid' : 'invalid'
+  const warning = { truncated: 'Plan header incomplete', ambiguous: 'Plan headers ambiguous',
+    other: 'Plan for ' + planBranch }[branchState] ?? (ticketState === 'ambiguous' ? 'Ticket headers ambiguous' : null)
+  const reason = warning ?? (ticketState === 'invalid' ? 'Ticket not recognized' :
+    { short: 'short ref', absent: 'Branch: not recorded in plan' }[branchState] ?? null)
+  return { state: warning ? 'held' : 'active', branchState, ticketState, ticket: warning ? null : key,
+    planBranch, planTicket: key ?? (ticketState === 'invalid' ? raw : null), reason }
+}
+
 export async function progress(path, selected) {
   const flow = join(path, '.flow')
   try {
     if (!(await lstat(flow)).isDirectory()) return null
-  } catch {
-    return null
-  }
-  try {
-    const plan = await header(join(flow, 'plan.md'))
+    const file = await safeFlowFile(path, 'plan.md', { reportErrors: true })
+    const evidence = { safe: Boolean(file), complete: false, branchLines: [], ticketLines: [] }
+    if (!file) {
+      const stat = await lstat(join(flow, 'plan.md')).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (stat?.isDirectory()) return { phase: 'unavailable' }
+    }
+    const plan = file ? await header(file, /^## /m, false, evidence) : ''
+    evidence.branchLines = [...plan.matchAll(/^Branch:(.*)$/gm)].map(match => match[1])
+    evidence.ticketLines = [...plan.matchAll(/^Ticket:(.*)$/gm)].map(match => match[1])
     const phase = /^Status:[ \t]*(.*)$/m.exec(plan)?.[1].trim()
     const baseHeaders = selected ? [...plan.matchAll(/^Base branch:[ \t]*(.*)$/gm)] : []
     const base = baseHeaders.length === 1 ? baseHeaders[0][1].trim().replace(/^refs\/heads\//, '') : ''
-    return { phase: phases.has(phase) ? phase : plan ? 'unknown' : 'no plan', base, facts: planFacts(plan) }
+    return { header: plan, phase: phases.has(phase) ? phase : plan ? 'unknown' : 'no plan', base, facts: planFacts(plan), evidence }
   } catch {
     return { phase: 'unavailable' }
   }
@@ -127,7 +168,8 @@ export async function gitFacts(root, base) {
     .then(({ stdout }) => stdout, () => null)
   const range = fullSha.test(base) ? base + '..HEAD' : null
   const [head, status, upstream, count, log] = await Promise.all([
-    git(['rev-parse', '--verify', 'HEAD']),
+    git(['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir',
+      '--revs-only', 'HEAD^{commit}', '--symbolic-full-name', 'HEAD']),
     git(['status', '--porcelain=v1', '--untracked-files=no']),
     git(['rev-parse', '--verify', '@{upstream}']),
     range && git(['rev-list', '--count', range, '--']),
@@ -138,21 +180,24 @@ export async function gitFacts(root, base) {
   for (let i = 0; i + 2 < fields.length; i += 3) {
     commits.push({ sha: fields[i], at: Number(fields[i + 1]) * 1000, subject: fields[i + 2] })
   }
-  return { head: head?.trim() ?? null, dirty: status === null ? null : Boolean(status),
+  const [top, dir, common, sha, ref] = head?.trimEnd().split('\n') ?? []
+  const branch = ref?.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ''
+  return { head: fullSha.test(sha) ? sha : null, top, dir, common, branch, dirty: status === null ? null : Boolean(status),
     upstream: upstream?.trim() ?? null, commitCount: count === null ? null : Number(count), commits }
 }
 
-async function commitState(root, sha) {
+async function commitState(root, sha, reportHeads) {
   if (!fullSha.test(sha)) return 'unverified'
   // A commit or amend can move a branch without changing its symbolic HEAD file.
   const { stdout } = await run('git', ['rev-parse', '--show-toplevel', '--revs-only',
     'HEAD^{commit}', sha + '^{commit}'], { cwd: root, timeout: 2000 })
   const [top, head, verified] = stdout.trimEnd().split('\n')
   if (top !== root || verified !== sha) return 'unverified'
+  reportHeads?.add(head)
   return head === sha ? 'current' : 'outdated'
 }
 
-export async function latestReview(root) {
+export async function latestReview(root, reportHeads) {
   const missing = { type: null, verdict: null, sha: null, state: 'missing', reason: 'No review report found.' }
   try {
     const reports = numberedReports(await flowNames(root), /^review-r[1-9][0-9]*\.md$/)
@@ -175,7 +220,7 @@ export async function latestReview(root) {
     else if (!sha) reason = 'The report needs exactly one Reviewed SHA.'
     else if (!fullSha.test(sha)) reason = 'The Reviewed SHA is not a full commit SHA.'
     else {
-      state = await commitState(root, sha).catch(() => 'unverified')
+      state = await commitState(root, sha, reportHeads).catch(() => 'unverified')
       if (state === 'unverified') reason = 'The reviewed commit could not be found in this checkout.'
     }
     return { type, verdict, sha, state, reason }
@@ -208,7 +253,7 @@ async function testReport(root, name) {
   return fullSha.test(sha) && ['PASS', 'FAIL', 'BLOCKED'].includes(result) ? { sha, result } : null
 }
 
-export async function testerEvidence(root, { phase, review, next }) {
+export async function testerEvidence(root, { phase, review, next }, reportHeads) {
   const names = await flowNames(root).catch(() => null)
   if (!names) return { tester: 'unverified' }
   const reports = numberedReports(names, /^test-report-[1-9][0-9]*\.md$/)
@@ -216,7 +261,7 @@ export async function testerEvidence(root, { phase, review, next }) {
   const evidence = {}
   let head = review?.state === 'current' ? review.sha : null
   if (reports.length) {
-    const state = latest && await commitState(root, latest.sha).catch(() => 'unverified')
+    const state = latest && await commitState(root, latest.sha, reportHeads).catch(() => 'unverified')
     if (state === 'current') head = latest.sha
     evidence.tester = state === 'current' ? latest.result :
       state === 'outdated' ? latest.result + ' (outdated)' : 'unverified'
@@ -230,6 +275,7 @@ export async function testerEvidence(root, { phase, review, next }) {
     head = await run('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root, timeout: 2000 })
       .then(({ stdout }) => stdout.trim(), () => null)
     if (!fullSha.test(head)) return evidence
+    reportHeads?.add(head)
   }
 
   // A report for another commit or a partial write cannot close this request.
