@@ -124,7 +124,9 @@ function runCliSync(binPath, args, options = {}) {
     const child = spawn('zsh', [binPath, ...args], {
       cwd: options.cwd || REPO_ROOT,
       env: options.env || process.env,
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 30_000,
+      killSignal: 'SIGKILL'
     })
     let stdout = ''
     let stderr = ''
@@ -833,8 +835,11 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
     const child = spawn('zsh', [binPath, 'ui', '--port', '0', '--no-open'], {
       cwd: repo,
       env,
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 30_000,
+      killSignal: 'SIGKILL'
     })
+    t.after(() => child.kill('SIGKILL'))
 
     let stdout = ''
     let stderr = ''
