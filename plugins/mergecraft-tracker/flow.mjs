@@ -246,6 +246,29 @@ function field(text, pattern) {
   return matches.length === 1 ? matches[0][1].trim() : null
 }
 
+function matchesHead(candidate, head) {
+  const sha = candidate?.toLowerCase()
+  return Boolean(sha && /^[a-f0-9]{7,64}$/.test(sha) && sha.length <= head.length && head.startsWith(sha))
+}
+
+function leadingSha(value) {
+  const match = value && /^(?:`([a-f0-9]{7,64})`(?=$|[\s,;()—–-])|([a-f0-9]{7,64})(?=$|[\s,;()—–-]))/i.exec(value)
+  return match?.[1] ?? match?.[2] ?? null
+}
+
+function leadingPreviousReport(value, root, reports) {
+  if (!value) return -1
+  if (value.startsWith('`')) {
+    const token = /^`([^`\r\n]+)`(?=$|[\s,;()—–-])/.exec(value)?.[1]
+    if (!token) return -1
+    return token.toLowerCase() === 'none' ? reports.length :
+      reports.findIndex(report => [report, '.flow/' + report, join(root, '.flow', report)].includes(token))
+  }
+  if (/^none(?=$|[\s,;()—–-])/i.test(value)) return reports.length
+  return reports.findIndex(report => [report, '.flow/' + report, join(root, '.flow', report)].some(target =>
+    value.startsWith(target) && (value.length === target.length || /[\s,;()—–]/.test(value[target.length]))))
+}
+
 async function testReport(root, name) {
   const report = await testerHeader(root, name)
   const sha = field(report, /^Tested SHA:[ \t]*(.*)$/gm)?.toLowerCase()
@@ -285,8 +308,9 @@ export async function testerEvidence(root, { phase, review, next }, reportHeads)
     if (report?.sha === head) break
     current++
   }
-  const expected = qa?.match(/(?:^|[\s;])(?:\.flow\/)?(test-report-[1-9][0-9]*\.md)(?=[,;\s]|$)/)?.[1]
-  if (expected && qa.match(/\b[a-f0-9]{40,64}\b/i)?.[0].toLowerCase() === head && reports.indexOf(expected) < current) {
+  const expected = qa?.match(/(?:^|[\s;`])(?:\.flow\/)?(test-report-[1-9][0-9]*\.md)(?=[,;\s`]|$)/)?.[1]
+  if (expected && [...qa.matchAll(/(?:^|[\s`(,;])([a-f0-9]{7,64})(?=$|[\s`),;])/gi)].some(m => matchesHead(m[1], head)) &&
+      reports.indexOf(expected) < current) {
     evidence.testerPending = true
   }
   if (!evidence.testerPending) {
@@ -294,10 +318,8 @@ export async function testerEvidence(root, { phase, review, next }, reportHeads)
       const request = await testerHeader(root, name)
       const role = paneRole(null, null, request.split(/\r?\n/, 1)[0])
       if (role !== 'tester' && !/^tester-request(?:-[a-z0-9]+)?\.md$/.test(name)) continue
-      if (field(request, /^SHA:[ \t]*(.*)$/gm)?.toLowerCase() !== head) continue
-      const path = field(request, /^Previous report:[ \t]*(.*)$/gm)
-      const previous = path?.toLowerCase() === 'none' ? reports.length :
-        reports.findIndex(report => [report, '.flow/' + report, join(root, '.flow', report)].includes(path))
+      if (!matchesHead(leadingSha(field(request, /^SHA:[ \t]*(.*)$/gm)), head)) continue
+      const previous = leadingPreviousReport(field(request, /^Previous report:[ \t]*(.*)$/gm), root, reports)
       if (previous >= 0 && previous <= current) {
         evidence.testerPending = true
         break

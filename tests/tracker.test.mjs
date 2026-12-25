@@ -3523,3 +3523,76 @@ test('Tester rerun respects limited not-root rows, replaced checkout lastAgents,
   assert.deepEqual([after.find(row => row.id === 'nested').stage, after.find(row => row.id === 'held').stage],
     [null, 'review'])
 })
+
+test('Tester rerun accepts annotated, backticked, and abbreviated-SHA fields while rejecting notes and partial paths', async t => {
+  const { task, state, open, change, refresh } = await taskScanFixture(t)
+  const put = (name, body) => writeFile(join(task.path, '.flow', name), body)
+  const git = (...args) => execFileSync('git', ['-C', task.path, ...args]).toString().trim()
+  const old = git('rev-parse', 'HEAD')
+  git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '--allow-empty', '-qm', 'update')
+  const head = git('rev-parse', 'HEAD')
+  const short7 = head.slice(0, 7)
+  const short6 = head.slice(0, 6)
+  const wrong7 = (head[0] === '0' ? '1' : '0') + head.slice(1, 7)
+  await put('plan.md', 'Status: review-pass\n')
+  await put('review-r1.md', 'Reviewed SHA: ' + head + '\nVerdict: PASS\n')
+  await put('pr.md', '# Draft\n')
+  await put('test-report-1.md', 'Tested SHA: ' + old + '\nResult: FAIL\n## Cases\n')
+  assert.equal((await open(task.id)).ok, true)
+  const check = async stage => {
+    const { rows, task: page } = await refresh()
+    const row = rows.find(r => r.id === task.id)
+    assert.deepEqual([row.stage, page.stage, page.waits.length], [stage, stage, 0])
+  }
+  await check('ship')
+
+  // Annotated and backticked SHA + Previous report: before launch, after Done without report, and when abandoned.
+  for (const [shaLine, prevLine] of [
+    [head + ' (this worktree)', '.flow/test-report-1.md (R1 on base, before fix)'],
+    ['`' + head + '` — current HEAD', '`.flow/test-report-1.md` (prior run)'],
+    [short7 + ' (short HEAD)', 'none (fresh run)'],
+    ['`' + short7 + '`', '`none` — initial']
+  ]) {
+    state.agents = []
+    await put('tester-request-2.md', tester.task.title + '\nSHA: ' + shaLine + '\nPrevious report: ' + prevLine + '\n## Cases\n')
+    await check('verify')
+    state.agents = [tester]
+    await change({ workspaceId: task.id, sessionId: 'chat', state: 'working', receivedAt: Date.now() })
+    await change({ workspaceId: task.id, sessionId: 'chat', state: 'done', receivedAt: Date.now() + 1 })
+    state.agents = [{ ...tester, state: 'done', task: null }]
+    await check('verify')
+    state.agents = []
+    await check('verify')
+  }
+
+  // Negative request cases must stay at Ship.
+  for (const body of [
+    tester.task.title + '\nSHA: ' + old + ' (rebased from ' + head + ')\nPrevious report: .flow/test-report-1.md\n',
+    tester.task.title + '\nSHA: see ' + head + '\nPrevious report: .flow/test-report-1.md\n',
+    tester.task.title + '\nSHA: ' + short6 + ' (too short)\nPrevious report: .flow/test-report-1.md\n',
+    tester.task.title + '\nSHA: ' + wrong7 + '\nPrevious report: .flow/test-report-1.md\n',
+    tester.task.title + '\nSHA: ' + short7 + 'z\nPrevious report: .flow/test-report-1.md\n',
+    tester.task.title + '\nSHA: ' + head + '\nSHA: ' + head + '\nPrevious report: .flow/test-report-1.md\n',
+    tester.task.title + '\nSHA: ' + head + '\nPrevious report: other.md (after .flow/test-report-1.md)\n',
+    tester.task.title + '\nSHA: ' + head + '\nPrevious report: see .flow/test-report-1.md\n',
+    tester.task.title + '\nSHA: ' + head + '\nPrevious report: .flow/test-report-1.md.bak\n',
+    tester.task.title + '\nSHA: ' + head + '\nPrevious report: .flow/test-report-1.md2\n',
+    tester.task.title + '\nSHA: ' + head + '\nPrevious report: none.md\n',
+    tester.task.title + '\nSHA: ' + head + '\nPrevious report: .flow/test-report-1.md\nPrevious report: .flow/test-report-1.md\n'
+  ]) {
+    await put('tester-request-2.md', body)
+    await check('ship')
+  }
+  await rm(join(task.path, '.flow', 'tester-request-2.md'))
+
+  // Abbreviated SHA in Next: QA Tester — positive (>= 7 hex prefix) and negative (6 hex, wrong hex).
+  for (const [nextLine, expected] of [
+    ['QA Tester — e2e on ' + short7 + ', .flow/test-report-2.md, dispatch ctx_1', 'verify'],
+    ['QA Tester — e2e on `' + short7 + '`; .flow/test-report-2.md', 'verify'],
+    ['QA Tester — e2e on ' + short6 + ', .flow/test-report-2.md', 'ship'],
+    ['QA Tester — e2e on ' + wrong7 + ', .flow/test-report-2.md', 'ship']
+  ]) {
+    await put('plan.md', 'Status: review-pass\nNext: ' + nextLine + '\n')
+    await check(expected)
+  }
+})
