@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "mergecraft-tracker",
   "name": "ASS3M",
-  "description": "Full-width ASS3M Tracker with task stages, records and live agent status.",
+  "description": "See every AI coding task from plan to PR, and which agent needs you.",
   "version": "0.4.0",
   "engines": { "orca": ">=1.4.312" },
   "execution": "trusted-worker",
@@ -29,5 +29,30 @@
       { "id": "tracker.next", "title": "ASS3M: Jump to next agent that needs you" }
     ],
     "statusBarItems": [{ "id": "phase", "text": "ASS3M", "icon": "hammer", "tooltip": "ASS3M", "command": "tracker.open" }]
-  }
+  },
+  "author": { "name": "andiez02dev", "url": "https://github.com/andiez02dev" },
+  "repository": "https://github.com/andiez02dev/ass3m",
+  "license": "MIT",
+  "icon": "assets/listing/icon.png",
+  "cover": {
+    "path": "assets/listing/cover.png",
+    "alt": "ASS3M Tracker: two tasks that need you above a list of tasks grouped by project, each with its stage, agents and next step."
+  },
+  "screenshots": [
+    {
+      "path": "assets/listing/tasks.png",
+      "alt": "Tracker task list: five tasks grouped by project, with stage from Plan to Ship, active agents, next step and review result.",
+      "caption": "Every task across your projects, with its stage and next step."
+    },
+    {
+      "path": "assets/listing/task.png",
+      "alt": "Task page: Git facts, the four agent roles, and a diagram of stages from Intake to Review with Verify marked as current.",
+      "caption": "Open a task to see who is working, each stage and its latest activity."
+    },
+    {
+      "path": "assets/listing/needs-you.png",
+      "alt": "Task page with a Waiting for you box: approve the plan, and Tech Lead needs you, with buttons to open the plan and focus the agent.",
+      "caption": "When an agent needs you, open the plan or jump to its terminal."
+    }
+  ]
 }
