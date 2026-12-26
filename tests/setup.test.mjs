@@ -130,6 +130,34 @@ test('S1: tool checks report missing tools and never run a placeholder python3 o
   await assert.rejects(readFile(installRan), { code: 'ENOENT' })
 })
 
+test('S1: absent xcode-select lets Python and Git run their version checks', async t => {
+  const { createSetup } = await import('../plugins/mergecraft-tracker/setup.mjs')
+  const home = await makeTempHome(t)
+  const executables = { zsh: '/bin/zsh', python3: '/usr/bin/python3', git: '/usr/bin/git' }
+  const setup = createSetup({
+    home,
+    platform: 'darwin',
+    env: cleanEnv(home, ['/usr/bin', '/bin']),
+    findExecutable: async name => executables[name] ?? null,
+    execFile: async (cmd, args) => {
+      if (cmd === '/usr/bin/xcode-select') {
+        throw Object.assign(new Error('spawn /usr/bin/xcode-select ENOENT'), { code: 'ENOENT' })
+      }
+      if (cmd === '/bin/zsh' && args.includes('--dry-run')) return { stdout: '{"state":"missing"}' }
+      assert.ok(Object.values(executables).includes(cmd))
+      assert.deepEqual(args, ['--version'])
+      return { stdout: 'version' }
+    }
+  })
+  const preview = await setup.check()
+  assert.equal(preview.state, 'missing')
+  for (const id of ['python3', 'git']) {
+    const tool = preview.tools.find(item => item.id === id)
+    assert.equal(tool.ok, true)
+    assert.equal(tool.xcodeInstall, false)
+  }
+})
+
 test('S2: installer results map to page states including missing VERSION, kept skill, dead link, and terminal interruptions', async t => {
   const { createSetup } = await import('../plugins/mergecraft-tracker/setup.mjs')
   const pkg = await exportPackage(t, 'ASS3M S2 Package')

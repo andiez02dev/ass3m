@@ -116,8 +116,8 @@ export function createSetup({
     try {
       await execFile('/usr/bin/xcode-select', ['-p'], { env, timeout: 5000 })
       return true
-    } catch {
-      return false
+    } catch (error) {
+      return error.code === 'ENOENT'
     }
   }
 
