@@ -1,0 +1,488 @@
+import assert from 'node:assert/strict'
+import { execFile, execFileSync } from 'node:child_process'
+import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+
+function cleanEnv(home, pathDirs, extra = {}) {
+  const env = {
+    HOME: home,
+    PATH: pathDirs.join(':'),
+    LANG: 'en_US.UTF-8',
+    ...extra
+  }
+  delete env.CLAUDE_CONFIG_DIR
+  delete env.CODEX_HOME
+  delete env.XDG_CONFIG_HOME
+  delete env.XDG_STATE_HOME
+  delete env.XDG_DATA_HOME
+  delete env.XDG_CACHE_HOME
+  return env
+}
+
+async function makeTempHome(t, prefix = 'ass3m-setup-') {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), prefix)))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  return dir
+}
+
+async function exportPackage(t, dirName = 'ASS3M Plugin Package') {
+  const base = await makeTempHome(t, 'ass3m-pkg-')
+  const pkg = join(base, dirName)
+  await mkdir(pkg, { recursive: true })
+  const skip = new Set(['.git', '.flow', 'node_modules'])
+  for (const name of await readdir(REPO_ROOT)) {
+    if (skip.has(name)) continue
+    await cp(join(REPO_ROOT, name), join(pkg, name), { recursive: true })
+  }
+  return pkg
+}
+
+async function makeToolBin(dir, name, body) {
+  const file = join(dir, name)
+  await writeFile(file, body, { mode: 0o755 })
+  return file
+}
+
+test('S1: tool checks report missing tools and never run a placeholder python3 or install.sh when zsh/python3 fails', async t => {
+  const { createSetup } = await import('../plugins/mergecraft-tracker/setup.mjs')
+  const home = await makeTempHome(t)
+  const fakeBin = await makeTempHome(t, 'ass3m-bin-')
+  const marker = join(home, 'ran-placeholder-python')
+  const installRan = join(home, 'ran-install')
+
+  // Case 1: placeholder /usr/bin/python3 (xcode-select -p fails) -> never executed, install.sh never started.
+  const pkg = await exportPackage(t, 'pkg-s1')
+  await writeFile(join(pkg, 'install.sh'), `#!/bin/zsh\necho ran > ${JSON.stringify(installRan)}\nexit 0\n`, { mode: 0o755 })
+  const calls = []
+  const fakeExec = async (cmd, args) => {
+    calls.push([cmd, ...args])
+    if (cmd === '/usr/bin/xcode-select' || cmd === 'xcode-select') {
+      const err = new Error('xcode-select: error: unable to get active developer directory')
+      err.code = 2
+      throw err
+    }
+    if (cmd === '/usr/bin/python3') {
+      await writeFile(marker, 'should not happen')
+      throw new Error('placeholder python3 executed!')
+    }
+    if (cmd === '/bin/zsh') return { stdout: 'zsh 5.9\n', stderr: '' }
+    throw Object.assign(new Error('not found'), { code: 'ENOENT' })
+  }
+  const setup1 = createSetup({
+    packageRoot: pkg,
+    home,
+    platform: 'darwin',
+    env: cleanEnv(home, [fakeBin]),
+    findExecutable: async name => {
+      if (name === 'zsh') return '/bin/zsh'
+      if (name === 'python3') return '/usr/bin/python3'
+      if (name === 'git') return '/usr/bin/git'
+      return null
+    },
+    execFile: fakeExec
+  })
+  const res1 = await setup1.handle({ action: 'check' })
+  assert.equal(res1.ok, true)
+  assert.equal(res1.setup.state, 'tools-missing')
+  assert.equal(res1.setup.installed, false)
+  assert.equal(res1.setup.blockedTools, true)
+  const pyTool = res1.setup.tools.find(item => item.id === 'python3')
+  const gitTool = res1.setup.tools.find(item => item.id === 'git')
+  const claudeTool = res1.setup.tools.find(item => item.id === 'claude')
+  const codexTool = res1.setup.tools.find(item => item.id === 'codex')
+  const skillTool = res1.setup.tools.find(item => item.id === 'orchestration')
+  assert.equal(pyTool.ok, false)
+  assert.equal(pyTool.xcodeInstall, true)
+  assert.equal(gitTool.ok, false)
+  assert.equal(gitTool.xcodeInstall, true)
+  assert.equal(claudeTool.ok, false)
+  assert.equal(codexTool.ok, false)
+  assert.equal(skillTool.ok, false)
+  assert.match(skillTool.command, /orca skills install --skill orchestration --skill orca-cli/)
+  assert.equal(calls.some(c => c[0] === '/usr/bin/python3'), false, 'placeholder python3 must never be executed')
+  assert.equal(calls.some(c => c[0] === '/usr/bin/git'), false, 'placeholder git must never be executed')
+  await assert.rejects(readFile(marker), { code: 'ENOENT' })
+  await assert.rejects(readFile(installRan), { code: 'ENOENT' })
+
+  // Case 2: zsh missing on an installed copy -> install.sh still never starts.
+  await mkdir(join(home, '.local/bin'), { recursive: true })
+  await makeToolBin(join(home, '.local/bin'), 'mergecraft', '#!/bin/zsh\nexit 0\n')
+  const setup2 = createSetup({
+    packageRoot: pkg,
+    home,
+    platform: 'darwin',
+    env: cleanEnv(home, [fakeBin]),
+    findExecutable: async () => null,
+    execFile: fakeExec
+  })
+  const res2 = await setup2.handle({ action: 'check' })
+  assert.equal(res2.setup.state, 'tools-missing')
+  assert.equal(res2.setup.installed, true)
+  assert.equal(res2.setup.blockedTools, true)
+  assert.equal(res2.setup.tools.find(item => item.id === 'zsh').ok, false)
+  await assert.rejects(readFile(installRan), { code: 'ENOENT' })
+})
+
+test('S1: absent xcode-select lets Python and Git run their version checks', async t => {
+  const { createSetup } = await import('../plugins/mergecraft-tracker/setup.mjs')
+  const home = await makeTempHome(t)
+  const executables = { zsh: '/bin/zsh', python3: '/usr/bin/python3', git: '/usr/bin/git' }
+  const setup = createSetup({
+    home,
+    platform: 'darwin',
+    env: cleanEnv(home, ['/usr/bin', '/bin']),
+    findExecutable: async name => executables[name] ?? null,
+    execFile: async (cmd, args) => {
+      if (cmd === '/usr/bin/xcode-select') {
+        throw Object.assign(new Error('spawn /usr/bin/xcode-select ENOENT'), { code: 'ENOENT' })
+      }
+      if (cmd === '/bin/zsh' && args.includes('--dry-run')) return { stdout: '{"state":"missing"}' }
+      assert.ok(Object.values(executables).includes(cmd))
+      assert.deepEqual(args, ['--version'])
+      return { stdout: 'version' }
+    }
+  })
+  const preview = await setup.check()
+  assert.equal(preview.state, 'missing')
+  for (const id of ['python3', 'git']) {
+    const tool = preview.tools.find(item => item.id === id)
+    assert.equal(tool.ok, true)
+    assert.equal(tool.xcodeInstall, false)
+  }
+})
+
+test('S2: installer results map to page states including missing VERSION, kept skill, dead link, and terminal interruptions', async t => {
+  const { createSetup } = await import('../plugins/mergecraft-tracker/setup.mjs')
+  const pkg = await exportPackage(t, 'ASS3M S2 Package')
+  const sysPath = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
+
+  // 1. Update with no VERSION file + kept personal skill.
+  const h1 = await makeTempHome(t)
+  await mkdir(join(h1, '.claude/skills/tdd'), { recursive: true })
+  await writeFile(join(h1, '.claude/skills/tdd/SKILL.md'), 'personal tdd\n')
+  const s1 = createSetup({ packageRoot: pkg, home: h1, platform: 'darwin', env: cleanEnv(h1, sysPath) })
+  const preview1 = await s1.handle({ action: 'check' })
+  assert.equal(preview1.setup.state, 'missing')
+  assert.deepEqual(preview1.setup.kept, [join(h1, '.claude/skills/tdd')])
+  const inst1 = await s1.handle({ action: 'install', previewId: preview1.setup.previewId })
+  assert.equal(inst1.ok, true)
+  assert.equal(inst1.setup.state, 'ready')
+  assert.equal(inst1.setup.installedVersion, '0.5.0')
+  // Simulate an older copy install without VERSION file and an older script.
+  await rm(join(h1, '.orca/mergecraft/VERSION'))
+  const upd1 = await s1.handle({ action: 'check' })
+  assert.equal(upd1.setup.state, 'update')
+  assert.equal(upd1.setup.installedVersion, null)
+
+  // 2. Linked install (live and dead checkout).
+  const h2 = await makeTempHome(t)
+  const linkedCo = await exportPackage(t, 'linked-co-s2')
+  await execFileAsync('/bin/zsh', [join(linkedCo, 'install.sh')], { env: cleanEnv(h2, sysPath) })
+  const s2 = createSetup({ packageRoot: pkg, home: h2, platform: 'darwin', env: cleanEnv(h2, sysPath) })
+  const linkedRes = await s2.handle({ action: 'check' })
+  assert.equal(linkedRes.setup.state, 'linked')
+  assert.equal(linkedRes.setup.deadLinks.length, 0)
+  assert.ok(linkedRes.setup.checkout.includes('linked-co-s2'))
+  await rm(linkedCo, { recursive: true, force: true })
+  const deadRes = await s2.handle({ action: 'check' })
+  assert.equal(deadRes.setup.state, 'linked')
+  assert.ok(deadRes.setup.deadLinks.length > 0)
+
+  // 3. Interrupted terminal commands use the package only when safe to resume there.
+  const h3 = await makeTempHome(t)
+  await mkdir(join(h3, '.mergecraft-install/tmp1'), { recursive: true })
+  const pendingBase = { name: '.agents/mergecraft', run: '20261225120000-' + 'a'.repeat(32), work: 'tmp1', before: null, after: [1, 2, 'b'.repeat(64)] }
+  await writeFile(join(h3, '.mergecraft-install/state.json'), JSON.stringify({
+    version: 3, owned: {}, backups: {}, restored: {}, pending: { ...pendingBase, args: [] }
+  }))
+  const s3 = createSetup({ packageRoot: pkg, home: h3, platform: 'darwin', env: cleanEnv(h3, sysPath) })
+  const intLink = await s3.handle({ action: 'check' })
+  assert.equal(intLink.setup.state, 'interrupted-terminal')
+  assert.equal(intLink.setup.fromCheckout, true)
+  assert.equal(intLink.setup.resumeCommand, './install.sh')
+  assert.equal(intLink.setup.resumeCommand.includes(pkg), false)
+
+  const backupId = '20261225120002-' + 'b'.repeat(32)
+  for (const args of [['--copy'], ['--uninstall'], ['--restore', backupId], ['--replace-instructions', '--copy']]) {
+    await writeFile(join(h3, '.mergecraft-install/state.json'), JSON.stringify({
+      version: 3, owned: {}, backups: {}, restored: {}, pending: { ...pendingBase, args }
+    }))
+    const { setup } = await s3.handle({ action: 'check' })
+    assert.equal(setup.state, 'interrupted-terminal')
+    assert.equal(setup.fromCheckout, false, args.join(' '))
+    assert.equal(setup.resumeCommand, `'${pkg}/install.sh' ${args.join(' ')}`)
+  }
+
+  // 4. A guide conflict stays blocked, with or without the installed command.
+  await writeFile(join(h1, '.agents/mergecraft/lead.md'), 'user guide\n')
+  for (const installed of [true, false]) {
+    if (!installed) await rm(join(h1, '.local/bin/mergecraft'))
+    const { setup } = await s1.handle({ action: 'check' })
+    assert.equal(setup.state, 'blocked')
+    assert.equal(setup.installed, installed)
+    assert.match(setup.error, /\.agents\/mergecraft/)
+  }
+
+  // 5. Non-macOS platform returns unsupported.
+  const sLinux = createSetup({ packageRoot: pkg, home: h1, platform: 'linux', env: cleanEnv(h1, sysPath) })
+  const linuxRes = await sLinux.handle({ action: 'check' })
+  assert.equal(linuxRes.setup.state, 'unsupported')
+})
+
+test('S2: New remains available for installed copies when Setup is blocked or tools are missing', async t => {
+  const pkg = await exportPackage(t, 'pkg-s2-view')
+  await writeFile(join(pkg, 'package.json'), '{"type":"module"}')
+  const { isSetupBlocking } = await import(pathToFileURL(join(pkg, 'plugins/mergecraft-tracker/setup-page.js')))
+  for (const state of ['blocked', 'tools-missing']) {
+    assert.equal(isSetupBlocking({ state, installed: false }), true, state)
+    assert.equal(isSetupBlocking({ state, installed: true }), false, state)
+  }
+})
+
+test('S3: check never writes; invalid and stale input are refused; New and Setup share the worker lock', async t => {
+  const { createSetup } = await import('../plugins/mergecraft-tracker/setup.mjs')
+  const { default: activate, deactivate } = await import('../plugins/mergecraft-tracker/worker.mjs')
+  const pkg1 = await exportPackage(t, 'pkg-s3-a')
+  const pkg2 = await exportPackage(t, 'pkg-s3-b')
+  const home = await makeTempHome(t)
+  const sysPath = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
+  const setup1 = createSetup({ packageRoot: pkg1, home, platform: 'darwin', env: cleanEnv(home, sysPath) })
+
+  // check never writes.
+  const p1 = await setup1.handle({ action: 'check' })
+  assert.equal(p1.setup.state, 'missing')
+  assert.deepEqual(await readdir(home), [])
+
+  // Unknown input refused.
+  assert.equal((await setup1.handle({ action: 'bogus' })).ok, false)
+  assert.equal((await setup1.handle({ action: 'install', previewId: p1.setup.previewId, extra: 1 })).ok, false)
+  assert.equal((await setup1.handle({ action: 'remove', previewId: p1.setup.previewId })).ok, false)
+
+  // Stale preview ID after HOME changes (same version).
+  await mkdir(join(home, '.claude/skills/tdd'), { recursive: true })
+  await writeFile(join(home, '.claude/skills/tdd/SKILL.md'), 'changed home\n')
+  const staleHome = await setup1.handle({ action: 'install', previewId: p1.setup.previewId })
+  assert.equal(staleHome.ok, false)
+  assert.equal(staleHome.stale, true)
+  assert.ok(staleHome.setup.previewId !== p1.setup.previewId)
+
+  // Stale preview ID after package path changes (same version).
+  const p2 = await setup1.handle({ action: 'check' })
+  const setup2 = createSetup({ packageRoot: pkg2, home, platform: 'darwin', env: cleanEnv(home, sysPath) })
+  const stalePkg = await setup2.handle({ action: 'install', previewId: p2.setup.previewId })
+  assert.equal(stalePkg.ok, false)
+  assert.equal(stalePkg.stale, true)
+
+  // Hold New at the host boundary through the real worker's handlers.
+  const repo = await makeTempHome(t, 's3-repo-')
+  execFileSync('git', ['init', '-q', '-b', 'main', repo])
+  execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init', '--allow-empty'])
+  const storage = new Map()
+  const handlers = new Map()
+  const projects = { projects: [{ id: 'p1', name: 'r', kind: 'git', hostId: 'local', path: repo }] }
+  let holdProjects
+  const orca = {
+    host: {
+      call: async (method, params) => {
+        if (method === 'project.list') return holdProjects || projects
+        if (method === 'workspace.list') return { workspaces: [], truncated: false }
+        if (method === 'storage.get') return { value: storage.get(params.key) ?? null }
+        if (method === 'storage.set') { storage.set(params.key, params.value); return { ok: true } }
+        if (method === 'storage.delete') { storage.delete(params.key); return { ok: true } }
+        return {}
+      }
+    },
+    panels: { handle: (name, fn) => handlers.set(name, fn), post() {} },
+    commands: { register() {} },
+    events: { on() {} },
+    log() {}
+  }
+  const spawnEnoent = async () => {
+    throw Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT', syscall: 'spawn mergecraft' })
+  }
+  const previousEnv = process.env
+  process.env = cleanEnv(home, sysPath)
+  t.after(() => {
+    deactivate()
+    process.env = previousEnv
+  })
+  await activate(orca, async () => {}, spawnEnoent)
+  const newAction = handlers.get('tracker.action')
+  const setupAction = handlers.get('tracker.setup')
+  const newInput = { kind: 'new', projectId: 'p1', name: 'AND-99-test', base: '' }
+  const { setup: beforeInstall } = await setupAction({ action: 'check' })
+  const installInput = { action: 'install', previewId: beforeInstall.previewId }
+  let releaseProjects
+  holdProjects = new Promise(resolve => { releaseProjects = resolve })
+  const pendingNew = newAction(newInput)
+  let busySetup
+  try {
+    busySetup = await setupAction(installInput)
+  } finally {
+    holdProjects = null
+    releaseProjects(projects)
+  }
+  const missingRes = await pendingNew
+  assert.equal(busySetup.ok, false)
+  assert.match(busySetup.message, /already in progress/i)
+  assert.equal(missingRes.ok, false)
+  assert.equal(missingRes.missingRuntime, true)
+
+  // Hold Setup while it checks a preview, including on platforms where it cannot install.
+  const pendingInstall = setupAction({ ...installInput, previewId: 'stale' })
+  const busyNew = await newAction(newInput)
+  const staleInstall = await pendingInstall
+  assert.equal(busyNew.ok, false)
+  assert.match(busyNew.message, /already in progress/i)
+  assert.equal(staleInstall.stale, true)
+
+  // With the command installed, ENOENT represents a missing cwd/project folder instead.
+  await mkdir(join(home, '.local/bin'), { recursive: true })
+  await makeToolBin(join(home, '.local/bin'), 'mergecraft', '#!/bin/zsh\nexit 0\n')
+  const cwdMissingRes = await newAction({ ...newInput, name: 'AND-98-test' })
+  assert.equal(cwdMissingRes.ok, false)
+  assert.equal(cwdMissingRes.missingRuntime, undefined)
+})
+
+test('S4: from an exported package in a path with spaces, check, install, then ass3m new with a stub orca', async t => {
+  const { createSetup } = await import('../plugins/mergecraft-tracker/setup.mjs')
+  const pkg = await exportPackage(t, 'Orca Plugins With Spaces')
+  const home = await makeTempHome(t, 'ass3m home ')
+  const repo = await makeTempHome(t, 'ass3m-repo-')
+  const wt = join(repo, '.worktree-first')
+  execFileSync('git', ['init', '-q', '-b', 'main', repo])
+  execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'init', '--allow-empty'])
+  execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '-b', 'first', wt])
+  const stubBin = await makeTempHome(t, 'stub-orca-')
+  const orcaLog = join(stubBin, 'orca.log')
+  await makeToolBin(stubBin, 'orca', `#!/bin/sh
+echo "$@" >> ${JSON.stringify(orcaLog)}
+if [ "$1" = worktree ] && [ "$2" = create ]; then
+  printf '{"ok":true,"result":{"worktree":{"path":%s}}}\n' ${JSON.stringify(JSON.stringify(wt))}
+elif [ "$1" = terminal ] && [ "$2" = create ]; then
+  printf '{"ok":true,"result":{"handle":"term-lead"}}\n'
+elif [ "$1" = terminal ] && [ "$2" = split ]; then
+  printf '{"ok":true,"result":{"handle":"term-builder"}}\n'
+elif [ "$1" = plugin ] && [ "$2" = list ]; then
+  printf '{"ok":true,"result":{"plugins":[{"pluginKey":"andiez02dev.mergecraft-tracker","status":"running","needsReconsent":false}]}}\n'
+else
+  printf '{"ok":true}\n'
+fi
+`)
+  const env = cleanEnv(home, [join(home, '.local/bin'), stubBin, '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'])
+  const setup = createSetup({ packageRoot: pkg, home, platform: 'darwin', env })
+  const pre = await setup.handle({ action: 'check' })
+  assert.equal(pre.setup.state, 'missing')
+  const inst = await setup.handle({ action: 'install', previewId: pre.setup.previewId })
+  assert.equal(inst.ok, true, inst.message)
+  assert.equal(inst.setup.state, 'ready')
+  assert.deepEqual(inst.missingRoles, [])
+  const { stdout } = await execFileAsync(join(home, '.local/bin/ass3m'), ['new', 'first', '-r', repo], { cwd: repo, env })
+  assert.match(stdout, /tracker=plugin/)
+  const logged = await readFile(orcaLog, 'utf8')
+  assert.ok(logged.includes('--append-system-prompt-file') && logged.includes('.agents/mergecraft/lead.md'), logged)
+})
+
+test('S5: timed-out install leads to Resume setup; timed-out Remove leads to Finish removing', async t => {
+  const { createSetup } = await import('../plugins/mergecraft-tracker/setup.mjs')
+  const pkg = await exportPackage(t, 'pkg-s5')
+  const home = await makeTempHome(t)
+  const sysPath = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
+
+  // Pause the installer after it saves a pending entry, within the process the worker times out.
+  const scriptPath = join(pkg, 'install.sh')
+  const original = await readFile(scriptPath, 'utf8')
+  const point = "        finish(state['pending'])\n    if action"
+  assert.equal(original.split(point).length, 2)
+  await writeFile(scriptPath, original.replace(point,
+    "        if name == os.environ.get('SLOW_ENTRY'):\n            import time\n            time.sleep(30)\n" + point))
+  const makeSetup = (entry) => createSetup({
+    packageRoot: pkg, home, platform: 'darwin',
+    env: cleanEnv(home, sysPath, entry ? { SLOW_ENTRY: entry } : {}),
+    timeoutMs: 2500
+  })
+  const setup = makeSetup()
+  const slowInstall = makeSetup('.agents/mergecraft')
+  const beforeInstall = await slowInstall.check()
+  const stoppedInstall = await slowInstall.handle({ action: 'install', previewId: beforeInstall.previewId })
+  assert.equal(stoppedInstall.ok, false)
+  assert.equal(stoppedInstall.setup.state, 'interrupted-install')
+  const resumed = await setup.handle({ action: 'resume', previewId: stoppedInstall.setup.previewId })
+  assert.equal(resumed.ok, true, resumed.message)
+  assert.equal(resumed.setup.state, 'ready')
+
+  const slowRemove = makeSetup('.orca/mergecraft')
+  const beforeRemove = await slowRemove.check()
+  const stoppedRemove = await slowRemove.handle({ action: 'remove', previewId: beforeRemove.previewId, confirmed: true })
+  assert.equal(stoppedRemove.ok, false)
+  assert.equal(stoppedRemove.removed, false)
+  assert.equal(stoppedRemove.setup.state, 'interrupted-remove')
+  await assert.rejects(lstat(join(home, '.local/bin/ass3m')), { code: 'ENOENT' })
+  const finished = await setup.handle({ action: 'remove', previewId: stoppedRemove.setup.previewId, confirmed: true })
+  assert.equal(finished.ok, true, finished.message)
+  assert.equal(finished.setup.state, 'missing')
+  assert.equal(stoppedInstall.message, 'Setup stopped before it finished.')
+  assert.equal(stoppedRemove.message, 'Remove stopped before it finished.')
+})
+
+test('S6: Remove saves custom models.conf, reports kept edited skill, handles backup failure, and role check ignores worker git config', async t => {
+  const { createSetup } = await import('../plugins/mergecraft-tracker/setup.mjs')
+  const pkg = await exportPackage(t, 'pkg-s6')
+  const sysPath = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
+
+  // 1. Role check ignores a git config override in the worker's folder (packageRoot).
+  const hRole = await makeTempHome(t)
+  execFileSync('git', ['init', '-q', '-b', 'main', pkg])
+  execFileSync('git', ['-C', pkg, 'config', '--local', 'mergecraft.tester', 'claude/local-override/high'])
+  const sRole = createSetup({ packageRoot: pkg, home: hRole, platform: 'darwin', env: cleanEnv(hRole, sysPath) })
+  const preRole = await sRole.handle({ action: 'check' })
+  await sRole.handle({ action: 'install', previewId: preRole.setup.previewId })
+  // Remove TESTER_* from live models.conf and trigger an update so post-install role check runs.
+  const liveModels = (await readFile(join(hRole, '.orca/mergecraft/models.conf'), 'utf8'))
+    .split('\n').filter(line => !line.startsWith('TESTER_')).join('\n')
+  await writeFile(join(hRole, '.orca/mergecraft/models.conf'), liveModels)
+  await writeFile(join(pkg, 'mergecraft/track.sh'), (await readFile(join(pkg, 'mergecraft/track.sh'), 'utf8')) + '\n# bump\n')
+  const preUpd = await sRole.handle({ action: 'check' })
+  assert.equal(preUpd.setup.state, 'update')
+  const updRes = await sRole.handle({ action: 'install', previewId: preUpd.setup.previewId })
+  assert.equal(updRes.ok, true)
+  assert.ok(updRes.missingRoles.some(r => r.role === 'tester' && r.lines.some(l => l.startsWith('TESTER_AGENT='))), updRes.missingRoles)
+
+  // 2. Remove with custom models.conf + edited skill -> saves models.conf, lists kept skill.
+  const hRem = await makeTempHome(t)
+  const sRem = createSetup({ packageRoot: pkg, home: hRem, platform: 'darwin', env: cleanEnv(hRem, sysPath) })
+  const pRem = await sRem.handle({ action: 'check' })
+  await sRem.handle({ action: 'install', previewId: pRem.setup.previewId })
+  await writeFile(join(hRem, '.orca/mergecraft/models.conf'), (await readFile(join(hRem, '.orca/mergecraft/models.conf'), 'utf8')) + '\n# custom s6\n')
+  await writeFile(join(hRem, '.agents/skills/tdd/SKILL.md'), 'edited tdd skill\n')
+  await rm(join(hRem, '.claude/skills/tdd'), { recursive: true })
+  const readyRem = await sRem.handle({ action: 'check' })
+  const remRes = await sRem.handle({ action: 'remove', previewId: readyRem.setup.previewId, confirmed: true })
+  assert.equal(remRes.removed, true)
+  assert.ok(remRes.savedModelsPath && (await readFile(remRes.savedModelsPath, 'utf8')).includes('# custom s6'))
+  assert.deepEqual(remRes.keptFiles, [join(hRem, '.agents/skills/tdd')])
+
+  // 3. When saving models.conf fails (read-only backups dir), Remove says nothing was removed.
+  const hFail = await makeTempHome(t)
+  const sFail = createSetup({ packageRoot: pkg, home: hFail, platform: 'darwin', env: cleanEnv(hFail, sysPath) })
+  const pFail = await sFail.handle({ action: 'check' })
+  await sFail.handle({ action: 'install', previewId: pFail.setup.previewId })
+  await writeFile(join(hFail, '.orca/mergecraft/models.conf'), '# custom fail\n')
+  await mkdir(join(hFail, '.mergecraft-backups'), { mode: 0o500 })
+  try {
+    const readyFail = await sFail.handle({ action: 'check' })
+    const failRes = await sFail.handle({ action: 'remove', previewId: readyFail.setup.previewId, confirmed: true })
+    assert.equal(failRes.ok, false, JSON.stringify(failRes))
+    assert.equal(failRes.removed, false, JSON.stringify(failRes))
+    assert.match(failRes.message, /nothing was removed/i)
+  } finally {
+    await chmod(join(hFail, '.mergecraft-backups'), 0o700)
+  }
+})

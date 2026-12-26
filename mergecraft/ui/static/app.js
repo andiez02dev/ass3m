@@ -1422,7 +1422,7 @@ function renderDoctorView(data) {
   const pluginBodyHtml = `
     <div class="diag-list">
       <div class="diag-row">
-        <code>${escapeHtml(plug.id || 'local.mergecraft-tracker')}</code>
+        <code>${escapeHtml(plug.id || 'mergecraft-tracker')}</code>
         <span class="badge status-badge ${pluginRunning || plug.valid ? 'badge-success' : 'badge-warn'}">${escapeHtml(plugStatus)}</span>
       </div>
       <div class="diag-row">

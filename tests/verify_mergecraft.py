@@ -400,17 +400,18 @@ else: sys.exit(9)
     fenv['MERGECRAFT_NEW_PATH'] = str(linked)
     r, calls, _ = mergecraft_cmd(['new', 'FNX-5'], repo)
     assert r.returncode == 0 and calls[0][:2] == ['worktree', 'create'] and value(calls[1], '--worktree') == 'path:' + str(linked), (r.stderr, calls)
-    for state in ['idle', 'running', 'disabled', 'pending', 'errored', 'invalid']:
-        plugin = {'pluginKey': 'local.mergecraft-tracker', 'status': state, 'needsReconsent': False}
-        fenv['MERGECRAFT_PLUGINS'] = json.dumps({'ok': True, 'result': {'plugins': [plugin]}})
-        for command in [['new', 'FNX-5'], ['open', str(linked)]]:
-            r, calls, _ = mergecraft_cmd(command, repo)
-            assert r.returncode == 0, r.stderr
-            splits = [value(c, '--direction') for c in calls if c[:2] == ['terminal', 'split']]
-            assert splits == (['vertical'] if state in ('running', 'idle') else ['vertical', 'horizontal']), (state, splits)
-            assert not any('--focus' in c for c in calls)
-            if state in ('running', 'idle'):
-                assert (linked / '.flow').is_dir()
+    for plugin_key in ['local.mergecraft-tracker', 'andiez02dev.mergecraft-tracker']:
+        for state in ['idle', 'running', 'disabled', 'pending', 'errored', 'invalid']:
+            plugin = {'pluginKey': plugin_key, 'status': state, 'needsReconsent': False}
+            fenv['MERGECRAFT_PLUGINS'] = json.dumps({'ok': True, 'result': {'plugins': [plugin]}})
+            for command in [['new', 'FNX-5'], ['open', str(linked)]]:
+                r, calls, _ = mergecraft_cmd(command, repo)
+                assert r.returncode == 0, r.stderr
+                splits = [value(c, '--direction') for c in calls if c[:2] == ['terminal', 'split']]
+                assert splits == (['vertical'] if state in ('running', 'idle') else ['vertical', 'horizontal']), (plugin_key, state, splits)
+                assert not any('--focus' in c for c in calls)
+                if state in ('running', 'idle'):
+                    assert (linked / '.flow').is_dir()
     logical_root, logical_nongit = sandbox / 'linked-alias', sandbox / 'nongit-alias'
     logical_root.symlink_to(linked)
     logical_nongit.symlink_to(wt_path)
@@ -1477,6 +1478,26 @@ def interrupt(event, args):
                 and list(home.glob('.mergecraft-backups/*/.orca/mergecraft'))
                 and not list(home.glob('.mergecraft-install/*/new'))):
             os._exit(71)
+    stop_entry = os.environ.get('STOP_ENTRY')
+    if stop_entry and event in ('ctypes.dlopen', 'os.rename'):
+        import json
+        receipt = home / '.mergecraft-install/state.json'
+        if receipt.is_file():
+            pending = json.loads(receipt.read_bytes()).get('pending')
+            if pending and pending['name'] == stop_entry:
+                stage = os.environ.get('STOP_STAGE', 'moved')
+                work = home / '.mergecraft-install' / pending['work']
+                staged = work / 'new'
+                is_uninstall = '--uninstall' in pending.get('args', [])
+                outgoing = (work / 'previous') if is_uninstall else (home / '.mergecraft-backups' / pending['run'] / stop_entry)
+                if stage == 'staged' and event == 'ctypes.dlopen' and (os.path.lexists(staged) or is_uninstall) and not os.path.lexists(outgoing):
+                    os._exit(71)
+                if stage == 'moved' and os.path.lexists(outgoing) and (
+                        (event == 'ctypes.dlopen' and os.path.lexists(staged))
+                        or (is_uninstall and event == 'os.rename')):
+                    os._exit(71)
+                if stage == 'published' and event == 'os.rename' and not os.path.lexists(staged) and (pending.get('before') is None or os.path.lexists(outgoing)):
+                    os._exit(71)
     stop = os.environ.get('STOP_CANONICAL')
     if stop:
         if event == 'ctypes.dlopen' and stop == 'staged':
@@ -1673,6 +1694,373 @@ exec(sys.stdin.read())
         assert backup.read_text() == original and backup.stat().st_ino == backup_inode
     print('PASS: interrupted restore verifies the staged original before moving the live successor')
 
+    # I1: terminal --copy upgrade interrupted midway through guides or runtime, retried from a newer package.
+    v1_pkg, v2_pkg, v3_pkg = sandbox / 'pkg-v1', sandbox / 'pkg-v2', sandbox / 'pkg-v3'
+    for pkg, tag in [(v1_pkg, 'v1'), (v2_pkg, 'v2'), (v3_pkg, 'v3')]:
+        shutil.copytree(REPO, pkg, symlinks=True, ignore=shutil.ignore_patterns('.git', '.flow'))
+        (pkg / 'agents/mergecraft/lead.md').write_text((pkg / 'agents/mergecraft/lead.md').read_text() + f'\n<!-- {tag} -->\n')
+        (pkg / 'mergecraft/track.sh').write_text((pkg / 'mergecraft/track.sh').read_text() + f'\n# {tag}\n')
+        (pkg / 'skills/tdd/SKILL.md').write_text((pkg / 'skills/tdd/SKILL.md').read_text() + f'\n<!-- {tag} -->\n')
+    for target in ('.agents/mergecraft', '.orca/mergecraft'):
+        h = fresh_install_home()
+        assert run_install(h, '--copy', checkout=v1_pkg).returncode == 0
+        stopped = run_install(h, '--copy', checkout=v2_pkg, extra_env={**audit, 'STOP_ENTRY': target, 'STOP_STAGE': 'moved'})
+        assert stopped.returncode == 71, (target, stopped)
+        resumed = run_install(h, '--copy', checkout=v3_pkg)
+        assert resumed.returncode == 0, (target, resumed.stderr)
+        assert json.loads((h / '.mergecraft-install/state.json').read_bytes())['pending'] is None
+        assert '<!-- v3 -->' in (h / '.agents/mergecraft/lead.md').read_text()
+        assert '# v3' in (h / '.orca/mergecraft/track.sh').read_text()
+        saved = list(h.glob(f'.mergecraft-backups/*/{target}'))
+        assert len(saved) == 2, (target, saved)
+        check_file = 'lead.md' if target == '.agents/mergecraft' else 'track.sh'
+        markers = {(p / check_file).read_text().splitlines()[-1] for p in saved}
+        assert markers == ({'<!-- v1 -->', '<!-- v2 -->'} if target == '.agents/mergecraft' else {'# v1', '# v2'}), (target, markers)
+    # I2: terminal --copy first install interrupted before/after ass3m link, retried from a newer package.
+    for stage in ('staged', 'published'):
+        h = fresh_install_home()
+        stopped = run_install(h, '--copy', checkout=v1_pkg, extra_env={**audit, 'STOP_ENTRY': '.local/bin/ass3m', 'STOP_STAGE': stage})
+        assert stopped.returncode == 71, (stage, stopped)
+        resumed = run_install(h, '--copy', checkout=v2_pkg)
+        assert resumed.returncode == 0, (stage, resumed.stderr)
+        assert json.loads((h / '.mergecraft-install/state.json').read_bytes())['pending'] is None
+        assert (h / '.local/bin/ass3m').is_symlink()
+        assert '<!-- v2 -->' in (h / '.agents/mergecraft/lead.md').read_text()
+        assert '# v2' in (h / '.orca/mergecraft/track.sh').read_text()
+    print('PASS: I1/I2 interrupted terminal --copy runs recover from a newer package')
+
+    # I3–I14: plugin mode (--copy --plugin, --copy --plugin --dry-run, --uninstall --plugin).
+    def dry_json(home, checkout=REPO):
+        r = run_install(home, '--copy', '--plugin', '--dry-run', checkout=checkout)
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout.strip().splitlines()[-1]), r
+
+    def tree_snapshot(root):
+        snap = {}
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            for name in [*dirnames, *sorted(filenames)]:
+                p = Path(dirpath) / name
+                st = p.lstat()
+                rel = p.relative_to(root).as_posix()
+                data = None
+                if stat.S_ISLNK(st.st_mode):
+                    data = os.readlink(p)
+                elif stat.S_ISREG(st.st_mode) and st.st_mode & stat.S_IRUSR:
+                    data = p.read_bytes()
+                snap[rel] = (st.st_mode, st.st_ino, st.st_mtime_ns, data)
+        return snap
+
+    # I3: empty HOME dry-run missing + no writes; install creates no global instructions; next dry-run ready.
+    h3 = fresh_install_home()
+    j3, _ = dry_json(h3)
+    assert j3['state'] == 'missing' and j3['changes'] and not list(h3.iterdir()), j3
+    r3 = run_install(h3, '--copy', '--plugin')
+    assert r3.returncode == 0, r3.stderr
+    for inst in ('.agents/AGENTS.md', '.claude/CLAUDE.md', '.codex/AGENTS.md'):
+        assert not os.path.lexists(h3 / inst), inst
+    j3_after, _ = dry_json(h3)
+    assert j3_after['state'] == 'ready' and not j3_after['changes'], j3_after
+
+    # I4: personal skill and edited ASS3M skill stay byte-for-byte; exit 0; path printed.
+    h4 = fresh_install_home()
+    personal_skill = h4 / '.claude/skills/tdd'
+    personal_skill.mkdir(parents=True)
+    (personal_skill / 'SKILL.md').write_text('personal tdd\n')
+    r4 = run_install(h4, '--copy', '--plugin')
+    assert r4.returncode == 0 and str(personal_skill) in r4.stdout, (r4.stdout, r4.stderr)
+    assert (personal_skill / 'SKILL.md').read_text() == 'personal tdd\n'
+    edited_skill = h4 / '.agents/skills/tdd/SKILL.md'
+    edited_skill.write_text('user edited ass3m tdd\n')
+    r4b = run_install(h4, '--copy', '--plugin', checkout=v2_pkg)
+    assert r4b.returncode == 0 and str(edited_skill.parent) in r4b.stdout, (r4b.stdout, r4b.stderr)
+    assert edited_skill.read_text() == 'user edited ass3m tdd\n'
+    assert (personal_skill / 'SKILL.md').read_text() == 'personal tdd\n'
+
+    # I5: edited models.conf kept across same package and upgrade with new defaults + changed script.
+    h5 = fresh_install_home()
+    assert run_install(h5, '--copy', '--plugin', checkout=v1_pkg).returncode == 0
+    custom_models = (h5 / '.orca/mergecraft/models.conf').read_text() + '\n# custom user edit\n'
+    (h5 / '.orca/mergecraft/models.conf').write_text(custom_models)
+    j5_same, _ = dry_json(h5, checkout=v1_pkg)
+    assert j5_same['state'] == 'ready', j5_same
+    assert run_install(h5, '--copy', '--plugin', checkout=v1_pkg).returncode == 0
+    assert (h5 / '.orca/mergecraft/models.conf').read_text() == custom_models
+    v2_models_pkg = sandbox / 'pkg-v2-models'
+    shutil.copytree(v2_pkg, v2_models_pkg, symlinks=True)
+    (v2_models_pkg / 'mergecraft/models.conf').write_text((v2_models_pkg / 'mergecraft/models.conf').read_text() + '\n# new default\n')
+    assert run_install(h5, '--copy', '--plugin', checkout=v2_models_pkg).returncode == 0
+    assert (h5 / '.orca/mergecraft/models.conf').read_text() == custom_models
+    assert '# v2' in (h5 / '.orca/mergecraft/track.sh').read_text()
+    assert dry_json(h5, checkout=v2_models_pkg)[0]['state'] == 'ready'
+
+    # I6: another file in runtime edited -> whole folder backed up before upgrade.
+    h6 = fresh_install_home()
+    assert run_install(h6, '--copy', '--plugin', checkout=v1_pkg).returncode == 0
+    (h6 / '.orca/mergecraft/track.sh').write_text('# user hacked track.sh\n')
+    assert run_install(h6, '--copy', '--plugin', checkout=v2_pkg).returncode == 0
+    assert '# v2' in (h6 / '.orca/mergecraft/track.sh').read_text()
+    b6 = list(h6.glob('.mergecraft-backups/*/.orca/mergecraft/track.sh'))
+    assert any(p.read_text() == '# user hacked track.sh\n' for p in b6), b6
+
+    # I7: terminal --copy first, plugin mode leaves changed AGENTS.md untouched, terminal --copy updates it.
+    h7 = fresh_install_home()
+    assert run_install(h7, '--copy', checkout=v1_pkg).returncode == 0
+    orig_agents = (h7 / '.agents/AGENTS.md').read_text()
+    v2_agents_pkg = sandbox / 'pkg-v2-agents'
+    shutil.copytree(v2_pkg, v2_agents_pkg, symlinks=True)
+    (v2_agents_pkg / 'agents/AGENTS.md').write_text(orig_agents + '\n<!-- v2 agents -->\n')
+    assert run_install(h7, '--copy', '--plugin', checkout=v2_agents_pkg).returncode == 0
+    assert (h7 / '.agents/AGENTS.md').read_text() == orig_agents
+    assert run_install(h7, '--copy', checkout=v2_agents_pkg).returncode == 0
+    assert '<!-- v2 agents -->' in (h7 / '.agents/AGENTS.md').read_text()
+
+    # I8: dry-run during interruption for plugin install, plugin Remove, terminal copy, terminal linked install.
+    for label, setup_args, stop_args, stop_entry, stop_stage, want_args in [
+        ('plugin-install', None, ['--copy', '--plugin'], '.agents/mergecraft', 'staged', ['--copy', '--plugin']),
+        ('plugin-remove', ['--copy', '--plugin'], ['--uninstall', '--plugin'], '.agents/mergecraft', 'moved', ['--uninstall', '--plugin']),
+        ('term-copy', None, ['--copy'], '.agents/mergecraft', 'staged', ['--copy']),
+        ('term-link', None, [], '.local/bin/ass3m', 'staged', []),
+    ]:
+        h8 = fresh_install_home()
+        if setup_args is not None:
+            assert run_install(h8, *setup_args, checkout=v1_pkg).returncode == 0
+        st = run_install(h8, *stop_args, checkout=v1_pkg, extra_env={**audit, 'STOP_ENTRY': stop_entry, 'STOP_STAGE': stop_stage})
+        assert st.returncode == 71, (label, st)
+        before_snap = tree_snapshot(h8)
+        j8, _ = dry_json(h8, checkout=v2_pkg)
+        assert j8 == {'state': 'interrupted', 'pendingArgs': want_args}, (label, j8)
+        assert tree_snapshot(h8) == before_snap, f'{label}: dry-run mutated HOME'
+
+    # I9: linked install -> dry-run reports linked with all links; install/remove refuse; dead checkout reports exists: False.
+    h9 = fresh_install_home()
+    link_co = sandbox / 'linked-co-i9'
+    shutil.copytree(v1_pkg, link_co, symlinks=True)
+    assert run_install(h9, checkout=link_co).returncode == 0
+    j9, _ = dry_json(h9)
+    assert j9['state'] == 'linked' and len(j9['links']) == 3 and all(l['exists'] for l in j9['links']), j9
+    assert run_install(h9, '--copy', '--plugin').returncode == 1
+    assert run_install(h9, '--uninstall', '--plugin').returncode == 1
+    assert all((h9 / d).is_symlink() for d in ('.local/bin/mergecraft', '.orca/mergecraft', '.agents/mergecraft'))
+    shutil.rmtree(link_co)
+    j9_dead, _ = dry_json(h9)
+    assert j9_dead['state'] == 'linked' and all(not l['exists'] for l in j9_dead['links']), j9_dead
+
+    # I10: models.conf missing -> backup & complete; models.conf unreadable or runtime regular file -> exit 1, unchanged, nothing pending.
+    h10a = fresh_install_home()
+    assert run_install(h10a, '--copy', '--plugin', checkout=v1_pkg).returncode == 0
+    (h10a / '.orca/mergecraft/models.conf').unlink()
+    assert run_install(h10a, '--copy', '--plugin', checkout=v2_pkg).returncode == 0
+    assert (h10a / '.orca/mergecraft/models.conf').is_file()
+    assert json.loads((h10a / '.mergecraft-install/state.json').read_bytes())['pending'] is None
+    assert list(h10a.glob('.mergecraft-backups/*/.orca/mergecraft'))
+
+    h10b = fresh_install_home()
+    assert run_install(h10b, '--copy', '--plugin', checkout=v1_pkg).returncode == 0
+    models10b = h10b / '.orca/mergecraft/models.conf'
+    bytes10b = models10b.read_bytes()
+    models10b.chmod(0)
+    try:
+        before10b = tree_snapshot(h10b)
+        r10b = run_install(h10b, '--copy', '--plugin', checkout=v2_pkg)
+        assert r10b.returncode == 1 and 'models.conf' in r10b.stderr, r10b
+        assert json.loads((h10b / '.mergecraft-install/state.json').read_bytes())['pending'] is None
+        assert tree_snapshot(h10b) == before10b
+    finally:
+        models10b.chmod(0o644)
+    assert models10b.read_bytes() == bytes10b
+
+    h10c = fresh_install_home()
+    (h10c / '.orca').mkdir()
+    (h10c / '.orca/mergecraft').write_text('plain file\n')
+    before10c = tree_snapshot(h10c)
+    r10c = run_install(h10c, '--copy', '--plugin', checkout=v2_pkg)
+    assert r10c.returncode == 1 and '.orca/mergecraft' in r10c.stderr, r10c
+    assert (h10c / '.orca/mergecraft').read_text() == 'plain file\n'
+    assert not os.path.lexists(h10c / '.mergecraft-install')
+    assert tree_snapshot(h10c) == before10c
+
+    # I11: plugin-mode interruption recovery matrix (parallelised to stay well under 60s).
+    from concurrent.futures import ThreadPoolExecutor
+    def run_i11_case(case):
+        mode, entry, stage, mutation = case
+        h = fresh_install_home()
+        custom_mc = (v1_pkg / 'mergecraft/models.conf').read_text() + '\n# i11 custom\n'
+        if mode == 'upgrade':
+            assert run_install(h, '--copy', '--plugin', checkout=v1_pkg).returncode == 0
+            (h / '.orca/mergecraft/models.conf').write_text(custom_mc)
+            st = run_install(h, '--copy', '--plugin', checkout=v2_pkg,
+                             extra_env={**audit, 'STOP_ENTRY': entry, 'STOP_STAGE': stage})
+        else:
+            st = run_install(h, '--copy', '--plugin', checkout=v1_pkg,
+                             extra_env={**audit, 'STOP_ENTRY': entry, 'STOP_STAGE': stage})
+        assert st.returncode == 71, (case, st.returncode, st.stderr)
+        live = h / entry
+        mc = h / '.orca/mergecraft/models.conf'
+        marker = f'user-mutation-{mode}-{entry}-{stage}-{mutation}'
+        wrote_marker = False
+        edited_models = mutation == 'edit-models' and mc.is_file()
+        if mutation == 'edit-models':
+            if edited_models:
+                custom_mc = mc.read_text() + f'\n# {marker}\n'
+                mc.write_text(custom_mc)
+        elif mutation == 'edit-entry':
+            if live.is_dir() and not live.is_symlink():
+                (live / 'user-edit.txt').write_text(marker)
+                wrote_marker = True
+            elif live.is_symlink():
+                live.unlink()
+                live.write_text(marker)
+                wrote_marker = True
+        elif mutation == 'delete':
+            if os.path.lexists(live):
+                shutil.rmtree(live) if live.is_dir() and not live.is_symlink() else live.unlink()
+        elif mutation == 'occupy':
+            if os.path.lexists(live):
+                shutil.rmtree(live) if live.is_dir() and not live.is_symlink() else live.unlink()
+            live.parent.mkdir(parents=True, exist_ok=True)
+            live.write_text(marker)
+            wrote_marker = True
+        res = run_install(h, '--copy', '--plugin', checkout=v3_pkg)
+        state_data = json.loads((h / '.mergecraft-install/state.json').read_bytes())
+        assert state_data['pending'] is None, (case, state_data['pending'], res.stderr)
+        if mutation in ('none', 'edit-models'):
+            assert res.returncode == 0, (case, res.returncode, res.stderr)
+            assert '<!-- v3 -->' in (h / '.agents/mergecraft/lead.md').read_text(), case
+            assert '# v3' in (h / '.orca/mergecraft/track.sh').read_text(), case
+            if mode == 'upgrade' or edited_models:
+                assert mc.read_text() == custom_mc, case
+        else:
+            if res.returncode != 0:
+                assert entry in res.stderr or str(live) in res.stderr, (case, res.stderr)
+            if wrote_marker:
+                # User's bytes must be live or preserved in a backup.
+                in_live = (live.is_file() and not live.is_symlink() and live.read_text() == marker) or (
+                    live.is_dir() and not live.is_symlink() and (live / 'user-edit.txt').is_file()
+                    and (live / 'user-edit.txt').read_text() == marker)
+                in_backup = any(
+                    (p.is_file() and not p.is_symlink() and p.read_text() == marker) or
+                    (p.is_dir() and not p.is_symlink() and (p / 'user-edit.txt').is_file() and (p / 'user-edit.txt').read_text() == marker)
+                    for p in h.glob(f'.mergecraft-backups/*/{entry}'))
+                assert in_live or in_backup, (case, 'user bytes lost')
+        # The user can delete the sole copy while the old runtime is still live.
+        user_deleted_models = entry == '.orca/mergecraft' and stage == 'staged' and mutation in ('delete', 'occupy')
+        if mode == 'upgrade' and not user_deleted_models:
+            candidates = [mc, *h.glob('.mergecraft-backups/*/.orca/mergecraft/models.conf')]
+            assert any(p.is_file() and p.read_text() == custom_mc for p in candidates), (case, 'model settings lost')
+        return case
+
+    i11_cases = []
+    for mode in ('first', 'upgrade'):
+        for entry in ('.orca/mergecraft', '.agents/mergecraft', '.agents/skills/tdd', '.local/bin/ass3m'):
+            if mode == 'upgrade' and entry == '.local/bin/ass3m':
+                continue
+            stages = ('staged', 'published') if mode == 'first' else ('staged', 'moved', 'published')
+            for stage in stages:
+                for mutation in ('none', 'edit-models', 'edit-entry', 'delete', 'occupy'):
+                    if mutation == 'edit-models' and mode == 'first' and entry == '.orca/mergecraft' and stage == 'staged':
+                        continue
+                    i11_cases.append((mode, entry, stage, mutation))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for _ in pool.map(run_i11_case, i11_cases):
+            pass
+
+    # I12: empty or tmp*-only ~/.mergecraft-install counts as no state in plugin mode; any other file refuses.
+    for variant in ('empty', 'tmp-only', 'stray'):
+        h12 = fresh_install_home()
+        priv = h12 / '.mergecraft-install'
+        priv.mkdir(mode=0o700)
+        if variant == 'tmp-only':
+            (priv / 'tmp123abc').mkdir()
+        elif variant == 'stray':
+            (priv / 'keep.txt').write_text('do not touch\n')
+        r12 = run_install(h12, '--copy', '--plugin', checkout=v1_pkg)
+        if variant == 'stray':
+            assert r12.returncode == 1 and (priv / 'keep.txt').read_text() == 'do not touch\n', r12
+        else:
+            assert r12.returncode == 0, (variant, r12.stderr)
+
+    # I13: --uninstall --plugin rules.
+    for after_upgrade in (False, True):
+        h13 = fresh_install_home()
+        assert run_install(h13, '--copy', '--plugin', checkout=v1_pkg).returncode == 0
+        custom13 = (h13 / '.orca/mergecraft/models.conf').read_text() + '\n# saved on remove\n'
+        (h13 / '.orca/mergecraft/models.conf').write_text(custom13)
+        pkg13 = v2_pkg if after_upgrade else v1_pkg
+        if after_upgrade:
+            assert run_install(h13, '--copy', '--plugin', checkout=v2_pkg).returncode == 0
+        r13 = run_install(h13, '--uninstall', '--plugin', checkout=pkg13)
+        assert r13.returncode == 0, (after_upgrade, r13.stderr)
+        assert not os.path.lexists(h13 / '.orca/mergecraft')
+        saved_models = [p for p in h13.glob('.mergecraft-backups/*/models.conf') if p.read_text() == custom13]
+        assert len(saved_models) == 1 and str(saved_models[0]) in r13.stdout, (after_upgrade, saved_models, r13.stdout)
+    # Default models.conf -> no models.conf backup copy.
+    h13_def = fresh_install_home()
+    assert run_install(h13_def, '--copy', '--plugin', checkout=v1_pkg).returncode == 0
+    assert run_install(h13_def, '--uninstall', '--plugin', checkout=v1_pkg).returncode == 0
+    assert not list(h13_def.glob('.mergecraft-backups/*/models.conf'))
+    # Another runtime file edited -> folder kept, exit 1.
+    h13_ed = fresh_install_home()
+    assert run_install(h13_ed, '--copy', '--plugin', checkout=v1_pkg).returncode == 0
+    (h13_ed / '.orca/mergecraft/track.sh').write_text('# edited\n')
+    r13_ed = run_install(h13_ed, '--uninstall', '--plugin', checkout=v1_pkg)
+    assert r13_ed.returncode == 1 and (h13_ed / '.orca/mergecraft/track.sh').read_text() == '# edited\n'
+    # Backup folder is a link or not writable -> exit 1, HOME unchanged.
+    for bad_bk in ('symlink', 'ro'):
+        h13_bk = fresh_install_home()
+        assert run_install(h13_bk, '--copy', '--plugin', checkout=v1_pkg).returncode == 0
+        (h13_bk / '.orca/mergecraft/models.conf').write_text('# custom\n')
+        bk = h13_bk / '.mergecraft-backups'
+        if bad_bk == 'symlink':
+            target = sandbox / 'bk-target-i13'
+            target.mkdir(exist_ok=True)
+            bk.symlink_to(target)
+        else:
+            bk.mkdir(mode=0o500)
+        try:
+            before13 = tree_snapshot(h13_bk)
+            r13_bk = run_install(h13_bk, '--uninstall', '--plugin', checkout=v1_pkg)
+            assert r13_bk.returncode == 1 and (h13_bk / '.orca/mergecraft').is_dir() and (h13_bk / '.local/bin/ass3m').is_symlink(), (bad_bk, r13_bk)
+            assert tree_snapshot(h13_bk) == before13, bad_bk
+        finally:
+            if bad_bk == 'ro':
+                bk.chmod(0o700)
+    # Instruction files from an earlier terminal --copy are kept by --uninstall --plugin.
+    h13_inst = fresh_install_home()
+    assert run_install(h13_inst, '--copy', checkout=v1_pkg).returncode == 0
+    r13_inst = run_install(h13_inst, '--uninstall', '--plugin', checkout=v1_pkg)
+    assert r13_inst.returncode == 0, r13_inst.stderr
+    for inst in ('.agents/AGENTS.md', '.claude/CLAUDE.md', '.codex/AGENTS.md'):
+        assert os.path.lexists(h13_inst / inst), inst
+    # Stopped --uninstall --plugin before and after moving each kind of entry -> one retry finishes.
+    skills = ('diagnosing-bugs', 'scoped-verify', 'tdd', 'verification-before-completion')
+    skill_paths = [f'{folder}/skills/{skill}' for folder in ('.agents', '.claude') for skill in skills]
+    for entry in ('.local/bin/ass3m', '.orca/mergecraft', '.agents/mergecraft', '.agents/skills/tdd'):
+        for stage in ('staged', 'moved'):
+            h13_stop = fresh_install_home()
+            assert run_install(h13_stop, '--copy', '--plugin', checkout=v1_pkg).returncode == 0
+            st = run_install(h13_stop, '--uninstall', '--plugin', checkout=v1_pkg,
+                             extra_env={**audit, 'STOP_ENTRY': entry, 'STOP_STAGE': stage})
+            assert st.returncode == 71, (entry, stage, st)
+            res = run_install(h13_stop, '--uninstall', '--plugin', checkout=v1_pkg)
+            assert res.returncode == 0, (entry, stage, res.stderr)
+            assert json.loads((h13_stop / '.mergecraft-install/state.json').read_bytes())['pending'] is None
+            for removed in ('.local/bin/ass3m', '.local/bin/mergecraft', '.orca/mergecraft', '.agents/mergecraft', *skill_paths):
+                assert not os.path.lexists(h13_stop / removed), (entry, stage, removed)
+
+    # I14: models.conf is a link -> after upgrade it is the same link and its target is unchanged.
+    h14 = fresh_install_home()
+    assert run_install(h14, '--copy', '--plugin', checkout=v1_pkg).returncode == 0
+    ext_models = h14 / 'my-models.conf'
+    ext_models.write_text((v1_pkg / 'mergecraft/models.conf').read_text() + '\n# linked models\n')
+    (h14 / '.orca/mergecraft/models.conf').unlink()
+    (h14 / '.orca/mergecraft/models.conf').symlink_to(ext_models)
+    assert run_install(h14, '--copy', '--plugin', checkout=v2_pkg).returncode == 0
+    assert (h14 / '.orca/mergecraft/models.conf').is_symlink()
+    assert os.readlink(h14 / '.orca/mergecraft/models.conf') == str(ext_models)
+    assert '# linked models' in ext_models.read_text()
+    print(f'PASS: I3–I14 plugin mode install, preview, recovery ({len(i11_cases)} matrix cases) and remove')
+
     for args, want in [(('--help',), 0), (('-h',), 0), (('--stauts',), 1), (('--copy', 'extra'), 1), (('',), 1)]:
         install_home = fresh_install_home()
         r = run_install(install_home, *args)
@@ -1796,8 +2184,10 @@ assert set(re.findall(r'mergecraft/([\w.-]+\.md)', agents)) == {'commit-policy.m
 docs = [REPO / 'README.md', REPO / 'README.vi.md', *sorted((REPO / 'agents').rglob('*.md'))]
 texts = {d.relative_to(REPO).as_posix(): d.read_text() for d in docs}
 installed = {'~/.agents/mergecraft/': REPO / 'agents/mergecraft', '~/.orca/mergecraft/': ROOT}
-stray = sorted(p.name for p in ROOT.iterdir() if p.suffix != '.sh' and p.name not in ('models.conf', 'ui'))
+stray = sorted(p.name for p in ROOT.iterdir() if p.suffix != '.sh' and p.name not in ('models.conf', 'ui', 'VERSION'))
 assert not stray, ('mergecraft/ is installed whole: only runtime files belong there', stray)
+manifest_version = json.loads((REPO / 'orca-plugin.json').read_text())['version']
+assert (ROOT / 'VERSION').read_text().strip() == manifest_version, 'mergecraft/VERSION must match orca-plugin.json version'
 ui_dir = ROOT / 'ui'
 assert ui_dir.is_dir() and not ui_dir.is_symlink(), 'mergecraft/ui/ must be a runtime directory'
 ui_stray = sorted(
@@ -1807,6 +2197,21 @@ ui_stray = sorted(
         and p != ui_dir / 'static/mergecraft-logo.svg')
 )
 assert not ui_stray, ('mergecraft/ui/ holds only runtime web assets', ui_stray)
+# Package hygiene: tracked files cannot be symlinks, submodules, or under .flow/ (Orca inspect refuses symlinks).
+git_ls = subprocess.run(['git', '-C', str(REPO), 'ls-files', '--stage'], capture_output=True, text=True)
+if git_ls.returncode == 0:
+    bad_entries = []
+    for line in git_ls.stdout.splitlines():
+        meta, path = line.split('\t', 1)
+        mode = meta.split()[0]
+        if mode in ('120000', '160000') or path == '.flow' or path.startswith('.flow/'):
+            bad_entries.append((mode, path))
+    assert not bad_entries, ('tracked files must not be symlinks, submodules or under .flow/', bad_entries)
+else:
+    # Fallback when .git is unavailable (e.g. archive/sandbox): check working tree for symlinks.
+    symlinks = [p.relative_to(REPO).as_posix() for p in REPO.rglob('*')
+                if not p.relative_to(REPO).parts[0] in ('.git', '.flow') and p.is_symlink()]
+    assert not symlinks, ('repo files must not be symlinks', symlinks)
 for name, text in texts.items():
     for prefix, name_ref in re.findall(r'(~/\.agents/mergecraft/|~/\.orca/mergecraft/)([\w.-]+)', text):
         assert (installed[prefix] / name_ref).exists(), (name, prefix + name_ref)

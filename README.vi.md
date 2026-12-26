@@ -151,7 +151,16 @@ Bấm **ASS3M** trên thanh trạng thái hoặc chọn **Open ASS3M Tracker** t
 
 **Needs you** vẫn hiển thị khi bạn thu gọn dự án hoặc ticket. Yêu cầu Owner của plan thuộc nhánh khác hoặc có thông tin định danh mơ hồ chỉ hiển thị để đọc. Nếu không truy cập được checkout, Tracker giữ lại yêu cầu Owner gần nhất đang chờ cho đến khi checkout trở lại hoặc được xác nhận đã bị xóa hay thay thế. Thanh trạng thái chỉ đếm các task đọc được và đang cần bạn xử lý. Dòng **Nested path** chỉ hiển thị thông tin nhận diện workspace và các agent đang mở.
 
-**Nâng cấp từ plugin ở thanh bên?** Tracker nay mở trong một tab trình chỉnh sửa. Từ bản checkout đã cập nhật, chạy `orca plugin dev reload plugins/mergecraft-tracker --json`. Xem lại thông tin về tab mới và phê duyệt dấu vân tay mới nếu Orca yêu cầu.
+**Cài đặt ASS3M trực tiếp từ plugin Orca (macOS):** Sau khi cài plugin và mở **ASS3M Tracker**, trang **Setup** hiển thị phiên bản, danh sách đường dẫn sẽ sao chép vào thư mục người dùng, các skill cá nhân được giữ lại và công cụ còn thiếu; không có tệp nào được ghi trước khi bạn bấm **Set up ASS3M**. Chế độ Setup sao chép tệp (không liên kết vào thư mục plugin của Orca), không tạo hoặc sửa `AGENTS.md` / `CLAUDE.md` toàn cục, giữ nguyên skill trùng tên của bạn và giữ `models.conf` khi nâng cấp. Nếu quá trình bị gián đoạn, lần mở sau sẽ hiện **Resume setup** (hoặc **Finish removing**). Hãy bấm **Setup** ở chân trang → **Remove ASS3M** **trước** khi gỡ plugin khỏi Orca (Orca không chạy dọn dẹp khi gỡ plugin; nếu đã gỡ rồi, hãy cài lại plugin rồi bấm **Remove ASS3M**). Các thiết lập `models.conf` đã chỉnh được sao lưu vào `~/.mergecraft-backups` trước khi xóa; các tệp chỉ dẫn toàn cục từ lần cài bằng terminal trước đó vẫn được giữ (dùng `./install.sh --uninstall` nếu muốn xóa). Giới hạn: Setup trong plugin hiện hỗ trợ macOS và repo Git cục bộ; nếu đặt `CLAUDE_CONFIG_DIR` tùy chỉnh, hãy tự thêm skill vào thư mục đó.
+
+**Nâng cấp từ bản checkout cũ có manifest trong `plugins/mergecraft-tracker`?** Từ bản checkout bạn giữ lâu dài (không dùng worktree đang sửa vì mọi thay đổi trong checkout nạp dev có thể tải lại plugin), chạy một lần:
+
+```sh
+orca plugin dev unload plugins/mergecraft-tracker --json
+orca plugin dev load . --json
+```
+
+Phê duyệt dấu vân tay mới nếu Orca yêu cầu. Nếu cả bản dev và bản cài đặt cùng bật, thanh trạng thái sẽ hiện hai mục — hãy tắt một bản trong Settings → Plugins.
 
 Khi bản checkout chính của repo có tệp `.flow/plan.md` an toàn trên một nhánh có tên, Tracker hiển thị nhãn **Primary checkout** cho bản đó và **Layout** vẫn chỉ dùng được với worktree liên kết.
 
@@ -184,10 +193,12 @@ for f in install.sh bin/ass3m bin/mergecraft mergecraft/*.sh agents/mergecraft/e
 python3 tests/verify_mergecraft.py
 node --test tests/tracker.test.mjs
 node --test tests/agents.test.mjs
+node --test tests/setup.test.mjs
 node --test tests/ui.test.mjs
 node --test tests/e2e-harness.test.mjs
-orca plugin validate plugins/mergecraft-tracker
-orca plugin check plugins/mergecraft-tracker
+orca plugin validate .
+orca plugin check .
+orca plugin inspect . --json
 ```
 
 Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả lập Orca và các agent. Các bài kiểm tra worker, trạng thái agent của Tracker và giao diện Web (`ass3m ui`) dùng bộ chạy test tích hợp của Node (riêng bài kiểm tra worker và Web UI tạo thêm repo Git tạm). Các bước kiểm tra manifest và plugin dùng CLI Orca và có thể chạy mà không cần mở ứng dụng. Để kiểm tra tích hợp IDE, tài khoản và điều phối agent, cần chạy riêng một vòng build và review thực tế.
@@ -228,7 +239,7 @@ Lệnh gỡ giữ lại các bản chép đã sửa, các mục từ bản cài 
 
 Để gỡ Tracker, thực hiện các bước sau.
 
-1. Gỡ plugin bằng `orca plugin dev unload local.mergecraft-tracker --json`.
+1. Gỡ bản plugin dev bằng `orca plugin dev unload local.mergecraft-tracker --json` (hoặc gỡ bản đã cài trong Orca Settings → Plugins / `orca plugin uninstall <publisher>.mergecraft-tracker --json`).
 2. Nếu đã mở tab Tracker, xóa dự án thư mục **ASS3M** trong Orca.
 3. Xóa thư mục `<state>/mergecraft/ASS3M` do plugin tạo, gồm `.gitignore` và tệp rỗng `ASS3M Tracker`. Thư mục trạng thái là `$XDG_STATE_HOME` nếu biến này chứa đường dẫn tuyệt đối, hoặc `$HOME/.local/state` trong các trường hợp còn lại.
 

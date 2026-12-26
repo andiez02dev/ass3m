@@ -306,3 +306,25 @@ button.group:focus-visible { outline-offset: -2px; }
   .needrow.inert .what { grid-column: 2 / -1; }
   .needrow.inert small { grid-column: 2 / -1; }
 }
+
+.setup-card { border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px); background: var(--card); padding: 16px 18px; display: grid; gap: 10px; }
+.setup-details { border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); }
+.setup-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.setup-title { margin: 0; font-size: 15px; font-weight: 650; }
+.setup-sub { margin: 0 0 4px; font-size: 12px; font-weight: 650; text-transform: uppercase; letter-spacing: .05em; color: var(--muted-fg); }
+.setup-card p { margin: 0; }
+.setup-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.setup-list .mono, .setup-block .mono { overflow-wrap: anywhere; }
+.setup-list, .setup-block { min-width: 0; }
+.setup-block { display: grid; gap: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.setup-tool.bad { color: var(--bad); }
+.setup-tool.warn { color: var(--warn); }
+.setup-code { margin: 0; padding: 8px 10px; border-radius: 6px; background: var(--muted); border: 1px solid var(--border); overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+.setup-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding-top: 4px; }
+.setup-notice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border: 1px solid color-mix(in srgb, var(--primary) 45%, var(--border)); background: color-mix(in srgb, var(--primary) 10%, var(--bg)); border-radius: var(--radius); padding: 9px 12px; }
+.setup-notice-body { flex: 1 1 220px; min-width: 0; }
+.setup-confirm { border: 1px solid color-mix(in srgb, var(--bad) 45%, var(--border)); background: color-mix(in srgb, var(--bad) 10%, var(--bg)); border-radius: var(--radius); padding: 10px 12px; display: grid; gap: 8px; }
+.setup-link { color: var(--primary); text-decoration: underline; }
+.setup-footer { display: inline-flex; align-items: center; gap: 6px; }
+.btn.danger { background: var(--bad); border-color: var(--bad); color: #fff; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }

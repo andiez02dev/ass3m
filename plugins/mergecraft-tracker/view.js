@@ -1,4 +1,5 @@
 import { UI_ICONS } from './icons.mjs'
+import { isSetupBlocking } from './setup-page.js'
 import { element, icon, renderTracker } from './tracker-page.js'
 import { renderTask } from './task-page.js'
 import { relativeTime } from './stages.mjs'
@@ -13,7 +14,11 @@ document.querySelector('#brand').prepend(icon(UI_ICONS.logo, 17))
 pageTitle.prepend(icon(UI_ICONS.list))
 refreshButton.append(icon(UI_ICONS.refresh))
 
-const state = { collapsed: new Set(), snapshot: null, scope: null, draft: null, projects: [], projectsLoading: false, pending: false }
+const state = {
+  collapsed: new Set(), snapshot: null, scope: null, draft: null, projects: [],
+  projectsLoading: false, pending: false, setup: null, setupDetailsOpen: false,
+  confirmRemove: false, setupResult: null
+}
 let latestRequest = 0
 let updatedAt
 let renderedTask
@@ -57,7 +62,13 @@ function render() {
       }
       disconnectDiagram = disconnect
     } else {
-      tracker.replaceChildren(renderTracker(state, { render, run, openNew, refresh }))
+      tracker.replaceChildren(renderTracker(state, {
+        render, run, openNew, refresh, checkSetup, setupAction, announce,
+        openSetupDetails: () => { state.setupDetailsOpen = true; state.confirmRemove = false; render() },
+        closeSetupDetails: () => { state.setupDetailsOpen = false; state.confirmRemove = false; render() },
+        promptRemove: () => { state.confirmRemove = true; render() },
+        cancelRemove: () => { state.confirmRemove = false; render() }
+      }))
     }
   } else {
     tracker.replaceChildren(element('p', 'notice', 'Loading tasks…'))
@@ -98,7 +109,69 @@ async function refresh(force = false) {
   }
 }
 
+async function checkSetup() {
+  try {
+    const result = await orca.plugin.request('tracker.setup', { action: 'check' }, { timeoutMs: 30000 })
+    if (result?.ok && result.setup) {
+      state.setup = result.setup
+      render()
+    }
+  } catch {
+    // keep existing view if setup probe fails
+  }
+}
+
+async function setupAction(action, extra = {}) {
+  if (state.pending || !state.setup?.previewId) return
+  state.pending = true
+  status.textContent = action === 'remove' ? 'Removing ASS3M…' : 'Setting up ASS3M…'
+  const savedOnInterruptedRemove = state.setup.state === 'interrupted-remove' ? state.setupResult?.savedModelsPath : null
+  try {
+    const result = await orca.plugin.request('tracker.setup', {
+      action, previewId: state.setup.previewId, ...extra
+    }, { timeoutMs: 120000 })
+    if (result?.setup) state.setup = result.setup
+    state.confirmRemove = false
+    if (action === 'remove' || result?.missingRoles?.length) {
+      state.setupResult = {
+        savedModelsPath: result?.savedModelsPath || savedOnInterruptedRemove || null,
+        keptFiles: result?.keptFiles || [],
+        removed: Boolean(result?.removed),
+        updateBeforeRemove: Boolean(result?.updateBeforeRemove),
+        missingRoles: result?.missingRoles || []
+      }
+    } else if (result?.ok) {
+      state.setupResult = null
+    }
+    if (result?.ok) {
+      announce('', 'neutral')
+      status.textContent = result.message || ''
+      state.setupDetailsOpen = Boolean(state.setupResult?.missingRoles?.length)
+      render()
+      if (action !== 'remove' && state.setup?.state === 'ready') {
+        tracker.querySelector('[data-focus-key="new"]')?.focus()
+      }
+    } else {
+      status.textContent = ''
+      announce(result?.message || 'Setup action did not complete.', result?.tone || 'danger')
+      render()
+    }
+  } catch {
+    status.textContent = ''
+    announce('Setup did not finish. Press Check again to inspect or resume.', 'danger')
+    await checkSetup()
+  } finally {
+    state.pending = false
+  }
+}
+
 async function openNew() {
+  if (isSetupBlocking(state.setup)) {
+    state.draft = null
+    render()
+    tracker.querySelector('[data-focus-key^="setup-"]')?.focus()
+    return
+  }
   const draft = { projectId: '', name: '', base: '' }
   state.draft = draft
   state.projects = []
@@ -136,6 +209,12 @@ async function run(method, input) {
       status.textContent = ''
       announce(result.message || '', result.tone || 'danger')
     }
+    if (result.missingRuntime) {
+      state.draft = null
+      await checkSetup()
+      tracker.querySelector('[data-focus-key^="setup-"]')?.focus()
+      return
+    }
     if (method === 'tracker.task') {
       if (result.ok) await refresh()
       else tracker.querySelector('[role="tab"][aria-selected="true"]')?.focus()
@@ -157,3 +236,4 @@ refreshButton.addEventListener('click', () => void refresh(true))
 orca.plugin.on('tracker.changed', () => void refresh())
 void orca.document.get().catch(() => {})
 void refresh()
+void checkSetup()

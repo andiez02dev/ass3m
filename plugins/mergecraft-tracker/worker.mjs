@@ -4,6 +4,7 @@ import { flowFiles, gitFacts, latestReview, planBody, planBinding, planFacts, pr
 import { createRepoInventory } from './repos.mjs'
 import { classify } from './checkout.mjs'
 import { actionTarget, registerActions, trackedCheckout } from './actions.mjs'
+import { registerSetup } from './setup.mjs'
 import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from './agents.mjs'
 import { bandOf, ownerItems, stageFor } from './stages.mjs'
 import { openTab, runOrca, tabFolder } from './tab.mjs'
@@ -495,7 +496,9 @@ export default async function activate(orca, runCli = runOrca, runMergecraft) {
 
   const available = workspaceId => !staleTask({ workspaceId }) &&
     snapshot.rows.some(row => row.id === workspaceId && !row.limited)
-  registerActions(orca, runMergecraft, available, { staleTask, checkoutFor: id => publishedRoots.get(id) })
+  const actionLock = { busy: false }
+  registerActions(orca, runMergecraft, available, { staleTask, checkoutFor: id => publishedRoots.get(id), lock: actionLock })
+  registerSetup(orca, { lock: actionLock })
   orca.commands.register('tracker.open', async () => {
     showTracker()
     try {
