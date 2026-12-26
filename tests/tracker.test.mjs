@@ -124,10 +124,10 @@ for (const [header, ticket] of [
 test('the shared editor link is created once, ignored by Git, and opened by exact argv', async t => {
   const { ensureTabFile, openTab, pluginKey } = await import('../plugins/mergecraft-tracker/tab.mjs')
   const hash = 'a'.repeat(64)
-  assert.equal(pluginKey(new URL('file:///Users/dev/mergecraft/plugins/mergecraft-tracker/tab.mjs').href), 'local.mergecraft-tracker')
-  assert.equal(pluginKey(new URL(`file:///Users/dev/Library/Application%20Support/orca/plugins/local.mergecraft-tracker/${hash}/plugins/mergecraft-tracker/tab.mjs`).href), 'local.mergecraft-tracker')
-  assert.equal(pluginKey(new URL(`file:///Users/dev/Library/Application%20Support/orca/plugins/andiez02dev.mergecraft-tracker/${hash}/plugins/mergecraft-tracker/tab.mjs`).href), 'andiez02dev.mergecraft-tracker')
-  assert.equal(pluginKey(new URL('file:///Users/dev/Library/Application%20Support/orca/plugins/andiez02dev.mergecraft-tracker/not-a-hash/plugins/mergecraft-tracker/tab.mjs').href), 'local.mergecraft-tracker')
+  assert.equal(pluginKey(new URL('file:///Users/dev/mergecraft/plugins/mergecraft-tracker/tab.mjs').href), 'local.ass3m')
+  assert.equal(pluginKey(new URL(`file:///Users/dev/Library/Application%20Support/orca/plugins/local.ass3m/${hash}/plugins/mergecraft-tracker/tab.mjs`).href), 'local.ass3m')
+  assert.equal(pluginKey(new URL(`file:///Users/dev/Library/Application%20Support/orca/plugins/andiez02dev.ass3m/${hash}/plugins/mergecraft-tracker/tab.mjs`).href), 'andiez02dev.ass3m')
+  assert.equal(pluginKey(new URL('file:///Users/dev/Library/Application%20Support/orca/plugins/andiez02dev.ass3m/not-a-hash/plugins/mergecraft-tracker/tab.mjs').href), 'local.ass3m')
   const repo = await realpath(await mkdtemp(join(tmpdir(), 'ass3m tab ')))
   t.after(() => rm(repo, { recursive: true, force: true }))
   const home = join(repo, 'test home')
@@ -138,10 +138,10 @@ test('the shared editor link is created once, ignored by Git, and opened by exac
   const ignore = join(file, '../.gitignore')
   const calls = []
   const stub = async args => { calls.push(args) }
-  await Promise.all([openTab(stub, env), openTab(stub, env, 'andiez02dev.mergecraft-tracker')])
+  await Promise.all([openTab(stub, env), openTab(stub, env, 'andiez02dev.ass3m')])
   assert.deepEqual(calls, [
-    ['plugin', 'open', 'local.mergecraft-tracker', '--editor', file, '--environment', 'local', '--json'],
-    ['plugin', 'open', 'andiez02dev.mergecraft-tracker', '--editor', file, '--environment', 'local', '--json']
+    ['plugin', 'open', 'local.ass3m', '--editor', file, '--environment', 'local', '--json'],
+    ['plugin', 'open', 'andiez02dev.ass3m', '--editor', file, '--environment', 'local', '--json']
   ])
   assert.equal(await ensureTabFile(env), file)
   assert.equal(await readFile(file, 'utf8'), '')
@@ -211,7 +211,7 @@ test('the status bar and sole Tracker palette command share the isolated editor 
   assert.equal(requests.has('tracker.openTab'), false)
   assert.equal(await commands.get(opener)(), undefined)
   assert.deepEqual(calls, [[
-    'plugin', 'open', 'local.mergecraft-tracker', '--editor', join(home, '.local/state/mergecraft/ASS3M/ASS3M Tracker'),
+    'plugin', 'open', 'local.ass3m', '--editor', join(home, '.local/state/mergecraft/ASS3M/ASS3M Tracker'),
     '--environment', 'local', '--json'
   ]])
   fail = true
@@ -467,7 +467,7 @@ test('one phase per local worktree, including selection from a second layout', a
     process.env.ORCA_CLI_COMMAND = cli
     await openTracker()
     assert.deepEqual((await readFile(cli + '.args', 'utf8')).trim().split('\n'),
-      ['plugin', 'open', 'local.mergecraft-tracker', '--editor', join(await realpath(tabPath), 'ASS3M Tracker'), '--environment', 'local', '--json'])
+      ['plugin', 'open', 'local.ass3m', '--editor', join(await realpath(tabPath), 'ASS3M Tracker'), '--environment', 'local', '--json'])
   } finally {
     if (original === undefined) delete process.env.ORCA_CLI_COMMAND
     else process.env.ORCA_CLI_COMMAND = original

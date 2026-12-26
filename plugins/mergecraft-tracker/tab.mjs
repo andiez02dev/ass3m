@@ -12,10 +12,10 @@ export function pluginKey(moduleUrl = import.meta.url) {
   const hash = basename(root)
   const key = basename(dirname(root))
   const parent = basename(dirname(dirname(root)))
-  if (parent === 'plugins' && /^[0-9a-f]{64}$/.test(hash) && /^[^./\\]+\.mergecraft-tracker$/.test(key)) {
+  if (parent === 'plugins' && /^[0-9a-f]{64}$/.test(hash) && /^[^./\\]+\.ass3m$/.test(key)) {
     return key
   }
-  return 'local.mergecraft-tracker'
+  return 'local.ass3m'
 }
 
 export function runOrca(args) {

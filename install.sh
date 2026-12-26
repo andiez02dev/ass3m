@@ -20,7 +20,7 @@ import unicodedata
 
 repo = Path(sys.argv[1])
 args = sys.argv[2:]
-usage = 'Usage: install.sh [[--copy] [--replace-instructions] | --copy --plugin [--dry-run] | --status | --uninstall [--plugin] | --restore <backup-id> | -h | --help]'
+usage = 'Usage: install.sh [[--copy] [--replace-instructions] | --copy --plugin [--dry-run] | --status | --uninstall [--plugin [--dry-run]] | --restore <backup-id> | -h | --help]'
 if args in (['-h'], ['--help']):
     print(usage)
     sys.exit()
@@ -28,7 +28,7 @@ run_pattern = r'[0-9]{14}-[0-9a-f]{32}'
 legacy_pattern = r'[0-9]{14}-[A-Za-z0-9]{6}'
 if len(args) == 2 and args[0] == '--restore' and re.fullmatch(run_pattern + '|' + legacy_pattern, args[1]):
     action = 'restore'
-elif args in (['--uninstall'], ['--uninstall', '--plugin'], ['--status']):
+elif args in (['--uninstall'], ['--uninstall', '--plugin'], ['--uninstall', '--plugin', '--dry-run'], ['--status']):
     action = args[0][2:]
 elif args in (['--copy', '--plugin'], ['--copy', '--plugin', '--dry-run']) or \
         len(args) == len(set(args)) and set(args) <= {'--copy', '--replace-instructions'}:

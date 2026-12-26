@@ -151,7 +151,11 @@ Bấm **ASS3M** trên thanh trạng thái hoặc chọn **Open ASS3M Tracker** t
 
 **Needs you** vẫn hiển thị khi bạn thu gọn dự án hoặc ticket. Yêu cầu Owner của plan thuộc nhánh khác hoặc có thông tin định danh mơ hồ chỉ hiển thị để đọc. Nếu không truy cập được checkout, Tracker giữ lại yêu cầu Owner gần nhất đang chờ cho đến khi checkout trở lại hoặc được xác nhận đã bị xóa hay thay thế. Thanh trạng thái chỉ đếm các task đọc được và đang cần bạn xử lý. Dòng **Nested path** chỉ hiển thị thông tin nhận diện workspace và các agent đang mở.
 
-**Cài đặt ASS3M trực tiếp từ plugin Orca (macOS):** Sau khi cài plugin và mở **ASS3M Tracker**, trang **Setup** hiển thị phiên bản, danh sách đường dẫn sẽ sao chép vào thư mục người dùng, các skill cá nhân được giữ lại và công cụ còn thiếu; không có tệp nào được ghi trước khi bạn bấm **Set up ASS3M**. Chế độ Setup sao chép tệp (không liên kết vào thư mục plugin của Orca), không tạo hoặc sửa `AGENTS.md` / `CLAUDE.md` toàn cục, giữ nguyên skill trùng tên của bạn và giữ `models.conf` khi nâng cấp. Nếu quá trình bị gián đoạn, lần mở sau sẽ hiện **Resume setup** (hoặc **Finish removing**). Hãy bấm **Setup** ở chân trang → **Remove ASS3M** **trước** khi gỡ plugin khỏi Orca (Orca không chạy dọn dẹp khi gỡ plugin; nếu đã gỡ rồi, hãy cài lại plugin rồi bấm **Remove ASS3M**). Các thiết lập `models.conf` đã chỉnh được sao lưu vào `~/.mergecraft-backups` trước khi xóa; các tệp chỉ dẫn toàn cục từ lần cài bằng terminal trước đó vẫn được giữ (dùng `./install.sh --uninstall` nếu muốn xóa). Giới hạn: Setup trong plugin hiện hỗ trợ macOS và repo Git cục bộ; nếu đặt `CLAUDE_CONFIG_DIR` tùy chỉnh, hãy tự thêm skill vào thư mục đó.
+**Cài đặt ASS3M trực tiếp từ plugin Orca (macOS)**
+
+ASS3M là dự án cộng đồng độc lập. Trong Orca, mở **Settings → Plugins**, tìm **ASS3M** trong mục **Community** rồi cài đặt. Để cài từ GitHub, chạy `orca plugin install andiez02dev/ass3m`. Orca liệt kê các quyền được yêu cầu rồi dừng. Hãy xem các quyền đó, rồi chạy lại đúng lệnh này kèm `--approve <fingerprint>` mà Orca in ra. Sau khi phê duyệt plugin, mở **ASS3M Tracker** từ thanh trạng thái hoặc bảng lệnh.
+
+Trang **Setup** hiển thị phiên bản, danh sách đường dẫn sẽ sao chép vào thư mục người dùng, các skill cá nhân được giữ lại và công cụ còn thiếu; không có tệp nào được ghi trước khi bạn bấm **Set up ASS3M**. Chế độ Setup sao chép tệp (không liên kết vào thư mục plugin của Orca), không tạo hoặc sửa `AGENTS.md` / `CLAUDE.md` toàn cục, giữ nguyên skill trùng tên của bạn và giữ `models.conf` khi nâng cấp. Nếu Setup, Update hoặc Remove dừng khi đang xử lý một tệp, Tracker hiện **Resume setup** hoặc **Finish removing**. Nếu dừng giữa hai tệp, các lựa chọn phụ thuộc vào lệnh `ass3m`: Setup thêm lệnh này sau cùng, còn Remove xóa nó đầu tiên. Khi không có lệnh này mà vẫn còn tệp có thể xóa, Tracker hiện cả **Set up ASS3M** và **Finish removing**. Khi lệnh vẫn còn, bạn có thể bấm **Remove ASS3M** trong **Setup**. Nếu bản cập nhật còn dở, Tracker cũng hiện **Update ASS3M**. Hãy bấm **Setup** ở chân trang → **Remove ASS3M** **trước** khi gỡ plugin khỏi Orca (Orca không chạy dọn dẹp khi gỡ plugin; nếu đã gỡ rồi, hãy cài lại plugin rồi bấm **Remove ASS3M**). Các thiết lập `models.conf` đã chỉnh được sao lưu vào `~/.mergecraft-backups` trước khi xóa; các tệp chỉ dẫn toàn cục từ lần cài bằng terminal trước đó vẫn được giữ (dùng `./install.sh --uninstall` nếu muốn xóa). Giới hạn: Setup trong plugin hiện hỗ trợ macOS và repo Git cục bộ; nếu đặt `CLAUDE_CONFIG_DIR` tùy chỉnh, hãy tự thêm skill vào thư mục đó. Bấm **Set up ASS3M**, sau đó bấm **New** để tạo task đầu tiên.
 
 **Nâng cấp từ bản checkout cũ có manifest trong `plugins/mergecraft-tracker`?** Từ bản checkout bạn giữ lâu dài (không dùng worktree đang sửa vì mọi thay đổi trong checkout nạp dev có thể tải lại plugin), chạy một lần:
 
@@ -161,6 +165,8 @@ orca plugin dev load . --json
 ```
 
 Phê duyệt dấu vân tay mới nếu Orca yêu cầu. Nếu cả bản dev và bản cài đặt cùng bật, thanh trạng thái sẽ hiện hai mục — hãy tắt một bản trong Settings → Plugins.
+
+Nếu đã nạp phiên bản 0.5.0 từ thư mục gốc với mã `local.mergecraft-tracker`, chạy `orca plugin dev load . --json` từ chính checkout đã cập nhật và phê duyệt dấu vân tay mới một lần.
 
 Khi bản checkout chính của repo có tệp `.flow/plan.md` an toàn trên một nhánh có tên, Tracker hiển thị nhãn **Primary checkout** cho bản đó và **Layout** vẫn chỉ dùng được với worktree liên kết.
 
@@ -239,7 +245,7 @@ Lệnh gỡ giữ lại các bản chép đã sửa, các mục từ bản cài 
 
 Để gỡ Tracker, thực hiện các bước sau.
 
-1. Gỡ bản plugin dev bằng `orca plugin dev unload local.mergecraft-tracker --json` (hoặc gỡ bản đã cài trong Orca Settings → Plugins / `orca plugin uninstall <publisher>.mergecraft-tracker --json`).
+1. Gỡ bản plugin dev bằng `orca plugin dev unload local.ass3m --json` (hoặc gỡ bản đã cài trong Orca Settings → Plugins / `orca plugin uninstall <publisher>.ass3m --json`).
 2. Nếu đã mở tab Tracker, xóa dự án thư mục **ASS3M** trong Orca.
 3. Xóa thư mục `<state>/mergecraft/ASS3M` do plugin tạo, gồm `.gitignore` và tệp rỗng `ASS3M Tracker`. Thư mục trạng thái là `$XDG_STATE_HOME` nếu biến này chứa đường dẫn tuyệt đối, hoặc `$HOME/.local/state` trong các trường hợp còn lại.
 

@@ -125,7 +125,8 @@ async function setupAction(action, extra = {}) {
   if (state.pending || !state.setup?.previewId) return
   state.pending = true
   status.textContent = action === 'remove' ? 'Removing ASS3M…' : 'Setting up ASS3M…'
-  const savedOnInterruptedRemove = state.setup.state === 'interrupted-remove' ? state.setupResult?.savedModelsPath : null
+  const savedOnInterruptedRemove = state.setup.state === 'interrupted-remove' || state.setup.partial
+    ? state.setupResult?.savedModelsPath : null
   try {
     const result = await orca.plugin.request('tracker.setup', {
       action, previewId: state.setup.previewId, ...extra

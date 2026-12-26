@@ -191,7 +191,7 @@ export function createSetup({
 
   async function runCheck() {
     const installed = await lstat(join(home, '.local/bin/mergecraft')).then(() => true, () => false)
-    const packageVersion = (await readOptionalText(packagedVersionPath)) || '0.5.0'
+    const packageVersion = (await readOptionalText(packagedVersionPath)) || 'unknown'
     const installedVersion = await readOptionalText(liveVersionPath)
 
     if (platform !== 'darwin') {
@@ -249,6 +249,21 @@ export function createSetup({
         blockedTools: false,
         error: message,
         previewId: makePreviewId(packageVersion, { state: 'blocked', error: message })
+      }
+    }
+
+    if (raw.state === 'missing') {
+      // A preview can list removable files and exit 1 when some files must be kept.
+      const removal = await execFile('/bin/zsh', [installScript, '--uninstall', '--plugin', '--dry-run'], {
+        cwd: home,
+        env,
+        timeout: timeoutMs
+      }).catch(error => error)
+      try {
+        const changes = JSON.parse(removal.stdout.trim().split(/\r?\n/).pop()).changes
+        raw.partial = Array.isArray(changes) && changes.length > 0
+      } catch {
+        raw.partial = false
       }
     }
 
@@ -321,6 +336,7 @@ export function createSetup({
 
     return {
       state: raw.state,
+      ...(raw.state === 'missing' && { partial: raw.partial }),
       platform,
       packageVersion,
       installedVersion,
@@ -415,7 +431,7 @@ export function createSetup({
       }
 
       if (action === 'remove') {
-        if (!['ready', 'update', 'interrupted-remove'].includes(current.state)) {
+        if (!['ready', 'update', 'interrupted-remove'].includes(current.state) && !current.partial) {
           return { ok: false, message: 'Remove is only available for an installed copy.', setup: current }
         }
         let stdout = ''
@@ -450,8 +466,8 @@ export function createSetup({
         }
         const unchanged = failure && after.previewId === current.previewId
         const stopped = after.state === 'interrupted-remove' || (failure && (failure.code !== 1 || /^Installer:/m.test(stderr)))
-        const runtimeKept = keptFiles.some(p => p.endsWith('/.orca/mergecraft'))
-        const updateBeforeRemove = Boolean(runtimeKept && current.state === 'update')
+        // Setup replaces a changed runtime, but not one that personal instructions link into.
+        const updateBeforeRemove = /\/\.orca\/mergecraft: unowned or changed; retained$/m.test(stderr)
         if (unchanged || stopped) {
           let message = 'Remove stopped before it finished.'
           if (unchanged && !failure.signal && after.state !== 'interrupted-remove') {

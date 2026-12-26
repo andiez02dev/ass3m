@@ -193,14 +193,14 @@ Each tracked worktree shows its agents’ live status. Click an agent chip to fo
 
 ### Set up ASS3M from the Orca plugin (macOS)
 
-You can install ASS3M directly from the Orca Tracker plugin without cloning this repository or running `install.sh` in a terminal:
+ASS3M is an independent community project.
 
-1. Install the plugin in Orca, then open **ASS3M Tracker** from the status bar or command palette.
+1. In Orca, open **Settings → Plugins**, search **Community** for **ASS3M**, and install it. To install from GitHub, run `orca plugin install andiez02dev/ass3m`. Orca lists the requested access and stops. Review it, then run the same command again with the `--approve <fingerprint>` that Orca prints. Open **ASS3M Tracker** from the status bar or command palette after approving the plugin.
 2. Review the Setup preview (package version, target paths in your home folder, any personal skills that will be kept, and missing tools). Nothing is written before you click **Set up ASS3M**.
 3. Press **Set up ASS3M**, then press **New** to create your first task.
 
 - **Updates and configuration:** Plugin Setup copies files (never links into Orca's plugin folder), keeps your global `AGENTS.md` / `CLAUDE.md` untouched, keeps any same-named personal or edited skill, and keeps your `models.conf` on upgrade. When a newer plugin version arrives, the Tracker shows an **Update ASS3M** notice above the task list.
-- **Recovery:** If Orca quits or Setup is interrupted, the next visit shows **Resume setup** (or **Finish removing** for an interrupted Remove).
+- **Recovery:** If Setup, Update or Remove stops while processing a file, the Tracker offers **Resume setup** or **Finish removing**. If it stops between files, the choices depend on the `ass3m` command, which Setup adds last and Remove deletes first. When the command is missing and removable files remain, the Tracker offers both **Set up ASS3M** and **Finish removing**. When the command is still there, **Remove ASS3M** stays available under **Setup**, and an unfinished update also shows **Update ASS3M**.
 - **Remove:** Open **Setup** in the Tracker footer and press **Remove ASS3M** **before** uninstalling the plugin from Orca, because Orca does not run plugin cleanup on uninstall. If you already uninstalled the plugin, reinstall it and press **Remove ASS3M**. Changed model settings are saved to `~/.mergecraft-backups` before removal; global instruction files from an earlier terminal install stay (remove them with `./install.sh --uninstall` from a checkout if desired).
 - **Limits:** Setup from the plugin supports macOS and local Git projects only. If you set a custom `CLAUDE_CONFIG_DIR`, add the skills to that folder yourself.
 
@@ -228,9 +228,11 @@ orca plugin dev load . --json
 
 Review the access request and approve the new fingerprint if Orca asks.
 
+If you loaded version 0.5.0 from the root as `local.mergecraft-tracker`, run `orca plugin dev load . --json` from the same updated checkout and approve the new fingerprint once.
+
 ### Remove the Tracker
 
-1. Unload the development plugin with `orca plugin dev unload local.mergecraft-tracker --json` (or uninstall the installed copy in Orca Settings → Plugins / `orca plugin uninstall <publisher>.mergecraft-tracker --json`).
+1. Unload the development plugin with `orca plugin dev unload local.ass3m --json` (or uninstall the installed copy in Orca Settings → Plugins / `orca plugin uninstall <publisher>.ass3m --json`).
 2. If you opened the Tracker tab, remove the **ASS3M** folder project in Orca.
 3. Delete the generated folder `<state>/mergecraft/ASS3M`, which contains `.gitignore` and the empty `ASS3M Tracker` file. The state directory is `$XDG_STATE_HOME` when set to an absolute path, otherwise `$HOME/.local/state`.
 

@@ -174,7 +174,7 @@ test('S2: installer results map to page states including missing VERSION, kept s
   const inst1 = await s1.handle({ action: 'install', previewId: preview1.setup.previewId })
   assert.equal(inst1.ok, true)
   assert.equal(inst1.setup.state, 'ready')
-  assert.equal(inst1.setup.installedVersion, '0.5.0')
+  assert.equal(inst1.setup.installedVersion, (await readFile(join(pkg, 'mergecraft/VERSION'), 'utf8')).trim())
   // Simulate an older copy install without VERSION file and an older script.
   await rm(join(h1, '.orca/mergecraft/VERSION'))
   const upd1 = await s1.handle({ action: 'check' })
@@ -371,7 +371,7 @@ elif [ "$1" = terminal ] && [ "$2" = create ]; then
 elif [ "$1" = terminal ] && [ "$2" = split ]; then
   printf '{"ok":true,"result":{"handle":"term-builder"}}\n'
 elif [ "$1" = plugin ] && [ "$2" = list ]; then
-  printf '{"ok":true,"result":{"plugins":[{"pluginKey":"andiez02dev.mergecraft-tracker","status":"running","needsReconsent":false}]}}\n'
+  printf '{"ok":true,"result":{"plugins":[{"pluginKey":"andiez02dev.ass3m","status":"running","needsReconsent":false}]}}\n'
 else
   printf '{"ok":true}\n'
 fi
@@ -485,4 +485,230 @@ test('S6: Remove saves custom models.conf, reports kept edited skill, handles ba
   } finally {
     await chmod(join(hFail, '.mergecraft-backups'), 0o700)
   }
+})
+
+test('S7: Setup and Remove recover between installer entries', async t => {
+  const { createSetup } = await import('../plugins/mergecraft-tracker/setup.mjs')
+  const pkg = await exportPackage(t, 'pkg-s7')
+  const script = join(pkg, 'install.sh')
+  const sysPath = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']
+  const original = await readFile(script, 'utf8')
+  const point = "        finish(state['pending'])\n    if action"
+  assert.equal(original.split(point).length, 2)
+  await writeFile(script, original.replace(point,
+    "        finish(state['pending'])\n        if name == os.environ.get('STOP_AFTER'):\n            import time\n            time.sleep(30)\n    if action"))
+
+  const makeSetup = (home, entry) => createSetup({
+    packageRoot: pkg, home, platform: 'darwin',
+    env: cleanEnv(home, sysPath, entry ? { STOP_AFTER: entry } : {}),
+    ...(entry && { timeoutMs: 4000 })
+  })
+  const act = async (setup, action) => setup.handle({
+    action, previewId: (await setup.check()).previewId, ...(action === 'remove' && { confirmed: true })
+  })
+  const receipt = async home => JSON.parse(await readFile(join(home, '.mergecraft-install/state.json'), 'utf8'))
+  const assertPartial = (preview, partial) => {
+    assert.equal(preview.state, 'missing')
+    assert.equal(preview.partial, partial)
+  }
+
+  await t.test('a stopped first install can be removed', async t => {
+    const home = await makeTempHome(t)
+    const setup = makeSetup(home)
+    const stopped = await act(makeSetup(home, '.orca/mergecraft'), 'install')
+    assert.equal(stopped.ok, false)
+    assert.equal((await receipt(home)).pending, null)
+    assert.ok((await lstat(join(home, '.orca/mergecraft'))).isDirectory())
+    await assert.rejects(lstat(join(home, '.local/bin/ass3m')), { code: 'ENOENT' })
+    assertPartial(stopped.setup, true)
+    const removed = await act(setup, 'remove')
+    assert.equal(removed.ok, true, removed.message)
+    assertPartial(removed.setup, false)
+  })
+
+  for (const retry of ['remove', 'install']) {
+    await t.test(`a stopped Remove can finish with ${retry}`, async t => {
+      const home = await makeTempHome(t)
+      const setup = makeSetup(home)
+      const installed = await act(setup, 'install')
+      assert.equal(installed.setup.state, 'ready', installed.message)
+      const skill = join(home, '.claude/skills/tdd/SKILL.md')
+      await writeFile(skill, 'personal tdd\n')
+      const stopped = await act(makeSetup(home, '.local/bin/ass3m'), 'remove')
+      assert.equal(stopped.ok, false)
+      assert.equal(stopped.removed, false)
+      assert.equal(stopped.message, 'Remove stopped before it finished.')
+      assert.equal((await receipt(home)).pending, null)
+      await assert.rejects(lstat(join(home, '.local/bin/ass3m')), { code: 'ENOENT' })
+      assert.ok((await lstat(join(home, '.local/bin/mergecraft'))).isFile())
+      assertPartial(stopped.setup, true)
+
+      const result = await act(setup, retry)
+      assert.equal(result.ok, true, result.message)
+      assert.equal(await readFile(skill, 'utf8'), 'personal tdd\n')
+      if (retry === 'install') {
+        assert.equal(result.setup.state, 'ready')
+      } else {
+        assert.equal(result.removed, true)
+        assertPartial(result.setup, false)
+        await assert.rejects(lstat(join(home, '.orca/mergecraft')), { code: 'ENOENT' })
+      }
+    })
+  }
+
+  await t.test('only a runtime with changed model settings remains', async t => {
+    const home = await makeTempHome(t)
+    const setup = makeSetup(home)
+    const installed = await act(setup, 'install')
+    assert.equal(installed.setup.state, 'ready', installed.message)
+    for (const name of Object.keys((await receipt(home)).owned)) {
+      if (name !== '.orca/mergecraft') await rm(join(home, name), { recursive: true })
+    }
+    const settings = '# personal model settings\n'
+    await writeFile(join(home, '.orca/mergecraft/models.conf'), settings)
+    assertPartial(await setup.check(), true)
+    const removed = await act(setup, 'remove')
+    assert.equal(removed.ok, true, removed.message)
+    assert.equal(await readFile(removed.savedModelsPath, 'utf8'), settings)
+    assertPartial(removed.setup, false)
+  })
+
+  await t.test('a kept runtime from another version says how to remove it', async t => {
+    const home = await makeTempHome(t)
+    const setup = makeSetup(home)
+    await act(setup, 'install')
+    const runtime = join(home, '.orca/mergecraft')
+    await writeFile(join(runtime, 'models.conf'), '# personal model settings\n')
+    await writeFile(join(runtime, 'track.sh'), '# another version\n')
+    await rm(join(home, '.local/bin/ass3m'))
+    assertPartial(await setup.check(), true)
+    const kept = await act(setup, 'remove')
+    assert.equal(kept.ok, true, kept.message)
+    assert.deepEqual(kept.keptFiles, [runtime])
+    assert.equal(kept.updateBeforeRemove, true)
+    assertPartial(kept.setup, false)
+    assert.equal((await act(setup, 'install')).setup.state, 'ready')
+    assert.equal((await act(setup, 'remove')).updateBeforeRemove, false)
+    await assert.rejects(lstat(runtime), { code: 'ENOENT' })
+  })
+
+  await t.test('a clean home has no partial Remove', async t => {
+    const home = await makeTempHome(t)
+    assertPartial(await makeSetup(home).check(), false)
+    assert.deepEqual(await readdir(home), [])
+  })
+
+  await t.test('terminal instructions are kept without a partial Remove', async t => {
+    const home = await makeTempHome(t)
+    await execFileAsync('/bin/zsh', [script, '--copy'], { cwd: home, env: cleanEnv(home, sysPath) })
+    const removed = await act(makeSetup(home), 'remove')
+    assert.equal(removed.ok, true, removed.message)
+    assertPartial(removed.setup, false)
+    assert.ok((await lstat(join(home, '.agents/AGENTS.md'))).isFile())
+  })
+
+  await t.test('a runtime protected by personal instructions is kept without a partial Remove', async t => {
+    const home = await makeTempHome(t)
+    const setup = makeSetup(home)
+    const installed = await act(setup, 'install')
+    assert.equal(installed.setup.state, 'ready', installed.message)
+    const version = join(home, '.orca/mergecraft/VERSION')
+    const instructions = join(home, '.claude/CLAUDE.md')
+    await symlink(version, instructions)
+    await rm(join(home, '.local/bin/ass3m'))
+    assertPartial(await setup.check(), true)
+    const removed = await act(setup, 'remove')
+    assert.equal(removed.ok, true, removed.message)
+    assertPartial(removed.setup, false)
+    assert.equal(removed.updateBeforeRemove, false)
+    assert.equal(await readFile(instructions, 'utf8'), await readFile(version, 'utf8'))
+  })
+})
+
+class PageNode {
+  constructor(tag) { this.tag = tag; this.childNodes = []; this.dataset = {}; this.attributes = {}; this.listeners = {} }
+  append(...nodes) { this.childNodes.push(...nodes) }
+  prepend(...nodes) { this.childNodes.unshift(...nodes) }
+  replaceChildren(...nodes) { this.childNodes = nodes }
+  setAttribute(name, value) { this.attributes[name] = String(value) }
+  getAttribute(name) { return this.attributes[name] ?? null }
+  removeAttribute(name) { delete this.attributes[name] }
+  addEventListener(type, listener) { this.listeners[type] = listener }
+  contains() { return false }
+  querySelector() { return null }
+  querySelectorAll() { return [] }
+  get textContent() { return this.childNodes.map(node => node.textContent ?? String(node)).join('') }
+  set textContent(value) { this.childNodes = [String(value)] }
+  get buttons() { return this.childNodes.flatMap(node => node.tag === 'button' ? [node] : node.buttons ?? []) }
+}
+
+test('S8: the Setup page offers Finish removing only for a partial copy and keeps the saved settings path', async t => {
+  const pkg = await exportPackage(t, 'pkg-s8')
+  await writeFile(join(pkg, 'package.json'), '{"type":"module"}')
+  const nodes = new Map()
+  const card = { packageVersion: '0.0.0', tools: [], changes: [], kept: [] }
+  const partial = { ...card, state: 'missing', partial: true, previewId: 'partial-1' }
+  const saved = '/demo/.mergecraft-backups/run/models.conf'
+  const requests = []
+  const replies = [
+    { ok: true, setup: { ...card, state: 'tools-missing', installed: false, blockedTools: true, previewId: 'tools' } },
+    { ok: true, setup: partial },
+    { ok: false, removed: false, savedModelsPath: saved, keptFiles: [], message: 'Remove stopped before it finished.', setup: { ...partial, previewId: 'partial-2' } },
+    { ok: true, removed: true, savedModelsPath: null, keptFiles: ['/demo/.orca/mergecraft'], updateBeforeRemove: true, message: 'Removed. Some files were kept.', setup: { ...card, state: 'missing', partial: false, previewId: 'clean' } }
+  ]
+  const globals = {
+    HTMLInputElement: class {},
+    document: {
+      activeElement: null,
+      createElement: tag => new PageNode(tag),
+      createElementNS: (_, tag) => new PageNode(tag),
+      createDocumentFragment: () => new PageNode('fragment'),
+      querySelector: id => nodes.get(id) ?? nodes.set(id, new PageNode(id)).get(id)
+    },
+    orca: {
+      document: { get: async () => {} },
+      plugin: {
+        on() {},
+        async request(method, input) {
+          if (method === 'tracker.get') return { rows: [] }
+          requests.push(input)
+          return replies.shift()
+        }
+      }
+    }
+  }
+  for (const [name, value] of Object.entries(globals)) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, name)
+    Object.defineProperty(globalThis, name, { value, configurable: true })
+    t.after(() => before ? Object.defineProperty(globalThis, name, before) : delete globalThis[name])
+  }
+  const page = () => nodes.get('#tracker')
+  const labels = () => page().buttons.map(node => node.textContent).filter(label => /Set up|removing|Check/.test(label))
+  const press = async label => {
+    page().buttons.find(node => node.textContent === label).listeners.click()
+    await new Promise(done => setImmediate(done))
+  }
+
+  await import(pathToFileURL(join(pkg, 'plugins/mergecraft-tracker/view.js')))
+  await new Promise(done => setImmediate(done))
+  assert.deepEqual(labels(), ['Set up ASS3M', 'Check again'])
+  assert.equal(page().buttons.find(node => node.textContent === 'Set up ASS3M').disabled, true)
+  assert.doesNotMatch(page().textContent, /stopped before it finished/)
+
+  await press('Check again')
+  assert.deepEqual(labels(), ['Set up ASS3M', 'Finish removing', 'Check again'])
+  assert.match(page().textContent, /An earlier Setup or Remove stopped before it finished/)
+  assert.match(page().textContent, /Choose Set up ASS3M or Finish removing\./)
+
+  await press('Finish removing')
+  assert.deepEqual(requests.at(-1), { action: 'remove', previewId: 'partial-1', confirmed: true })
+  assert.ok(page().textContent.includes(saved))
+  assert.deepEqual(labels(), ['Set up ASS3M', 'Finish removing', 'Check again'])
+
+  await press('Finish removing')
+  assert.deepEqual(requests.at(-1), { action: 'remove', previewId: 'partial-2', confirmed: true })
+  assert.ok(page().textContent.includes(saved))
+  assert.match(page().textContent, /To remove it too, press Set up ASS3M, then Remove\./)
+  assert.deepEqual(labels(), ['Set up ASS3M', 'Check again'])
+  assert.match(page().textContent, /Nothing changes until you press Set up ASS3M\./)
 })
