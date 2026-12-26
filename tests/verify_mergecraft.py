@@ -1981,6 +1981,19 @@ exec(sys.stdin.read())
             assert r12.returncode == 0, (variant, r12.stderr)
 
     # I13: --uninstall --plugin rules.
+    h13_preview = fresh_install_home()
+    assert run_install(h13_preview, '--copy', '--plugin').returncode == 0
+    (h13_preview / '.orca/mergecraft/models.conf').write_text('# custom\n')
+    kept_skill = h13_preview / '.agents/skills/tdd'
+    (kept_skill / 'SKILL.md').write_text('personal tdd\n')
+    before13_preview = tree_snapshot(h13_preview)
+    r13_preview = run_install(h13_preview, '--uninstall', '--plugin', '--dry-run')
+    assert r13_preview.returncode == 1 and str(kept_skill) in r13_preview.stderr, r13_preview
+    remove_paths = {c['path'] for c in json.loads(r13_preview.stdout.splitlines()[-1])['changes']}
+    assert str(h13_preview / '.local/bin/ass3m') in remove_paths, remove_paths
+    assert str(h13_preview / '.orca/mergecraft') in remove_paths and str(kept_skill) not in remove_paths, remove_paths
+    assert tree_snapshot(h13_preview) == before13_preview
+
     for after_upgrade in (False, True):
         h13 = fresh_install_home()
         assert run_install(h13, '--copy', '--plugin', checkout=v1_pkg).returncode == 0

@@ -178,7 +178,12 @@ export function renderSetupCard(state, actions) {
   if (setup.state === 'missing' || setup.state === 'tools-missing') {
     const card = element('section', 'setup-card',
       element('h2', 'setup-title', 'Set up ASS3M ' + setup.packageVersion),
-      element('p', '', 'Setup copies these to your home folder. Nothing changes until you press Set up ASS3M.'))
+      setup.partial
+        ? element('p', 'warn-text', 'An earlier Setup or Remove stopped before it finished, and some ASS3M files are still here.')
+        : null,
+      element('p', '', 'Setup copies these to your home folder. ' + (setup.partial
+        ? 'Choose Set up ASS3M or Finish removing.'
+        : 'Nothing changes until you press Set up ASS3M.')))
 
     const pathList = element('ul', 'setup-list')
     for (const [target, desc] of INSTALL_PATHS) {
@@ -201,6 +206,9 @@ export function renderSetupCard(state, actions) {
       { className: 'btn primary', key: 'setup-install' })
     card.append(element('div', 'setup-actions',
       primary,
+      setup.partial
+        ? button('Finish removing', () => actions.setupAction('remove', { confirmed: true }), { key: 'setup-finish-remove' })
+        : null,
       button('Check again', () => actions.checkSetup(), { key: 'setup-check' })))
     return card
   }
