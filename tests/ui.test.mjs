@@ -945,7 +945,7 @@ async function controlFixture(t, { bare = false, liveDefaults = false } = {}) {
   await mkdir(tools)
   await writeFile(join(tools, 'orca'), `#!/bin/sh
 if [ "$1" = plugin ] && [ "$2" = list ]; then
-  printf '%s\\n' '{"ok":true,"result":{"plugins":[{"pluginKey":"local.mergecraft-tracker","status":"running","needsReconsent":false}]}}'
+  printf '%s\\n' '{"ok":true,"result":{"plugins":[{"pluginKey":"local.ass3m","status":"running","needsReconsent":false}]}}'
 else
   printf '%s\\n' 'orca fixture'
 fi
@@ -1482,7 +1482,7 @@ test('Doctor only deletes a confirmed, unchanged, merged branch with no checkout
   assert.ok(doctor.installLinks.some(link => link.status === 'missing'))
   assert.ok(doctor.clis.some(cli => cli.name === 'git' && cli.found))
   assert.equal(doctor.plugin.valid, true)
-  assert.equal(doctor.plugin.id, 'mergecraft-tracker')
+  assert.equal(doctor.plugin.id, 'ass3m')
   assert.equal(doctor.plugin.hostStatus, 'running')
   assert.deepEqual(doctor.mergedBranches.branches.map(branch => [branch.name, branch.checkedOut]), [
     ['checked-out', true], ['merged', false]
@@ -1510,7 +1510,7 @@ test('Doctor skips unrelated root plugin manifests and prefers a running install
   const tools = join(root, 'bin')
   await writeFile(join(tools, 'orca'), `#!/bin/sh
 if [ "$1" = plugin ] && [ "$2" = list ]; then
-  printf '%s\\n' '{"ok":true,"result":{"plugins":[{"pluginKey":"local.mergecraft-tracker","status":"disabled","needsReconsent":false},{"pluginKey":"andiez02dev.mergecraft-tracker","status":"running","needsReconsent":false}]}}'
+  printf '%s\\n' '{"ok":true,"result":{"plugins":[{"pluginKey":"local.ass3m","status":"disabled","needsReconsent":false},{"pluginKey":"andiez02dev.ass3m","status":"running","needsReconsent":false}]}}'
 else
   printf '%s\\n' 'orca fixture'
 fi
@@ -1518,6 +1518,6 @@ fi
   const doctor = (await request('/api/doctor')).json
   assert.equal(doctor.plugin.found, true)
   assert.equal(doctor.plugin.valid, true)
-  assert.equal(doctor.plugin.id, 'mergecraft-tracker')
+  assert.equal(doctor.plugin.id, 'ass3m')
   assert.equal(doctor.plugin.hostStatus, 'running')
 })

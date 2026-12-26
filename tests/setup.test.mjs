@@ -174,7 +174,7 @@ test('S2: installer results map to page states including missing VERSION, kept s
   const inst1 = await s1.handle({ action: 'install', previewId: preview1.setup.previewId })
   assert.equal(inst1.ok, true)
   assert.equal(inst1.setup.state, 'ready')
-  assert.equal(inst1.setup.installedVersion, '0.5.0')
+  assert.equal(inst1.setup.installedVersion, (await readFile(join(pkg, 'mergecraft/VERSION'), 'utf8')).trim())
   // Simulate an older copy install without VERSION file and an older script.
   await rm(join(h1, '.orca/mergecraft/VERSION'))
   const upd1 = await s1.handle({ action: 'check' })
@@ -371,7 +371,7 @@ elif [ "$1" = terminal ] && [ "$2" = create ]; then
 elif [ "$1" = terminal ] && [ "$2" = split ]; then
   printf '{"ok":true,"result":{"handle":"term-builder"}}\n'
 elif [ "$1" = plugin ] && [ "$2" = list ]; then
-  printf '{"ok":true,"result":{"plugins":[{"pluginKey":"andiez02dev.mergecraft-tracker","status":"running","needsReconsent":false}]}}\n'
+  printf '{"ok":true,"result":{"plugins":[{"pluginKey":"andiez02dev.ass3m","status":"running","needsReconsent":false}]}}\n'
 else
   printf '{"ok":true}\n'
 fi

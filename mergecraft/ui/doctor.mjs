@@ -188,14 +188,14 @@ async function inspectTrackerPlugin(repoRoot) {
       if (!st.isFile()) continue
       const raw = await readFile(manifestPath, 'utf8')
       const data = JSON.parse(raw)
-      if (data.id !== 'mergecraft-tracker') continue
+      if (data.id !== 'ass3m') continue
       const mainFile = typeof data.main === 'string' ? join(dirname(manifestPath), data.main) : null
       let mainExists = false
       if (mainFile) {
         mainExists = await stat(mainFile).then(s => s.isFile()).catch(() => false)
       }
       const valid = Boolean(
-        data.id === 'mergecraft-tracker' &&
+        data.id === 'ass3m' &&
           typeof data.version === 'string' &&
           data.version &&
           mainExists
@@ -235,7 +235,7 @@ async function trackerHostStatus(env) {
     const data = JSON.parse(stdout)
     if (!data.ok || !Array.isArray(data.result?.plugins)) return null
     const matches = data.result.plugins.filter(plugin =>
-      typeof plugin?.pluginKey === 'string' && /^[^.]+\.mergecraft-tracker$/.test(plugin.pluginKey))
+      typeof plugin?.pluginKey === 'string' && /^[^.]+\.ass3m$/.test(plugin.pluginKey))
     const active = p => ['running', 'idle'].includes(p?.status)
     const tracker = matches.find(p => active(p) && !p.needsReconsent)
       || matches.find(active)

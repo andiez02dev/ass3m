@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
-  "id": "mergecraft-tracker",
+  "id": "ass3m",
   "name": "ASS3M",
   "description": "See every AI coding task from plan to PR, and which agent needs you.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "engines": { "orca": ">=1.4.312" },
   "execution": "trusted-worker",
   "pluginApi": 1,

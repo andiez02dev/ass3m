@@ -228,9 +228,11 @@ orca plugin dev load . --json
 
 Review the access request and approve the new fingerprint if Orca asks.
 
+If you loaded version 0.5.0 from the root as `local.mergecraft-tracker`, run `orca plugin dev load . --json` from the same updated checkout and approve the new fingerprint once.
+
 ### Remove the Tracker
 
-1. Unload the development plugin with `orca plugin dev unload local.mergecraft-tracker --json` (or uninstall the installed copy in Orca Settings → Plugins / `orca plugin uninstall <publisher>.mergecraft-tracker --json`).
+1. Unload the development plugin with `orca plugin dev unload local.ass3m --json` (or uninstall the installed copy in Orca Settings → Plugins / `orca plugin uninstall <publisher>.ass3m --json`).
 2. If you opened the Tracker tab, remove the **ASS3M** folder project in Orca.
 3. Delete the generated folder `<state>/mergecraft/ASS3M`, which contains `.gitignore` and the empty `ASS3M Tracker` file. The state directory is `$XDG_STATE_HOME` when set to an absolute path, otherwise `$HOME/.local/state`.
 

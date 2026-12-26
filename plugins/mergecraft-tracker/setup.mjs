@@ -191,7 +191,7 @@ export function createSetup({
 
   async function runCheck() {
     const installed = await lstat(join(home, '.local/bin/mergecraft')).then(() => true, () => false)
-    const packageVersion = (await readOptionalText(packagedVersionPath)) || '0.5.0'
+    const packageVersion = (await readOptionalText(packagedVersionPath)) || 'unknown'
     const installedVersion = await readOptionalText(liveVersionPath)
 
     if (platform !== 'darwin') {

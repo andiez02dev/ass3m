@@ -400,7 +400,7 @@ else: sys.exit(9)
     fenv['MERGECRAFT_NEW_PATH'] = str(linked)
     r, calls, _ = mergecraft_cmd(['new', 'FNX-5'], repo)
     assert r.returncode == 0 and calls[0][:2] == ['worktree', 'create'] and value(calls[1], '--worktree') == 'path:' + str(linked), (r.stderr, calls)
-    for plugin_key in ['local.mergecraft-tracker', 'andiez02dev.mergecraft-tracker']:
+    for plugin_key in ['local.ass3m', 'andiez02dev.ass3m']:
         for state in ['idle', 'running', 'disabled', 'pending', 'errored', 'invalid']:
             plugin = {'pluginKey': plugin_key, 'status': state, 'needsReconsent': False}
             fenv['MERGECRAFT_PLUGINS'] = json.dumps({'ok': True, 'result': {'plugins': [plugin]}})

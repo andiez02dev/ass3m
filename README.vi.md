@@ -162,6 +162,8 @@ orca plugin dev load . --json
 
 Phê duyệt dấu vân tay mới nếu Orca yêu cầu. Nếu cả bản dev và bản cài đặt cùng bật, thanh trạng thái sẽ hiện hai mục — hãy tắt một bản trong Settings → Plugins.
 
+Nếu đã nạp phiên bản 0.5.0 từ thư mục gốc với mã `local.mergecraft-tracker`, chạy `orca plugin dev load . --json` từ chính checkout đã cập nhật và phê duyệt dấu vân tay mới một lần.
+
 Khi bản checkout chính của repo có tệp `.flow/plan.md` an toàn trên một nhánh có tên, Tracker hiển thị nhãn **Primary checkout** cho bản đó và **Layout** vẫn chỉ dùng được với worktree liên kết.
 
 Khi Orca báo plugin ở trạng thái running hoặc idle, `ass3m new` và `ass3m open` chỉ mở hai pane Tech Lead và Builder. Khi plugin chưa chạy, ASS3M mở thêm pane tracker trong terminal. Bạn vẫn có thể chạy `ass3m track` trong terminal.
@@ -239,7 +241,7 @@ Lệnh gỡ giữ lại các bản chép đã sửa, các mục từ bản cài 
 
 Để gỡ Tracker, thực hiện các bước sau.
 
-1. Gỡ bản plugin dev bằng `orca plugin dev unload local.mergecraft-tracker --json` (hoặc gỡ bản đã cài trong Orca Settings → Plugins / `orca plugin uninstall <publisher>.mergecraft-tracker --json`).
+1. Gỡ bản plugin dev bằng `orca plugin dev unload local.ass3m --json` (hoặc gỡ bản đã cài trong Orca Settings → Plugins / `orca plugin uninstall <publisher>.ass3m --json`).
 2. Nếu đã mở tab Tracker, xóa dự án thư mục **ASS3M** trong Orca.
 3. Xóa thư mục `<state>/mergecraft/ASS3M` do plugin tạo, gồm `.gitignore` và tệp rỗng `ASS3M Tracker`. Thư mục trạng thái là `$XDG_STATE_HOME` nếu biến này chứa đường dẫn tuyệt đối, hoặc `$HOME/.local/state` trong các trường hợp còn lại.
 
