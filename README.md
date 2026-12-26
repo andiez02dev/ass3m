@@ -193,9 +193,9 @@ Each tracked worktree shows its agents’ live status. Click an agent chip to fo
 
 ### Set up ASS3M from the Orca plugin (macOS)
 
-You can install ASS3M directly from the Orca Tracker plugin without cloning this repository or running `install.sh` in a terminal:
+ASS3M is an independent community project.
 
-1. Install the plugin in Orca, then open **ASS3M Tracker** from the status bar or command palette.
+1. In Orca, open **Settings → Plugins**, search **Community** for **ASS3M**, and install it. To install from GitHub, run `orca plugin install andiez02dev/ass3m`. Orca lists the requested access and stops. Review it, then run the same command again with the `--approve <fingerprint>` that Orca prints. Open **ASS3M Tracker** from the status bar or command palette after approving the plugin.
 2. Review the Setup preview (package version, target paths in your home folder, any personal skills that will be kept, and missing tools). Nothing is written before you click **Set up ASS3M**.
 3. Press **Set up ASS3M**, then press **New** to create your first task.
 

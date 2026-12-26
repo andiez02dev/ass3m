@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "ass3m",
   "name": "ASS3M",
-  "description": "See every AI coding task from plan to PR, and which agent needs you.",
+  "description": "See every AI coding task from plan to PR, and which agent needs you. Setup supports macOS.",
   "version": "0.6.0",
   "engines": { "orca": ">=1.4.312" },
   "execution": "trusted-worker",
@@ -41,7 +41,7 @@
   "screenshots": [
     {
       "path": "plugins/mergecraft-tracker/assets/listing/tasks.png",
-      "alt": "Tracker task list: five tasks grouped by project, with stage from Plan to Ship, active agents, next step and review result.",
+      "alt": "The Tracker shows five tasks grouped by project, with their stages, agents, next steps and review results. The footer shows ASS3M 0.6.0 and a Setup button.",
       "caption": "Every task across your projects, with its stage and next step."
     },
     {
@@ -53,6 +53,11 @@
       "path": "plugins/mergecraft-tracker/assets/listing/needs-you.png",
       "alt": "Task page with a Waiting for you box: approve the plan, and Tech Lead needs you, with buttons to open the plan and focus the agent.",
       "caption": "When an agent needs you, open the plan or jump to its terminal."
+    },
+    {
+      "path": "plugins/mergecraft-tracker/assets/listing/setup.png",
+      "alt": "The Set up ASS3M 0.6.0 card shows the home-folder paths for the runtime, role guides, commands and agent skills, with a Set up ASS3M button.",
+      "caption": "Review where ASS3M installs its files before running Setup on macOS."
     }
   ]
 }
