@@ -3,15 +3,34 @@ import { execFileSync, spawn } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
 import { createServer } from 'node:http'
 import http from 'node:http'
-import { cp, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { after, test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { CONTENT_SECURITY_POLICY, createUiServer, openBrowser } from '../mergecraft/ui/server.mjs'
 
+const TEST_DIR = dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = resolve(TEST_DIR, '..')
+const BIN_MERGECRAFT = join(REPO_ROOT, 'bin', 'mergecraft')
+const INSTALL_SH = join(REPO_ROOT, 'install.sh')
+const MARKDOWN_JS_PATH = join(REPO_ROOT, 'mergecraft', 'ui', 'static', 'markdown.js')
+const { renderMarkdown, sanitizeUrl } = await import(
+  `data:text/javascript;base64,${(await readFile(MARKDOWN_JS_PATH)).toString('base64')}`
+)
+
+async function removeFixture(root, original) {
+  const current = await lstat(root, { bigint: true })
+  assert.ok(current.isDirectory() && current.dev === original.dev && current.ino === original.ino,
+    `CLI fixture replaced: ${root}`)
+  await rm(root, { recursive: true })
+}
+
 const fixtureHome = await mkdtemp(join(tmpdir(), 'mergecraft-fixture-home-'))
-after(() => rm(fixtureHome, { recursive: true, force: true }))
+const homeIdentity = await lstat(fixtureHome, { bigint: true })
+let homeCleanup
+const releaseHome = () => homeCleanup ??= removeFixture(fixtureHome, homeIdentity)
 const fixtureBin = join(fixtureHome, 'bin')
 await mkdir(fixtureBin)
 await writeFile(join(fixtureBin, 'orca'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
@@ -27,6 +46,8 @@ Object.assign(process.env, hookConfig, {
   GIT_CONFIG_GLOBAL: '/dev/null'
 })
 
+// Register after the last top-level await so a filtered run cannot release HOME mid-suite.
+after(releaseHome)
 test('fixture Git uses a disposable HOME and disables hooks', () => {
   const hooksPath = execFileSync('git', ['config', '--get', 'core.hooksPath'], {
     cwd: fixtureHome,
@@ -34,15 +55,6 @@ test('fixture Git uses a disposable HOME and disables hooks', () => {
   }).trim()
   assert.deepEqual([process.env.HOME, hooksPath], [fixtureHome, '/dev/null'])
 })
-
-const TEST_DIR = dirname(fileURLToPath(import.meta.url))
-const REPO_ROOT = resolve(TEST_DIR, '..')
-const BIN_MERGECRAFT = join(REPO_ROOT, 'bin', 'mergecraft')
-const INSTALL_SH = join(REPO_ROOT, 'install.sh')
-const MARKDOWN_JS_PATH = join(REPO_ROOT, 'mergecraft', 'ui', 'static', 'markdown.js')
-const { renderMarkdown, sanitizeUrl } = await import(
-  `data:text/javascript;base64,${(await readFile(MARKDOWN_JS_PATH)).toString('base64')}`
-)
 
 // Minimal valid 1x1 transparent PNG
 const TINY_PNG = Buffer.from(
@@ -70,7 +82,7 @@ function commitEmpty(cwd, message = 'commit', amend = false) {
   return git('-C', cwd, 'rev-parse', 'HEAD')
 }
 
-function httpRequest(port, path, { method = 'GET', headers = {}, body } = {}) {
+function httpRequest(port, path, { method = 'GET', headers = {}, body, signal } = {}) {
   return new Promise((resolveReq, rejectReq) => {
     const req = http.request(
       {
@@ -78,6 +90,7 @@ function httpRequest(port, path, { method = 'GET', headers = {}, body } = {}) {
         port,
         path,
         method,
+        signal,
         headers: {
           Host: `127.0.0.1:${port}`,
           Connection: 'close',
@@ -117,29 +130,6 @@ function httpRequest(port, path, { method = 'GET', headers = {}, body } = {}) {
 function launchRequest(ui, path, options) {
   const scoped = /^\/api\/(?:worktrees|config|doctor|events|hygiene)(?:[/?]|$)/.test(path)
   return httpRequest(ui.port, scoped ? `/api/repos/${ui.repo.id}${path.slice(4)}` : path, options)
-}
-
-function runCliSync(binPath, args, options = {}) {
-  return new Promise(resolveProc => {
-    const child = spawn('zsh', [binPath, ...args], {
-      cwd: options.cwd || REPO_ROOT,
-      env: options.env || process.env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 30_000,
-      killSignal: 'SIGKILL'
-    })
-    let stdout = ''
-    let stderr = ''
-    child.stdout.on('data', d => {
-      stdout += d.toString('utf8')
-    })
-    child.stderr.on('data', d => {
-      stderr += d.toString('utf8')
-    })
-    child.on('close', code => {
-      resolveProc({ code, stdout, stderr })
-    })
-  })
 }
 
 test('localhost binding, Host/Origin/method guards, static allowlist, and CSP headers', async t => {
@@ -789,9 +779,163 @@ test('SSE /api/events streams ready and live .flow/ change notifications and clo
   sseRes.destroy()
 })
 
+// A terminated test worker can skip node:test's after hooks.
+async function cleanupCli(t, root, stop) {
+  const original = await lstat(root, { bigint: true })
+  async function cleanup() {
+    await stop()
+    await removeFixture(root, original)
+  }
+  let pending
+  let interrupted = false
+  async function finish() {
+    await (pending ??= cleanup())
+    if (interrupted) await releaseHome()
+  }
+  async function interrupt(signal) {
+    interrupted = true
+    try {
+      await finish()
+    } catch (err) {
+      console.error('CLI cleanup failed', err)
+    }
+    process.exit(signal === 'SIGINT' ? 130 : 143)
+  }
+  process.on('SIGINT', interrupt)
+  process.on('SIGTERM', interrupt)
+  t.after(async () => {
+    try {
+      await finish()
+    } finally {
+      process.off('SIGINT', interrupt)
+      process.off('SIGTERM', interrupt)
+    }
+  })
+  return () => assert.ok(!pending, 'CLI test is shutting down')
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (err) {
+    if (err.code === 'ESRCH') return false
+    throw err
+  }
+}
+
+async function waitFor(check, message, timeout = 3000) {
+  const deadline = Date.now() + timeout
+  while (!check()) {
+    if (Date.now() >= deadline) assert.fail(message())
+    await delay(20)
+  }
+}
+
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  test(`CLI interruption by ${signal} stops the worker and its server only`, async t => {
+    const root = await mkdtemp(join(tmpdir(), 'mergecraft-interrupt-'))
+    const env = { ...process.env, TMPDIR: root, MERGECRAFT_INTERRUPT_TEST: '1' }
+    delete env.NODE_TEST_CONTEXT
+    let sentinel, runner
+    await cleanupCli(t, root, async () => {
+      sentinel?.stdin.end()
+      // Rescue only the private group created by this run, after checking for leaks.
+      const group = runner?.pid && -runner.pid
+      if (group && alive(group)) {
+        try {
+          process.kill(group, 'SIGTERM')
+        } catch (err) {
+          if (err.code !== 'ESRCH') throw err
+        }
+      }
+      await waitFor(() => (!group || !alive(group)) && (!sentinel?.pid || !alive(sentinel.pid)),
+        () => `Unresolved processes for ${root}`)
+    })
+    sentinel = spawn(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'])
+    runner = spawn(process.execPath, [
+      '--test', '--test-reporter=tap', '--test-name-pattern', '^CLI validation,', fileURLToPath(import.meta.url)
+    ], { env, detached: true })
+    let output = ''
+    for (const stream of [runner.stdout, runner.stderr]) stream.on('data', chunk => { output += chunk })
+    await Promise.all([once(sentinel, 'spawn'), once(runner, 'spawn')])
+
+    const ready = /CLI ready (\d+) (\d+) (\d+) (mergecraft-fixture-home-\w{6})/
+    await waitFor(() => ready.test(output) || !alive(runner.pid), () => output, 15000)
+    assert.match(output, ready)
+    const match = output.match(ready)
+    const [, worker, server, port] = match.map(Number)
+    const home = join(root, match[4])
+    if (signal === 'SIGTERM') {
+      await rename(home, join(root, 'original'))
+      await mkdir(home)
+      await writeFile(join(home, 'marker'), 'replacement')
+    }
+    assert.ok(alive(worker) && alive(server))
+    const probe = () => httpRequest(port, '/static/mergecraft-logo.svg', { signal: AbortSignal.timeout(3000) })
+    assert.equal((await probe()).status, 200)
+    t.diagnostic(`runner=${runner.pid} worker=${worker} server=${server} port=${port} sentinel=${sentinel.pid}`)
+    const exited = once(runner, 'exit', { signal: AbortSignal.timeout(5000) })
+    assert.ok(runner.kill(signal))
+    const [code, reason] = await exited
+    assert.ok(reason === signal || code > 0, output)
+    await waitFor(() => !alive(worker) && !alive(server),
+      () => `After ${signal}: worker alive=${alive(worker)}, server alive=${alive(server)}`)
+    await assert.rejects(probe(), { code: 'ECONNREFUSED' })
+    if (signal === 'SIGTERM') {
+      assert.equal(await readFile(join(home, 'marker'), 'utf8'), 'replacement')
+      t.diagnostic(`Preserved replacement at ${home} after worker shutdown`)
+    } else {
+      await assert.rejects(lstat(home), { code: 'ENOENT' })
+    }
+    sentinel.stdin.write('ping')
+    const [reply] = await once(sentinel.stdout, 'data', { signal: AbortSignal.timeout(3000) })
+    assert.equal(reply.toString(), 'ping')
+  })
+}
+
 test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME copy and symlink installs', async t => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-cli-')))
-  t.after(() => rm(root, { recursive: true, force: true }))
+  let active
+  const checkRunning = await cleanupCli(t, root, async () => {
+    if (active) await stopCli(active)
+  })
+
+  function startCli(binPath, args, { cwd, env }) {
+    checkRunning()
+    const child = spawn('zsh', [binPath, ...args], {
+      cwd, env, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, killSignal: 'SIGKILL'
+    })
+    let error
+    child.on('error', err => { error = err })
+    const closed = new Promise(resolve => child.once('close', code => {
+      active = undefined
+      resolve({ code, error })
+    }))
+    active = { child, closed }
+    return active
+  }
+
+  async function stopCli({ child, closed }) {
+    child.kill('SIGTERM')
+    const timer = setTimeout(() => child.kill('SIGKILL'), 2000)
+    const result = await Promise.race([closed, delay(4000, null, { ref: false })])
+    clearTimeout(timer)
+    assert.ok(result, `CLI ${child.pid} did not close, retained ${root}`)
+    if (result.error) throw result.error
+    return result.code
+  }
+
+  async function runCliSync(binPath, args, options) {
+    const { child, closed } = startCli(binPath, args, options)
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', d => { stdout += d })
+    child.stderr.on('data', d => { stderr += d })
+    const { code, error } = await closed
+    if (error) throw error
+    return { code, stdout, stderr }
+  }
 
   const repo = join(root, 'cli-repo')
   const nonGit = join(root, 'not-a-repo')
@@ -832,15 +976,8 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
 
   // Helper to spawn CLI server, wait for listening line, verify HTTP 200, and terminate cleanly
   async function verifyLiveCli(binPath, env) {
-    const child = spawn('zsh', [binPath, 'ui', '--port', '0', '--no-open'], {
-      cwd: repo,
-      env,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 30_000,
-      killSignal: 'SIGKILL'
-    })
-    t.after(() => child.kill('SIGKILL'))
-
+    const cli = startCli(binPath, ['ui', '--port', '0', '--no-open'], { cwd: repo, env })
+    const { child, closed } = cli
     let stdout = ''
     let stderr = ''
     child.stderr.on('data', d => {
@@ -849,7 +986,6 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
 
     const port = await new Promise((resolvePort, rejectPort) => {
       const timer = setTimeout(() => {
-        child.kill('SIGKILL')
         rejectPort(new Error(`CLI startup timed out. stdout=${stdout} stderr=${stderr}`))
       }, 5000)
 
@@ -862,13 +998,18 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
         }
       })
 
-      child.on('exit', code => {
+      closed.then(({ code, error }) => {
         clearTimeout(timer)
-        rejectPort(new Error(`CLI exited prematurely (${code}): ${stderr}`))
+        rejectPort(error ?? new Error(`CLI exited prematurely (${code}): ${stderr}`))
       })
     })
 
     assert.ok(port > 0)
+    if (process.env.MERGECRAFT_INTERRUPT_TEST === '1') {
+      console.log(`CLI ready ${process.pid} ${child.pid} ${port} ${basename(fixtureHome)}`)
+      await closed
+      assert.fail('CLI exited before interruption')
+    }
     const logo = await httpRequest(port, '/static/mergecraft-logo.svg')
     assert.equal(logo.status, 200)
     const guides = await httpRequest(port, '/api/guides')
@@ -884,11 +1025,7 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
     assert.equal(cfgRes.status, 200)
     assert.ok(cfgRes.json.roles.length >= 4)
 
-    const exitCode = await new Promise(resolveExit => {
-      child.on('close', code => resolveExit(code))
-      child.kill('SIGTERM')
-    })
-    assert.equal(exitCode, 0)
+    assert.equal(await stopCli(cli), 0)
   }
 
   // 1. Direct repo checkout in disposable empty HOME (falls back to repo models.conf)
