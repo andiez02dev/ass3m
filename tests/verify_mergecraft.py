@@ -2225,6 +2225,44 @@ else:
     symlinks = [p.relative_to(REPO).as_posix() for p in REPO.rglob('*')
                 if not p.relative_to(REPO).parts[0] in ('.git', '.flow') and p.is_symlink()]
     assert not symlinks, ('repo files must not be symlinks', symlinks)
+
+# Match complete steps in Verify's block style so a skipped or masked command cannot pass.
+workflow = (REPO / '.github/workflows/verify.yml').read_text()
+workflow = re.sub(r'^[ \t]*#.*\n?', '', workflow, flags=re.M)
+plugin_job = re.search(r'^  verify-orca-plugin:\n(.*?)(?=^ {0,2}\S|\Z)', workflow, re.M | re.S)
+assert plugin_job, 'missing verify-orca-plugin job'
+job = plugin_job.group(1)
+assert '    runs-on: ubuntu-24.04' in job.splitlines(), 'plugin CI runner'
+assert not re.search(r'^    (?:if|continue-on-error):', job, re.M), 'plugin CI job must be blocking'
+steps = [s.rstrip() for s in re.findall(r'^      - (.*?)(?=^      - |^    \S|\Z)', job, re.M | re.S)]
+
+
+def plugin_step(header):
+    matches = [step for step in steps if step.partition('\n')[0] == header]
+    assert len(matches) == 1, ('expected one plugin CI step', header)
+    return matches[0]
+
+
+prepare = plugin_step('name: Prepare Orca CLI')
+launcher = '"$RUNNER_TEMP/extracted/opt/Orca/resources/bin/orca-ide"'
+for verb in ('validate', 'check', 'inspect', 'test'):
+    header = f'name: {verb.title()} Tracker plugin'
+    step = plugin_step(header)
+    timeout = '\n        timeout-minutes: 5' if verb == 'test' else ''
+    flags = ' --json' if verb in ('inspect', 'test') else ''
+    assert step == f"{header}{timeout}\n        run: '{launcher} plugin {verb} .{flags}'", ('plugin CI command', verb)
+    assert steps.index(prepare) < steps.index(step), ('prepare Orca before', verb)
+
+install_zsh = plugin_step('name: Install zsh')
+assert install_zsh == """name: Install zsh
+        run: |
+          if ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends zsh
+          fi""", 'plugin CI zsh installation'
+setup_node = next(i for i, step in enumerate(steps) if step.startswith('uses: actions/setup-node@'))
+assert setup_node < steps.index(install_zsh) < steps.index(plugin_step('name: Test Tracker plugin')), 'plugin CI zsh order'
+
 for name, text in texts.items():
     for prefix, name_ref in re.findall(r'(~/\.agents/mergecraft/|~/\.orca/mergecraft/)([\w.-]+)', text):
         assert (installed[prefix] / name_ref).exists(), (name, prefix + name_ref)

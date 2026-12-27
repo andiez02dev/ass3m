@@ -86,6 +86,13 @@ jobs:
           node-version: '24.22.2'
           package-manager-cache: false
 
+      - name: Install zsh
+        run: |
+          if ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends zsh
+          fi
+
       - name: Show tested commit and tool versions
         run: |
           git rev-parse HEAD
@@ -111,3 +118,7 @@ jobs:
 
       - name: Inspect Tracker plugin
         run: '"$RUNNER_TEMP/extracted/opt/Orca/resources/bin/orca-ide" plugin inspect . --json'
+
+      - name: Test Tracker plugin
+        timeout-minutes: 5
+        run: '"$RUNNER_TEMP/extracted/opt/Orca/resources/bin/orca-ide" plugin test . --json'
