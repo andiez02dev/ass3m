@@ -4,6 +4,8 @@ Run `ass3m doctor` before testing. It reports tool versions, available runtimes 
 
 ## Web setup
 
+For disposable checks, follow the [Tester cleanup rules](../tester.md#tools). Keep one isolated environment through browser close and confirm shutdown before removing it. The installations below are deliberate machine setup.
+
 Install Google Chrome from https://www.google.com/chrome/. Use Node 20 or newer. With Node 24.22.2 installed through nvm, run these commands from the test shell.
 
 ```sh
@@ -27,17 +29,49 @@ export PATH="$JAVA_HOME/bin:$PATH"
 
 Install Maestro 2.13.0 from https://github.com/mobile-dev-inc/maestro/releases/tag/cli-2.13.0. To install a fresh copy without edits to shell profiles, extract the pinned distribution from a temporary directory.
 
-```sh
-. "$HOME/.agents/mergecraft/e2e/versions.conf"
-maestro_tmp="$(mktemp -d)"
-curl -fLsS "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip" -o "$maestro_tmp/maestro.zip" &&
-  unzip -q "$maestro_tmp/maestro.zip" -d "$maestro_tmp" &&
-  test ! -e "$HOME/.maestro" &&
-  mv "$maestro_tmp/maestro" "$HOME/.maestro"
-export PATH="$HOME/.maestro/bin:$PATH"
+```zsh
+(
+  . "$HOME/.agents/mergecraft/e2e/versions.conf" || exit 1
+  [[ ! -e "$HOME/.maestro" && ! -L "$HOME/.maestro" ]] || exit 1
+  zmodload zsh/stat || exit 1
+  maestro_tmp=$(mktemp -d "${TMPDIR:-/tmp}/maestro.XXXXXXXX") || exit 1
+  zstat -L -H original -- "$maestro_tmp" || { print -u2 -- "Cleanup unresolved: $maestro_tmp"; exit 1; }
+  child=
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap '
+    rc=$?
+    trap "" INT TERM
+    if [[ -n $child ]]; then
+      kill -TERM "$child" 2>/dev/null
+      wait "$child" 2>/dev/null
+    fi
+    if zstat -L -H current -- "$maestro_tmp" &&
+       [[ ! -L $maestro_tmp && -d $maestro_tmp &&
+          $current[device] == $original[device] && $current[inode] == $original[inode] ]]; then
+      rm -rf -- "$maestro_tmp" || { print -u2 -- "Cleanup failed: $maestro_tmp"; (( rc )) || rc=1; }
+    else
+      print -u2 -- "Cleanup unresolved: $maestro_tmp"
+      (( rc )) || rc=1
+    fi
+    exit "$rc"
+  ' EXIT
+  run_step() {
+    "$@" &
+    child=$!
+    wait "$child"
+    result=$?
+    child=
+    return "$result"
+  }
+  run_step curl -fLsS "https://github.com/mobile-dev-inc/maestro/releases/download/cli-$MAESTRO_VERSION/maestro.zip" -o "$maestro_tmp/maestro.zip" &&
+    run_step unzip -q "$maestro_tmp/maestro.zip" -d "$maestro_tmp" &&
+    [[ ! -e "$HOME/.maestro" && ! -L "$HOME/.maestro" ]] &&
+    mv "$maestro_tmp/maestro" "$HOME/.maestro"
+) && export PATH="$HOME/.maestro/bin:$PATH"
 ```
 
-If Maestro is already installed, use the same pinned release to update it through the existing installation method. Delete the temporary download after installation.
+If Maestro is already installed, use the same pinned release to update it through the existing installation method.
 
 For Android, install SDK platform-tools, emulator, cmdline-tools and the API 37.1 Google Play 16 KB ARM64 system image in Android Studio. Set `ANDROID_HOME` to the SDK location and create the AVD once.
 

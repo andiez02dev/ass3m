@@ -2250,6 +2250,10 @@ for phrase in [
 tester_request = texts['agents/mergecraft/tester-request.template.md']
 assert tester_request.splitlines()[0] == 'Read ~/.agents/mergecraft/tester.md before anything else.'
 assert 'boot for this run' in tester_request
+assert '## Task resource cleanup' in texts['agents/mergecraft/builder.md'].splitlines()
+for role in ['lead', 'reviewer', 'tester']:
+    assert '](builder.md#task-resource-cleanup)' in texts[f'agents/mergecraft/{role}.md'], role
+assert tester_request.splitlines().index('## Cleanup') > tester_request.splitlines().index('## Cases')
 assert '~/.agents/mergecraft/tester.md' in texts['agents/mergecraft/lead.md'].split('## Plan')[0]
 assert '## Impact' in texts['agents/mergecraft/plan.template.md']
 for phrase in ['duplicate full', 'unpublished', 'two-endpoint', 'merge-base', 'that impact missed', 'fill its impact']:
