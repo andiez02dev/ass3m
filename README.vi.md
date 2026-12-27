@@ -209,7 +209,7 @@ orca plugin inspect . --json
 
 Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả lập Orca và các agent. Các bài kiểm tra worker, trạng thái agent của Tracker và giao diện Web (`ass3m ui`) dùng bộ chạy test tích hợp của Node (riêng bài kiểm tra worker và Web UI tạo thêm repo Git tạm). Các bước kiểm tra manifest và plugin dùng CLI Orca và có thể chạy mà không cần mở ứng dụng. Để kiểm tra tích hợp IDE, tài khoản và điều phối agent, cần chạy riêng một vòng build và review thực tế.
 
-[Workflow cho PR](.github/workflows/verify.yml) tự hủy các lượt chạy cũ khi cùng PR có commit mới và chạy song song hai job với Node 24.22.2. `Verify (Linux)` trên `ubuntu-latest` kiểm tra cú pháp zsh, bộ kiểm tra Python và các bài test Node. `Verify (Linux · Orca plugin)` trên `ubuntu-24.04` kiểm tra mã SHA-256 của gói Orca 1.4.312 amd64 rồi chạy `orca-ide plugin validate` và `orca-ide plugin check`. Xem kết quả cả hai job của đúng commit trên PR để xác nhận toàn bộ tám bước kiểm tra đã qua.
+[Workflow cho PR](.github/workflows/verify.yml) tự hủy các lượt chạy cũ khi cùng PR có commit mới và chạy song song hai job với Node 24.22.2. `Verify (Linux)` trên `ubuntu-latest` kiểm tra cú pháp zsh, bộ kiểm tra Python và các bài test Node. `Verify (Linux · Orca plugin)` trên `ubuntu-24.04` kiểm tra mã SHA-256 của gói Orca 1.4.312 amd64 rồi chạy `orca-ide plugin validate`, `orca-ide plugin check`, `orca-ide plugin inspect` và `orca-ide plugin test`. Lệnh cuối dùng trình chạy test của Orca để chạy lại năm bộ test Node. Xem kết quả cả hai job của đúng commit trên PR để xác nhận toàn bộ các bước kiểm tra đã qua.
 
 ## Mở rộng
 
