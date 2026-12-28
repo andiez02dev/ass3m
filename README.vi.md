@@ -174,7 +174,9 @@ Khi bản checkout chính của repo có tệp `.flow/plan.md` an toàn trên m�
 
 Khi Orca báo plugin ở trạng thái running hoặc idle, `ass3m new` và `ass3m open` chỉ mở hai pane Tech Lead và Builder. Khi plugin chưa chạy, ASS3M mở thêm pane tracker trong terminal. Bạn vẫn có thể chạy `ass3m track` trong terminal.
 
-Bấm vào một dòng task để mở trang Task, xem thông tin Git, trạng thái các vai trò, hồ sơ theo giai đoạn, kết quả review kèm lý do và hoạt động gần đây. Bấm vào thẻ agent để chuyển đến terminal, hoặc mở worktree nếu agent đang dùng Orca Chat. Hồ sơ mở trong trình chỉnh sửa của Orca, tại worktree của task. Dùng **Open worktree** để chuyển thẳng đến worktree, hoặc **‹ Tracker** để quay về danh sách. Khi plugin còn chạy, chọn dự án thư mục **ASS3M** để trở lại trang đang xem. Trang Task dùng [ảnh đại diện Humation theo giấy phép MIT](plugins/mergecraft-tracker/assets/avatars/LICENSE.md).
+Bấm vào một dòng task để mở trang Task. Đầu trang hiển thị nhánh, mã HEAD rút gọn và trạng thái thay đổi trong worktree. **Waiting for you** và **Next step** cho biết việc đang chờ bạn và bước tiếp theo. Dòng review cho biết báo cáo đánh giá commit nào. Mở **Git details** để xem SHA đầy đủ, nhánh gốc và các mã định danh.
+
+Chọn một trong sáu bước để xem agent, bằng chứng và hoạt động gần đây của bước đó. Nhãn **Now** vẫn đánh dấu giai đoạn hiện tại khi bạn chọn bước khác. Bấm **Focus** để chuyển đến terminal, **Open worktree** để mở worktree của một phiên Orca Chat hoặc **Open** để đọc hồ sơ trong trình chỉnh sửa của worktree đó. Mở **All sessions** để xem các phiên khác và những vai trò chưa mở phiên. **Activity history** liệt kê từng sự kiện đã ghi nhận. Dùng **‹ Tracker** để quay về danh sách. Khi plugin còn chạy, chọn dự án thư mục **ASS3M** để trở lại trang đang xem. Ảnh đại diện các vai trò dùng [DiceBear Pixel Art theo giấy phép CC0 1.0](plugins/mergecraft-tracker/assets/sidebar-avatars/LICENSE.md).
 
 Bấm vào biểu tượng agent để chuyển đến terminal, hoặc mở worktree nếu agent đang dùng Orca Chat. Dùng **Next agent** trong Tracker hoặc lệnh **ASS3M: Jump to next agent that needs you** để lần lượt đến các agent đang cần bạn.
 
