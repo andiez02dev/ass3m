@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ASS3M</title>
+<link rel="stylesheet" href="./view.css">
+<link rel="stylesheet" href="./sidebar.css">
+<body>
+  <main>
+    <header>
+      <span class="quiet" id="repo"></span>
+      <button type="button" class="btn sm" id="full-view" hidden>Full view</button>
+      <h1 id="name" hidden></h1>
+      <span class="quiet" title="Every window shows the worktree that is active in Orca. This window may have another one open.">Shared across windows</span>
+      <p id="feedback" role="status"></p>
+    </header>
+    <div id="content"><p class="muted">Loading task…</p></div>
+    <button type="button" class="btn sm" id="retry" hidden>Try again</button>
+  </main>
+  <script type="module" src="./sidebar.mjs" onerror="document.querySelector('#content').textContent = 'Open ASS3M in the Orca desktop app.'"></script>
+</body>
+</html>

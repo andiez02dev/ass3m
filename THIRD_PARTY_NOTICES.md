@@ -73,3 +73,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 See [the avatar notice](plugins/mergecraft-tracker/assets/avatars/LICENSE.md) for the source version, original hashes and viewBox change.
+
+## plugins/mergecraft-tracker/assets/sidebar-avatars
+
+Pixel Art by DiceBear, under CC0 1.0. See the [sidebar portrait notice](plugins/mergecraft-tracker/assets/sidebar-avatars/LICENSE.md) for the license, source, settings and hashes.

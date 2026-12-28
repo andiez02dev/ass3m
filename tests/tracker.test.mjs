@@ -219,7 +219,7 @@ test('the status bar and sole Tracker palette command share the isolated editor 
   }])
   assert.deepEqual(capabilities.map(({ kind }) => kind), ['workspace:read', 'workspace:write', 'storage:own', 'agent:read'])
   assert.deepEqual(contributes.panels, [{
-    id: 'sidebar', title: 'ASS3M', icon: 'hammer', entry: 'plugins/mergecraft-tracker/sidebar.jsx', ui: 'components'
+    id: 'sidebar', title: 'ASS3M', icon: 'hammer', entry: 'plugins/mergecraft-tracker/sidebar.html', ui: 'html'
   }])
   assert.deepEqual([...requests.keys()].sort(), [
     'tracker.action', 'tracker.focus', 'tracker.get', 'tracker.next', 'tracker.openFile', 'tracker.openTab',

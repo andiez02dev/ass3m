@@ -359,3 +359,43 @@ test('each role avatar matches the approved Humation original with only the new 
     assert.equal(createHash('sha256').update(restored).digest('hex'), hash, role)
   }
 })
+
+test('T26: the HTML sidebar ships the four approved CC0 portraits and their provenance', async () => {
+  const source = 'https://api.dicebear.com/9.x/pixel-art/svg?'
+  const expected = {
+    lead: [
+      '821a8177ec55414c6d570c01ef1c1309148c16d68882172261848a14423a93c6',
+      'seed=Tech%20Lead&backgroundColor=e3d7fe&hair=short19&hairColor=34254b&hatProbability=0&glasses=dark02&glassesColor=302437&glassesProbability=100&skinColor=b68655&clothingColor=7656bd&clothing=variant01&mouth=happy04&beardProbability=0&accessoriesProbability=0'
+    ],
+    builder: [
+      '4bfb165a7eb6db03124c4f128f25e861882d359c03c15ba7be64e02628f48277',
+      'seed=Builder&backgroundColor=ffe4b8&hat=variant04&hatProbability=100&hatColor=f5a623&hair=short01&hairColor=603a14&skinColor=e0b687&clothing=variant01&clothingColor=2663a3&beard=variant04&beardProbability=100&glassesProbability=0&mouth=happy05&accessoriesProbability=0'
+    ],
+    reviewer: [
+      'fe61af5a83635493c76bac553caf5c6c2da45abf1800ced2df9d9c4b1126f707',
+      'seed=Code%20Reviewer&backgroundColor=bae7e0&hat=variant03&hatProbability=100&hatColor=168880&hair=short04&hairColor=603a14&skinColor=eac393&glasses=dark02&glassesColor=263344&glassesProbability=100&clothing=variant12&clothingColor=317d79&mouth=happy06&beardProbability=0&accessoriesProbability=0'
+    ],
+    tester: [
+      'be9a83ab717d45a027aecfc6e11a96271f98e3a997c35a6e119905a9cc737c7c',
+      'seed=QA%20Tester&backgroundColor=fbd4de&hat=variant07&hatProbability=100&hatColor=dc476a&hair=long01&hairColor=4d262d&skinColor=f5cfa0&clothing=variant03&clothingColor=b84364&glassesProbability=0&mouth=happy06&beardProbability=0&accessoriesProbability=0'
+    ],
+  }
+  const noticePath = 'plugins/mergecraft-tracker/assets/sidebar-avatars/LICENSE.md'
+  const noticeUrl = new URL('../' + noticePath, import.meta.url)
+  const notice = await readFile(noticeUrl, 'utf8')
+  const lines = notice.split('\n')
+  const license = 'https://creativecommons.org/publicdomain/zero/1.0/'
+  assert.ok(notice.includes(license))
+  assert.ok(notice.includes('https://www.figma.com/community/file/1198754108850888330'))
+  for (const [role, [hash, query]] of Object.entries(expected)) {
+    const svg = await readFile(new URL(role + '.svg', noticeUrl))
+    assert.equal(createHash('sha256').update(svg).digest('hex'), hash, role)
+    assert.ok(svg.toString().includes('CC0 1.0'), role)
+    const entry = lines.findIndex(line => line.startsWith('- `' + role + '.svg`'))
+    assert.ok(entry >= 0, role)
+    assert.ok(lines[entry].includes(hash), role)
+    assert.equal(lines[entry + 1].trim(), source + query, role)
+  }
+  const notices = await readFile(new URL('../THIRD_PARTY_NOTICES.md', import.meta.url), 'utf8')
+  assert.ok(notices.includes('](' + noticePath + ')'))
+})
