@@ -5,7 +5,7 @@ import fs, { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writ
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runOrca } from '../plugins/mergecraft-tracker/tab.mjs'
+import { runOrca, tabFolder } from '../plugins/mergecraft-tracker/tab.mjs'
 import activateWorker, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
 import { registerActions as registerWorkerActions } from '../plugins/mergecraft-tracker/actions.mjs'
 import { latestReview, planFacts } from '../plugins/mergecraft-tracker/flow.mjs'
@@ -208,14 +208,21 @@ test('the status bar and sole Tracker palette command share the isolated editor 
   assert.equal(opener, 'tracker.open')
   assert.deepEqual(contributes.commands.map(({ id }) => id), [opener, 'tracker.next'])
   assert.equal(contributes.panels, undefined)
-  assert.equal(requests.has('tracker.openTab'), false)
+  assert.deepEqual([...requests.keys()].sort(), [
+    'tracker.action', 'tracker.focus', 'tracker.get', 'tracker.next', 'tracker.openFile', 'tracker.openTab',
+    'tracker.projects', 'tracker.setup', 'tracker.sidebar', 'tracker.task'
+  ])
   assert.equal(await commands.get(opener)(), undefined)
   assert.deepEqual(calls, [[
     'plugin', 'open', 'local.ass3m', '--editor', join(home, '.local/state/mergecraft/ASS3M/ASS3M Tracker'),
     '--environment', 'local', '--json'
   ]])
+  assert.deepEqual(await requests.get('tracker.openTab')({ workspaceId: 'other', terminalId: 'elsewhere', path: '/other' }),
+    { ok: true })
+  assert.deepEqual(calls[1], calls[0])
   fail = true
   assert.equal(await commands.get(opener)(), 'Editor unavailable')
+  assert.deepEqual(await requests.get('tracker.openTab')(), { ok: false, message: 'Editor unavailable' })
 })
 
 test('one phase per local worktree, including selection from a second layout', async t => {
@@ -270,7 +277,8 @@ test('one phase per local worktree, including selection from a second layout', a
   await activate({
     host, log() {}, commands: { register(name, fn) { if (name === 'tracker.open') openTracker = fn } },
     events: { on(name, fn) { if (name === 'workspace.changed') refresh = fn } },
-    panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn }, post() { posts++ } }
+    panels: { handle(name, fn) { if (name === 'tracker.get') snapshot = fn },
+      post(name) { if (name === 'tracker.changed') posts++ } }
   }, runOrca)
   assert.equal(status, 'ASS3M · Planned')
   assert.deepEqual(snapshot().rows.map(row => row.name), ['a', 'b', 'c'])
@@ -1547,7 +1555,8 @@ test('Task requests keep a current page and open only safe records in the same t
     } },
     events: { on: (name, handler) => events.set(name, handler) },
     commands: { register: (name, handler) => commands.set(name, handler) },
-    panels: { handle: (name, handler) => panels.set(name, handler), post() { posts++ } },
+    panels: { handle: (name, handler) => panels.set(name, handler),
+      post(name) { if (name === 'tracker.changed') posts++ } },
     log() {}
   }, args => {
     assert.equal(panels.get('tracker.get')().task ?? null, null, 'page resets before the tab opener runs')
@@ -1759,6 +1768,7 @@ async function taskScanFixture(t, agents = []) {
     log() {},
     panels: { handle: (name, handler) => requests.set(name, handler),
       post(name) {
+        if (name === 'sidebar.changed') return
         assert.equal(name, 'tracker.changed')
         published.push(requests.get('tracker.get')())
       } },
@@ -2408,8 +2418,9 @@ async function projectFixture(t, runner = cliStub({ repos: inventoryRepos })) {
   const projects = []
   const list = { workspaces: [], truncated: false }
   const calls = [], posts = [], launches = []
+  const sidebarPosts = []
   const state = { agents: {}, time: 1000 }
-  const rpc = {}, events = {}
+  const rpc = {}, events = {}, commands = {}
   t.mock.method(Date, 'now', () => state.time)
   t.mock.method(globalThis, 'setInterval', () => ({ unref() {} }))
   async function add(id, projectId = 'r-' + id, branch = 'feature/' + id, ticket = 'DEMO-1201') {
@@ -2429,8 +2440,12 @@ async function projectFixture(t, runner = cliStub({ repos: inventoryRepos })) {
     return ws
   }
   const start = () => activate({
-    panels: { handle(name, fn) { rpc[name.slice(8)] = fn }, post() { posts.push(rpc.get()) } },
-    events: { on(name, fn) { events[name] = fn } }, commands: { register() {} }, log: console.error,
+    panels: { handle(name, fn) { rpc[name.slice(8)] = fn }, post(name) {
+      if (name === 'tracker.changed') posts.push(rpc.get())
+      if (name === 'sidebar.changed') sidebarPosts.push(rpc.sidebar())
+    } },
+    events: { on(name, fn) { events[name] = fn } }, commands: { register(name, fn) { commands[name] = fn } },
+    log: console.error,
     host: { async call(name, input) {
       calls.push([name, input])
       switch (name) {
@@ -2438,7 +2453,7 @@ async function projectFixture(t, runner = cliStub({ repos: inventoryRepos })) {
           if (state.failed) throw Error('offline')
           await state.onList?.()
           return list
-        case 'workspace.readContext': return { workspaceId: state.selected }
+        case 'workspace.readContext': return state.readContext ? state.readContext() : { workspaceId: state.selected }
         case 'project.list': return { projects }
         case 'agents.list':
           await state.onAgents?.(input)
@@ -2458,10 +2473,305 @@ async function projectFixture(t, runner = cliStub({ repos: inventoryRepos })) {
       }
     } }
   }, runner, async args => { launches.push(args) })
-  return { add, start, list, state, rpc, calls, posts, events, launches, runner,
+  return { add, start, list, state, rpc, calls, posts, sidebarPosts, events, commands, launches, runner,
     refresh: () => rpc.get({ refresh: true }), open: workspaceId => rpc.task({ workspaceId }),
     model: (scope = 'all') => trackerModel(rpc.get(), scope) }
 }
+
+test('sidebar T4 keeps B loading across an obsolete scan and a stale context read', async t => {
+  const { add, start, state, events, refresh, rpc, sidebarPosts } = await projectFixture(t)
+  const a = await add('api')
+  const b = await add('web', a.projectId)
+  await writeFile(planAt(a), '# First task\nStatus: planned\n')
+  await writeFile(planAt(b), '# Second task\nStatus: planned\n')
+  const context = ws => ({ workspaceId: ws.id, displayName: ws.name })
+  state.selected = a.id
+  await start()
+  assert.equal(rpc.sidebar().title, 'First task')
+  sidebarPosts.length = 0
+
+  let release
+  let entered
+  const held = new Promise(resolve => { release = resolve })
+  const started = new Promise(resolve => { entered = resolve })
+  state.onAgents = async () => { entered(); await held }
+  const inFlight = refresh()
+  await started
+  const changed = events['workspace.changed']({ context: context(b) })
+  try {
+    assert.deepEqual(rpc.sidebar(), { state: 'loading', name: 'web' })
+  } finally {
+    release()
+  }
+  await Promise.all([inFlight, changed])
+  assert.deepEqual(sidebarPosts, [{ state: 'loading', name: 'web' }])
+
+  state.selected = b.id
+  await refresh()
+  assert.deepEqual(sidebarPosts.map(({ state, name, title }) => [state, name, title]),
+    [['loading', 'web', undefined], ['task', 'web', 'Second task']])
+})
+
+test('sidebar T3 T4 T19 discards an obsolete scan and follows the confirmed active workspace', async t => {
+  const { add, start, state, events, refresh, rpc, sidebarPosts } = await projectFixture(t)
+  const a = await add('api')
+  const b = await add('web', a.projectId)
+  const c = await add('other')
+  c.project = a.project
+  await writeFile(planAt(a), '# First task\nStatus: planned\n')
+  await writeFile(planAt(b), '# Second task\nStatus: planned\n')
+  await writeFile(planAt(c), '# Third task\nStatus: planned\n')
+  const context = ws => ({ workspaceId: ws.id, displayName: ws.name })
+  const changed = context => events['workspace.changed']({ context })
+  state.selected = a.id
+  await start()
+  sidebarPosts.length = 0
+
+  let release, entered
+  const held = new Promise(resolve => { release = resolve })
+  const started = new Promise(resolve => { entered = resolve })
+  state.onAgents = async () => { entered(); await held }
+  const inFlight = refresh()
+  await started
+  const toB = changed(context(b))
+  const toA = changed(context(a))
+  try {
+    await writeFile(planAt(a), '# Changed task\nStatus: planned\n')
+  } finally {
+    release()
+  }
+  await Promise.all([inFlight, toB, toA])
+  assert.deepEqual(sidebarPosts.map(({ name, title }) => [name, title]),
+    [['web', undefined], ['api', undefined], ['api', 'Changed task']])
+
+  sidebarPosts.length = 0
+  state.selected = b.id
+  await changed(context(b))
+  assert.deepEqual(sidebarPosts.map(({ name, title }) => [name, title]), [['web', undefined], ['web', 'Second task']])
+  sidebarPosts.length = 0
+  await changed(context(b))
+  assert.deepEqual(sidebarPosts, [])
+  state.selected = c.id
+  await events['workspace.changed']({})
+  assert.equal(rpc.sidebar().title, 'Second task')
+  await refresh()
+  assert.deepEqual(sidebarPosts.map(({ name, title }) => [name, title]), [['other', 'Third task']])
+
+  for (const context of [null, { displayName: 'Unidentified' }]) {
+    sidebarPosts.length = 0
+    state.readContext = () => context
+    await changed(context)
+    assert.deepEqual(sidebarPosts.map(({ state, name }) => [state, name]), [
+      ['loading', context?.displayName ?? null], ['unresolved', context?.displayName ?? null]
+    ])
+  }
+})
+
+test('sidebar T4 publishes from the repeat and reports an invalidated active row', async t => {
+  const { add, start, open, state, sidebarPosts, refresh, rpc } = await projectFixture(t)
+  const api = await add('api')
+  state.selected = api.id
+  await start()
+  assert.equal((await open(api.id)).ok, true)
+  sidebarPosts.length = 0
+  await writeFile(planAt(api), '# Before retry\nStatus: planned\n')
+  let scans = 0
+  state.onAgents = async () => {
+    if (++scans === 1) await writeFile(planAt(api), '# After retry\nStatus: building\n')
+  }
+  await refresh()
+  assert.equal(scans, 2)
+  assert.deepEqual(sidebarPosts.map(model => model.title), ['After retry'])
+  assert.equal(rpc.get().task.stale, false)
+
+  state.onAgents = () => rename(planAt(api), planAt(api) + '.saved')
+  await refresh()
+  assert.equal(rpc.get().task.stale, true)
+  assert.deepEqual(sidebarPosts.at(-1), {
+    state: 'unresolved', name: 'api', reason: 'The active checkout or task files could not be read.'
+  })
+})
+
+test('sidebar T4 publishes the scan when the full page changes tasks during it', async t => {
+  const { add, start, open, state, rpc, posts, sidebarPosts, refresh } = await projectFixture(t)
+  const api = await add('api')
+  const web = await add('web')
+  state.selected = api.id
+  await start()
+  assert.equal((await open(api.id)).ok, true)
+  sidebarPosts.length = posts.length = 0
+  await writeFile(planAt(api), '# Current sidebar title\nStatus: planned\n')
+  let release, entered
+  const held = new Promise(resolve => { release = resolve })
+  const started = new Promise(resolve => { entered = resolve })
+  state.onAgents = async () => { entered(); await held }
+  let reads = 0
+  state.readContext = () => {
+    if (++reads === 2) assert.equal(rpc.sidebar().title, 'Current sidebar title')
+    return { workspaceId: api.id }
+  }
+  const inFlight = refresh()
+  await started
+  const switched = open(web.id)
+  release()
+  await inFlight
+  assert.equal((await switched).ok, true)
+  assert.deepEqual(sidebarPosts.map(model => model.title), ['Current sidebar title'])
+  assert.deepEqual(posts.map(snapshot => snapshot.task?.workspaceId), [web.id])
+})
+
+test('sidebar T1 T2 projects only display fields and reading it does no work', async t => {
+  const { add, start, list, state, calls, rpc, runner } = await projectFixture(t)
+  const api = await add('private-workspace-id', 'private-project-id')
+  const primary = { ...api, name: 'Primary checkout', path: join(api.path, '..', api.projectId), project: 'Example repo' }
+  list.workspaces = [primary]
+  await mkdir(join(primary.path, '.flow'))
+  const sha = gitAt(primary.path, 'rev-parse', 'HEAD')
+  await writeFile(planAt(primary), '# Task title\nStatus: built\nTicket: DEMO-18\nBranch: refs/heads/main\nNext: Owner — read .flow/plan.md\n')
+  await writeFile(join(primary.path, '.flow/review-r1.md'), 'Verdict: PASS\nReviewed SHA: ' + sha)
+  await writeFile(join(primary.path, '.flow/test-report-1.md'), 'Result: PASS\nTested SHA: ' + sha)
+  state.agents[api.id] = [{ ...pane('private-terminal-id', 'waiting', 'lead · private-pane-title'),
+    sessionId: 'private-session-id' }]
+  state.selected = api.id
+  await start()
+  calls.length = runner.calls.length = 0
+  const model = rpc.sidebar()
+  assert.deepEqual(model, {
+    state: 'task', name: 'Primary checkout', repo: 'Example repo', branch: 'main',
+    ticket: 'DEMO-18', title: 'Task title', stage: { label: 'Review', position: 5 },
+    phase: 'Built', owner: true, next: 'Owner — read .flow/plan.md',
+    agents: [{ name: 'Tech Lead', state: 'needs', label: 'Needs you' }], review: 'Passed', qa: 'PASS'
+  })
+  for (const sentinel of [api.id, api.projectId, primary.path, sha, 'private-terminal-id', 'private-session-id']) {
+    assert.ok(!JSON.stringify(model).includes(sentinel))
+  }
+  assert.deepEqual([calls, runner.calls], [[], []])
+})
+
+test('sidebar T5 T6 distinguishes no task, unavailable data and the Tracker folder', async t => {
+  const { add, start, list, state, events, posts, rpc, refresh } = await projectFixture(t)
+  const api = await add('api')
+  const web = await add('web')
+  const primaryPath = join(web.path, '..', web.projectId)
+  await mkdir(join(primaryPath, '.flow'))
+  const nestedPath = join(web.path, 'nested')
+  await mkdir(join(nestedPath, '.flow'), { recursive: true })
+  const remote = { ...web, id: 'remote', hostId: 'ssh:remote' }
+  const missing = { ...web, id: 'missing', path: web.path + '-missing' }
+  const invalid = { ...web, id: 'invalid', path: 'relative/path' }
+  const nested = { ...web, id: 'nested', path: nestedPath }
+  const primary = { ...web, id: 'primary', path: primaryPath }
+  const folder = { id: 'folder', kind: 'folder', hostId: null, path: join(web.path, '..'), name: 'Local folder' }
+  const tracker = { ...folder, id: 'tracker', name: 'ASS3M', path: tabFolder() }
+  list.workspaces.push(remote, missing, invalid, nested, primary, folder, tracker)
+  const select = async (id, name = id) => {
+    state.readContext = () => id === null ? null : { workspaceId: id, displayName: name }
+    await events['workspace.changed']({ context: state.readContext() })
+    return rpc.sidebar()
+  }
+  state.selected = api.id
+  await start()
+  const expectState = (model, state, name) => assert.deepEqual(model, { state, name })
+  const unavailable = (model, name, reason) => assert.deepEqual(model, { state: 'unresolved', name, reason })
+  expectState(await select(tracker.id), 'tracker', 'ASS3M')
+  assert.equal(rpc.get().lastSelected.workspaceId, api.id)
+  expectState(await select(primary.id), 'no-task', web.name)
+  expectState(await select(folder.id), 'no-task', 'Local folder')
+  unavailable(await select(remote.id), web.name, 'The active workspace is on a remote host.')
+  unavailable(await select(nested.id), web.name, 'The active path is nested in a checkout.')
+  unavailable(await select(invalid.id), web.name, 'The active workspace has no readable local worktree path.')
+  unavailable(await select(missing.id), web.name, 'The active checkout is missing.')
+  unavailable(await select(null), null, 'Orca has no active workspace.')
+  unavailable(await select('unknown', 'Known label'), 'Known label', 'Active workspace is not listed.')
+
+  posts.length = 0
+  state.readContext = () => ({ workspaceId: 'unknown', displayName: 'Renamed label' })
+  await refresh()
+  unavailable(rpc.sidebar(), 'Renamed label', 'Active workspace is not listed.')
+  assert.deepEqual(posts, [], 'a sidebar-only label change leaves the editor snapshot alone')
+  state.failed = true
+  await refresh()
+  unavailable(rpc.sidebar(), 'Renamed label', 'Orca workspace list unavailable.')
+  state.failed = false
+  state.readContext = () => { throw Error('offline') }
+  await refresh()
+  unavailable(rpc.sidebar(), null, 'Orca workspace context unavailable.')
+
+  list.truncated = true
+  assert.equal((await select(api.id)).state, 'task')
+  unavailable(await select('missing-from-partial-list'), 'missing-from-partial-list', 'Orca returned a partial workspace list.')
+  const flow = join(api.path, '.flow')
+  await rename(flow, flow + '.saved')
+  expectState(await select(api.id), 'no-task', api.name)
+  await writeFile(flow, 'not a directory')
+  expectState(await select(api.id), 'no-task', api.name)
+  await rm(flow)
+  await symlink(flow + '.saved', flow)
+  expectState(await select(api.id), 'no-task', api.name)
+  await rm(flow)
+  await rename(flow + '.saved', flow)
+  await rename(join(api.path, '.git'), join(api.path, '.git.saved'))
+  unavailable(await select(api.id), api.name, 'The active checkout or task files could not be read.')
+})
+
+test('sidebar T7 T8 T9 preserves the open Task and agent cursor when opening Full view', async t => {
+  const runner = cliStub({ fallback: async () => {
+    state.selected = 'tracker'
+    await events['workspace.changed']({ context: { workspaceId: 'tracker', displayName: 'ASS3M' } })
+  } })
+  const { add, start, state, events, list, calls, rpc, open, commands } = await projectFixture(t, runner)
+  await add('api')
+  await add('web')
+  list.workspaces.push({ id: 'tracker', kind: 'folder', hostId: null, path: tabFolder(), name: 'ASS3M' })
+  state.selected = 'api'
+  state.agents.api = [pane('first', 'waiting'), pane('second', 'waiting')]
+  await start()
+  assert.equal((await open('web')).ok, true)
+  assert.equal(rpc.sidebar().name, 'api')
+  await rpc.next()
+  assert.equal(rpc.get().agents.next.terminalId, 'second')
+  const { task, lastSelected } = rpc.get()
+  calls.length = 0
+  assert.deepEqual(await rpc.openTab(), { ok: true })
+  assert.deepEqual(rpc.get().task, task)
+  assert.deepEqual(rpc.get().lastSelected, lastSelected)
+  assert.equal(rpc.get().agents.next.terminalId, 'second')
+  assert.equal(rpc.sidebar().state, 'tracker')
+  assert.ok(calls.every(([name]) => !['workspace.open', 'editor.open', 'terminal.focus'].includes(name)))
+  assert.equal(await commands['tracker.open'](), undefined)
+  assert.equal(rpc.get().task, null)
+  assert.equal(rpc.sidebar().state, 'tracker')
+})
+
+test('sidebar T21 retains current agent waits and reports held or unsafe plan reasons', async t => {
+  const { add, start, state, rpc, refresh } = await projectFixture(t)
+  const api = await add('api')
+  state.selected = api.id
+  await start()
+  assert.equal(rpc.sidebar().owner, true)
+  assert.deepEqual(rpc.sidebar().agents, [])
+  await writeFile(planAt(api), '# Held\nStatus: planned\nBranch: refs/heads/other\nNext: Owner — approve\n')
+  state.agents.api = [pane('current-agent', 'waiting')]
+  await refresh()
+  assert.equal(rpc.sidebar().owner, false)
+  assert.equal(rpc.sidebar().next, 'Plan for refs/heads/other: Owner — approve')
+  assert.equal(rpc.sidebar().agents[0].state, 'needs')
+  await writeFile(planAt(api), '# Held\nStatus: planned\nBranch: refs/heads/other\n')
+  state.onAgents = () => { throw Error('unavailable') }
+  await refresh()
+  assert.equal(rpc.sidebar().next, 'Plan for refs/heads/other')
+  assert.equal(rpc.sidebar().agents, null)
+  delete state.onAgents
+  state.agents.api = []
+  await writeFile(planAt(api), 'Status: planned\nBranch: refs/heads/feature/api\n')
+  await refresh()
+  assert.equal(rpc.sidebar().next, 'Next step not recorded')
+  await rename(planAt(api), planAt(api) + '.saved')
+  await symlink(planAt(api) + '.saved', planAt(api))
+  await refresh()
+  assert.equal(rpc.sidebar().owner, false)
+  assert.equal(rpc.sidebar().next, 'Plan file unsafe')
+})
 
 test('a settled role follows its checkout but not a replacement under the same workspace id', async t => {
   const { add, start, refresh, state, list } = await projectFixture(t)

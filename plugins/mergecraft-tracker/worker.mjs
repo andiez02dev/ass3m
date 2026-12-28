@@ -6,7 +6,7 @@ import { classify } from './checkout.mjs'
 import { actionTarget, registerActions, trackedCheckout } from './actions.mjs'
 import { registerSetup } from './setup.mjs'
 import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from './agents.mjs'
-import { bandOf, ownerItems, stageFor } from './stages.mjs'
+import { bandOf, ownerItems, reviewReport, stageFor, STAGES } from './stages.mjs'
 import { openTab, runOrca, tabFolder } from './tab.mjs'
 import { taskFileName, taskModel, ticketHeader } from './task.mjs'
 
@@ -41,6 +41,26 @@ async function directoryState(path, absent) {
   }
 }
 
+const localWorkspace = ws => ws?.hostId === 'local' || ws?.hostId === null
+
+async function isTrackerWorkspace(ws, folder) {
+  return ws?.kind === 'folder' && localWorkspace(ws) &&
+    (ws.path === folder || ws.path === await realpath(folder).catch(() => null))
+}
+
+function sidebarTask(row, name) {
+  const { branch, binding, title, owner, next, agents, review, tester } = row
+  const position = STAGES.findIndex(stage => stage.id === row.stage) + 1
+  return {
+    state: 'task', name, repo: row.repo.name, branch, ticket: binding.ticket, title,
+    stage: { label: STAGES[position - 1]?.name ?? 'Unknown', position },
+    phase: row.label, owner,
+    next: next ?? (binding.state === 'active' ? null : binding.reason) ?? 'Next step not recorded',
+    agents: agents?.map(agent => ({ name: roleName(agent.role), state: agent.state, label: agent.label })) ?? null,
+    review: reviewReport(review), qa: tester ?? null
+  }
+}
+
 export default async function activate(orca, runCli = runOrca, runMergecraft) {
   let snapshot = { rows: [], note: 'Loading worktrees…', loading: true }
   const inventory = createRepoInventory({ runCli, onChange: schedule })
@@ -59,6 +79,16 @@ export default async function activate(orca, runCli = runOrca, runMergecraft) {
   let taskId = null
   let requestedTask = null
   const selectionEvents = []
+  let sidebar = { state: 'loading', name: null }
+  let selection
+  let differingId
+
+  function publishSidebar(next) {
+    if (!disposed && JSON.stringify(sidebar) !== JSON.stringify(next)) {
+      sidebar = next
+      orca.panels.post('sidebar.changed')
+    }
+  }
 
   function publish(next) {
     if (!disposed && JSON.stringify(snapshot) !== JSON.stringify(next)) {
@@ -79,18 +109,32 @@ export default async function activate(orca, runCli = runOrca, runMergecraft) {
     const listedTerminals = new Set()
     const roots = new Map()
     const checks = new Map()
+    const observedSelection = selection
+    let context
+    let contextFailed = false
+    let listFailed = false
+    let activeWorkspace
+    let activeTracker = false
+    let activeNoTask = false
+    let truncated = false
     const recentSelections = selectionEvents.splice(0)
     try {
-      const [list, context] = await Promise.all([
+      const [listResult, contextResult] = await Promise.allSettled([
         orca.host.call('workspace.list'), orca.host.call('workspace.readContext')
       ])
       if (disposed) return
+      contextFailed = contextResult.status === 'rejected'
+      context = contextResult.value
+      if (contextFailed || listResult.status === 'rejected') throw new Error('Workspace scan unavailable')
+      const list = listResult.value
+      truncated = list.truncated
       const folder = tabFolder()
       const activeId = context?.workspaceId ?? null
+      activeWorkspace = list.workspaces.find(ws => ws.id === activeId)
+      activeTracker = await isTrackerWorkspace(activeWorkspace, folder)
       for (const id of [activeId, ...recentSelections.reverse()]) {
         const workspace = list.workspaces.find(ws => ws.id === id)
-        if (workspace?.kind === 'folder' && (workspace.hostId === 'local' || workspace.hostId === null) &&
-            (workspace.path === folder || workspace.path === await realpath(folder).catch(() => null))) continue
+        if (id === activeId ? activeTracker : await isTrackerWorkspace(workspace, folder)) continue
         if (id && !workspace && list.truncated) continue
         const local = workspace?.kind === 'worktree' && workspace.hostId === 'local'
         lastSelected = {
@@ -143,6 +187,7 @@ export default async function activate(orca, runCli = runOrca, runMergecraft) {
         if (flow) {
           classifications.delete(path)
           if (flow !== 'removed') failures.set(ws.id, flow)
+          else if (ws.id === activeId) activeNoTask = true
           continue
         }
         const root = await realpath(path).catch(() => null)
@@ -156,7 +201,10 @@ export default async function activate(orca, runCli = runOrca, runMergecraft) {
           continue
         }
         try {
-          if (!await trackedCheckout(checkout, { reportErrors: true })) continue
+          if (!await trackedCheckout(checkout, { reportErrors: true })) {
+            if (ws.id === activeId) activeNoTask = true
+            continue
+          }
         } catch {
           failures.set(ws.id, 'unreadable')
           continue
@@ -275,6 +323,7 @@ export default async function activate(orca, runCli = runOrca, runMergecraft) {
         }
       }
     } catch {
+      listFailed = true
       for (const id of known.keys()) failures.set(id, 'list-unavailable')
       next = { rows: [], lastSelected, note: 'Orca workspace list unavailable.' }
     }
@@ -303,6 +352,7 @@ export default async function activate(orca, runCli = runOrca, runMergecraft) {
       next.rows = next.rows.filter(row => row.id !== id)
       roots.delete(id)
       nextKnown.delete(id)
+      failures.set(id, 'unreadable')
       retain(id, 'unreadable')
       return null
     }
@@ -346,7 +396,9 @@ export default async function activate(orca, runCli = runOrca, runMergecraft) {
       }
     }
     if (disposed) return
-    if (request !== requestedTask || current !== taskId) {
+    const pageChanged = request !== requestedTask || current !== taskId
+    if (pageChanged || !inconsistent || !retry) publishScannedSidebar()
+    if (pageChanged) {
       dirty = true
       return
     }
@@ -371,6 +423,38 @@ export default async function activate(orca, runCli = runOrca, runMergecraft) {
       } catch (error) {
         orca.log(String(error))
       }
+    }
+
+    function publishScannedSidebar() {
+      if (observedSelection !== selection) return
+      if (contextFailed) {
+        differingId = undefined
+        publishSidebar({ state: 'unresolved', name: null, reason: 'Orca workspace context unavailable.' })
+        return
+      }
+      const id = context?.workspaceId || null
+      if (selection && id !== selection.id && id !== differingId) {
+        differingId = id
+        return
+      }
+      if (id !== selection?.id) selection = { id }
+      differingId = undefined
+
+      const name = (!listFailed && activeWorkspace?.name) || context?.displayName || null
+      const row = next.rows.find(row => row.id === id)
+      let reason
+      if (listFailed) reason = 'Orca workspace list unavailable.'
+      else if (!id) reason = 'Orca has no active workspace.'
+      else if (!activeWorkspace) reason = truncated ? 'Orca returned a partial workspace list.' : 'Active workspace is not listed.'
+      else if (!localWorkspace(activeWorkspace)) reason = 'The active workspace is on a remote host.'
+      else if (activeTracker) return publishSidebar({ state: 'tracker', name })
+      else if (activeWorkspace.kind === 'folder' || activeNoTask) return publishSidebar({ state: 'no-task', name })
+      else if (row?.limited) reason = 'The active path is nested in a checkout.'
+      else if (row) return publishSidebar(sidebarTask(row, name))
+      else if (failures.get(id) === 'missing-path') reason = 'The active checkout is missing.'
+      else if (failures.has(id)) reason = 'The active checkout or task files could not be read.'
+      else reason = 'The active workspace has no readable local worktree path.'
+      publishSidebar({ state: 'unresolved', name, reason })
     }
   }
 
@@ -499,17 +583,24 @@ export default async function activate(orca, runCli = runOrca, runMergecraft) {
   const actionLock = { busy: false }
   registerActions(orca, runMergecraft, available, { staleTask, checkoutFor: id => publishedRoots.get(id), lock: actionLock })
   registerSetup(orca, { lock: actionLock })
-  orca.commands.register('tracker.open', async () => {
-    showTracker()
+  async function openFullView() {
     try {
       await openTab(runCli)
+      return { ok: true }
     } catch (error) {
-      const message = error.message || String(error)
-      orca.log('tracker.open: ' + message)
-      return message
+      return { ok: false, message: error?.message || String(error) }
     }
+  }
+  orca.commands.register('tracker.open', async () => {
+    showTracker()
+    const result = await openFullView()
+    if (result.ok) return
+    orca.log('tracker.open: ' + result.message)
+    return result.message
   })
   orca.panels.handle('tracker.get', input => input?.refresh === true ? schedule().then(() => snapshot) : snapshot)
+  orca.panels.handle('tracker.sidebar', () => sidebar)
+  orca.panels.handle('tracker.openTab', openFullView)
   orca.panels.handle('tracker.task', showTask)
   orca.panels.handle('tracker.openFile', openFile)
   orca.panels.handle('tracker.focus', focusAgent)
@@ -521,7 +612,15 @@ export default async function activate(orca, runCli = runOrca, runMergecraft) {
     return result.message
   })
   orca.events.on('workspace.changed', event => {
-    if (event && Object.hasOwn(event, 'context')) selectionEvents.push(event.context?.workspaceId ?? null)
+    if (event && Object.hasOwn(event, 'context')) {
+      const id = event.context?.workspaceId ?? null
+      selectionEvents.push(id)
+      differingId = undefined
+      if (!id || id !== selection?.id) {
+        selection = { id }
+        publishSidebar({ state: 'loading', name: event.context?.displayName || null })
+      }
+    }
     return schedule()
   })
   // shortcut: an agent event reruns the full refresh; split an agents-only refresh if events become frequent.
