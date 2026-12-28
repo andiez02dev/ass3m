@@ -187,10 +187,12 @@ test('T15 T25: the snapshot reads in approved order with text results and stage'
       const steps = byClass(content, 'steps')[0]
       assert.equal(steps.attrs['aria-hidden'], 'true')
       assert.equal(steps.children.length, 6)
+      assert.equal(byClass(content, 'task')[0].dataset.stage, 'verify')
       await show({ ...task, name: 'and-34-reports', stage: { label: 'Unknown', position: 0 } })
       assert.match(content.textContent, /Stage unknown/)
       assert.doesNotMatch(content.textContent, /AND-34|Review:|QA:/)
       assert.equal(byClass(content, 'bar').length, 0)
+      assert.equal(byClass(content, 'task')[0].dataset.stage, undefined)
     })
 })
 

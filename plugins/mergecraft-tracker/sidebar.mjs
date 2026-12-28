@@ -84,6 +84,7 @@ function taskCards({ ticket, title, stage, phase, owner, next, agents, review, q
     current ? element('div', 'bar', steps, element('span', 'quiet', `${stage.position} of ${STAGES.length}`)) : null,
     owner ? null : element('section', 'next-step', nextHeading, step),
     results ? element('span', 'quiet', results) : null)
+  if (current) task.dataset.stage = current.id
   return [
     owner || waiting.length ? element('section', 'card needs-card',
       element('h2', '', icon(UI_ICONS.bell, 16), 'Needs you' + (owner ? also : '')),

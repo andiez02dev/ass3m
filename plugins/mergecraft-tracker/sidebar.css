@@ -24,9 +24,9 @@ section { display: grid; gap: 8px; }
 .needs-card .step { font-weight: 600; }
 .task h2 { font-size: 15px; line-height: 20px; font-weight: 700; }
 .stage { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; }
-.stage svg { color: var(--muted-fg); }
+.stage :is(svg, strong) { color: color-mix(in srgb, var(--c) 85%, var(--fg)); }
 .bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
-.bar .steps { --c: var(--fg); max-width: none; margin: 0; }
+.bar .steps { max-width: none; margin: 0; }
 h3 { font-size: 12px; font-weight: 650; color: var(--muted-fg); }
 h3 span { color: var(--fg); }
 .next-step { gap: 4px; padding-top: 8px; border-top: 1px solid var(--border); }
