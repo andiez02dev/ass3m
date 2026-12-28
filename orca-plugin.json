@@ -16,6 +16,7 @@
   ],
   "contributes": {
     "events": [{ "on": "workspace.changed" }, { "on": "agent.status.changed" }],
+    "panels": [{ "id": "sidebar", "title": "ASS3M", "icon": "hammer", "entry": "plugins/mergecraft-tracker/sidebar.jsx", "ui": "components" }],
     "customEditors": [{
       "id": "view",
       "title": "ASS3M",

@@ -203,11 +203,24 @@ test('the status bar and sole Tracker palette command share the isolated editor 
     calls.push(args)
     if (fail) throw new Error('Editor unavailable')
   })
-  const { contributes } = JSON.parse(await readFile(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
+  const { contributes, capabilities } = JSON.parse(await readFile(new URL('../orca-plugin.json', import.meta.url), 'utf8'))
   const opener = contributes.statusBarItems.find(item => item.id === 'phase').command
   assert.equal(opener, 'tracker.open')
-  assert.deepEqual(contributes.commands.map(({ id }) => id), [opener, 'tracker.next'])
-  assert.equal(contributes.panels, undefined)
+  assert.deepEqual(contributes.commands, [
+    { id: opener, title: 'Open ASS3M Tracker' },
+    { id: 'tracker.next', title: 'ASS3M: Jump to next agent that needs you' }
+  ])
+  assert.deepEqual(contributes.statusBarItems, [
+    { id: 'phase', text: 'ASS3M', icon: 'hammer', tooltip: 'ASS3M', command: opener }
+  ])
+  assert.deepEqual(contributes.customEditors, [{
+    id: 'view', title: 'ASS3M', filenames: ['ASS3M Tracker'], entry: 'plugins/mergecraft-tracker/view.html',
+    priority: 'default', frame: 'isolated'
+  }])
+  assert.deepEqual(capabilities.map(({ kind }) => kind), ['workspace:read', 'workspace:write', 'storage:own', 'agent:read'])
+  assert.deepEqual(contributes.panels, [{
+    id: 'sidebar', title: 'ASS3M', icon: 'hammer', entry: 'plugins/mergecraft-tracker/sidebar.jsx', ui: 'components'
+  }])
   assert.deepEqual([...requests.keys()].sort(), [
     'tracker.action', 'tracker.focus', 'tracker.get', 'tracker.next', 'tracker.openFile', 'tracker.openTab',
     'tracker.projects', 'tracker.setup', 'tracker.sidebar', 'tracker.task'
