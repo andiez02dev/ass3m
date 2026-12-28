@@ -145,6 +145,8 @@ Mở ASS3M cho một worktree bất kỳ đã có trong Orca:
 
 Mặc định mở **một tab: Tech Lead bên trái, Builder (mặc định là Codex) bên phải**, tên `ASS3M · <tên thư mục>`. Agent, model và effort của từng vai trò xem ở phần Model. Tech Lead dùng luật trong `~/.agents/mergecraft/lead.md`. Hai CLI khởi động sẵn, chưa có task thì chờ bạn giao việc. Mở ASS3M cũng thêm `/.flow/` vào file `info/exclude` dùng chung của repo (nếu `.flow/` chưa bị bỏ qua) để ghi chú riêng trong `.flow/` không lọt vào git; `.gitignore` của repo không bị sửa. Mở ASS3M không tự chuyển focus; các terminal cũ không bị đóng hoặc đổi cấu hình.
 
+Chọn **ASS3M** ở thanh bên phải của Orca để xem task, giai đoạn, bước tiếp theo và những việc đang chờ bạn. Tab chỉ đọc này ghi rõ tên worktree mà Orca báo là đang hoạt động và hiển thị cùng thông tin ở mọi cửa sổ. **Full view** mở Tracker và giữ trang đang mở trong đó.
+
 Bấm **ASS3M** trên thanh trạng thái hoặc chọn **Open ASS3M Tracker** trong bảng lệnh của Orca để mở tab **ASS3M Tracker** trong dự án thư mục **ASS3M**. Tracker mặc định hiển thị repo được chọn gần nhất và liệt kê các task đang cần bạn ở tất cả repo. Chọn **All worktrees** để xem task ở các repo khác, hoặc **New** để tạo task trong một repo Git cục bộ. [Hướng dẫn bật ASS3M Tracker](README.md#optional-orca-tracker).
 
 **All worktrees** nhóm các task theo dự án Orca. Trong cùng dự án, các worktree được xếp chung dưới một ticket khi mỗi plan có đúng một dòng `Ticket:` với cùng mã hợp lệ và một dòng `Branch:` khớp tên nhánh đầy đủ của checkout, chẳng hạn `refs/heads/fix/login`. Mở task rồi chọn tab repo để xem sáu giai đoạn, vai trò, thông tin Git và hồ sơ riêng của từng worktree. **Shared Lead** hiển thị **Not verified** vì Orca không ghi nhận Lead phụ trách những worktree nào.
@@ -205,11 +207,12 @@ node --test tests/e2e-harness.test.mjs
 orca plugin validate .
 orca plugin check .
 orca plugin inspect . --json
+orca plugin test plugins/mergecraft-tracker --json
 ```
 
 Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả lập Orca và các agent. Các bài kiểm tra worker, trạng thái agent của Tracker và giao diện Web (`ass3m ui`) dùng bộ chạy test tích hợp của Node (riêng bài kiểm tra worker và Web UI tạo thêm repo Git tạm). Các bước kiểm tra manifest và plugin dùng CLI Orca và có thể chạy mà không cần mở ứng dụng. Để kiểm tra tích hợp IDE, tài khoản và điều phối agent, cần chạy riêng một vòng build và review thực tế.
 
-[Workflow cho PR](.github/workflows/verify.yml) tự hủy các lượt chạy cũ khi cùng PR có commit mới và chạy song song hai job với Node 24.22.2. `Verify (Linux)` trên `ubuntu-latest` kiểm tra cú pháp zsh, bộ kiểm tra Python và các bài test Node. `Verify (Linux · Orca plugin)` trên `ubuntu-24.04` kiểm tra mã SHA-256 của gói Orca 1.4.312 amd64 rồi chạy `orca-ide plugin validate`, `orca-ide plugin check`, `orca-ide plugin inspect` và `orca-ide plugin test`. Lệnh cuối dùng trình chạy test của Orca để chạy lại năm bộ test Node. Xem kết quả cả hai job của đúng commit trên PR để xác nhận toàn bộ các bước kiểm tra đã qua.
+[Workflow cho PR](.github/workflows/verify.yml) tự hủy các lượt chạy cũ khi cùng PR có commit mới và chạy song song hai job với Node 24.22.2. `Verify (Linux)` trên `ubuntu-latest` kiểm tra cú pháp zsh, bộ kiểm tra Python và các bài test Node. `Verify (Linux · Orca plugin)` trên `ubuntu-24.04` kiểm tra mã SHA-256 của gói Orca 1.4.312 amd64 rồi chạy `orca-ide plugin validate`, `orca-ide plugin check`, `orca-ide plugin inspect` và `orca-ide plugin test`. Lệnh cuối dùng trình chạy test của Orca để chạy các bộ test Node và các bài kiểm tra tab ASS3M ở thanh bên. Xem kết quả cả hai job của đúng commit trên PR để xác nhận toàn bộ các bước kiểm tra đã qua.
 
 ## Mở rộng
 
