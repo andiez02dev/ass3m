@@ -58,11 +58,21 @@ export function taskModel(row, { band, plan = '', files = [], git = {}, events =
   const prFile = byName('pr.md')
   const report = row.review
   const result = reviewReport(report) ?? 'Unverified'
+  const reviewed = report?.sha?.slice(0, 7)
+  const head = git.head?.slice(0, 7)
   const reason = {
-    Passed: 'The Reviewed SHA matches this worktree’s HEAD.',
-    Outdated: 'The Reviewed SHA differs from this worktree’s HEAD.',
-    Changes: 'The review report requests changes.'
+    Passed: 'PASS covers ' + reviewed + (head ? ', the current HEAD.' : '.'),
+    Outdated: 'PASS covers ' + reviewed + '.' + (head ? ' HEAD is now ' + head + ', which has not been reviewed.' : ''),
+    Changes: 'The review of ' + reviewed + ' asks for changes.' +
+      (head && git.head !== report?.sha ? ' HEAD is now ' + head + '.' : '')
   }[result] ?? report?.reason ?? 'No review report found.'
+  const reportName = report?.file
+  const reviewFile = reportName && reportName === reviews[0]?.name && (report.verdict || report.sha) ? reportName : null
+  const reviewedFacts = report?.sha ? [['Reviewed SHA', report.sha]] : [['Last reviewed', facts.lastReviewedSha]]
+  if (report?.sha && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(facts.lastReviewedSha) &&
+      facts.lastReviewedSha.toLowerCase() !== report.sha) {
+    reviewedFacts.push(['Last reviewed (plan)', facts.lastReviewedSha])
+  }
   const changed = file => file && { name: file.name + ' changed', at: file.at }
 
   const focusFor = terminalId => terminalId ? { terminalId } : row.id ? { workspaceId: row.id } : null
@@ -88,7 +98,7 @@ export function taskModel(row, { band, plan = '', files = [], git = {}, events =
   const logSummary = buildCount ? countLabel(buildCount, 'build log entry', 'build log entries') +
     (lastChecked && git.head ? (lastChecked === git.head ? ' · last on HEAD' : ' · last on another commit') : '') : null
   const qaSummary = tests[0] ? tests[0].name + ' · ' + (row.tester || 'Unverified') : null
-  const reviewSummary = reviews[0] ? reviews[0].name + ' · ' + result : null
+  const reviewSummary = reportName ? reportName + ' · ' + result : null
   const upstream = git.upstream && git.head ? (git.upstream === git.head ? 'Matches HEAD' : 'Differs from HEAD') : null
 
   const stages = {
@@ -103,8 +113,8 @@ export function taskModel(row, { band, plan = '', files = [], git = {}, events =
       facts: [['Build log', logSummary], ['Acceptance', acceptance.length ? passed + ' of ' + acceptance.length + ' PASS' : null],
         ['QA report', qaSummary]], records: [planFile, ...tests, ...reports(/^tester-/)],
       progress: acceptance.length ? { passed, total: acceptance.length } : null, last: changed(tests[0] ?? planFile) },
-    review: { summary: reviewSummary, facts: [['Latest report', reviews[0]?.name], ['Review type', report?.type ?? null],
-      ['Verdict in report', report?.verdict], ['Reviewed SHA', report?.sha], ['Next', row.next]],
+    review: { summary: reviewSummary, facts: [['Latest report', reportName], ['Review type', report?.type ?? null],
+      ['Verdict in report', report?.verdict], ['Reviewed SHA', report?.sha]],
       records: [...reviews, ...reports(/^reviewer-/)], last: changed(reviews[0]) },
     ship: { summary: [prFile && 'PR draft present', upstream && 'Upstream ' + upstream.toLowerCase()]
       .filter(Boolean).join(' · '), facts: [['PR draft', prFile?.name], ['Upstream', upstream]],
@@ -130,11 +140,19 @@ export function taskModel(row, { band, plan = '', files = [], git = {}, events =
     terminalId: row.agents ? agent.terminalId ?? null : null, sessionId: agent.sessionId ?? null,
     focus: row.agents ? focusFor(agent.terminalId) : null
   }))
+  const primary = roles.map(role => {
+    const agent = available.filter(agent => paneRole(agent.title, null, agent.task) === role)
+      .sort((a, b) => urgency.indexOf(a.state) - urgency.indexOf(b.state))[0]
+    if (agent) return agent
+    return { role, state: 'off', label: row.agents === null ? 'Status unavailable' : 'Not open', focus: null,
+      record: lastRecord[role]?.name ?? null }
+  })
   return {
     ticketHeader: ticketHeader(band, row.id),
     workspaceId: row.id ?? null, projectId: row.projectId ?? null, title: row.title ?? row.name ?? null,
     worktree: row.name ?? null, stage: row.stage ?? null, label: row.label ?? null,
     plan: row.plan ?? null, linked: row.linked ?? null, ticket, round: facts.round, heldWait, limited,
+    owner: Boolean(row.owner), next: row.next ?? null, head: { sha: git.head ?? null, dirty: git.dirty ?? null },
     notice: limited ? 'This workspace is inside another checkout. ASS3M records are read only at a worktree root.' : null,
     warning: binding?.branchState === 'absent' && !held && binding.ticketState !== 'invalid' ? null : binding?.reason ?? null,
     facts: [
@@ -142,25 +160,19 @@ export function taskModel(row, { band, plan = '', files = [], git = {}, events =
       ['Repo identity', row.repo?.identity || 'Not available'], ['Worktree', row.name ?? null], ['Workspace ID', row.id ?? null],
       ...limited ? [] : [
       ['Branch', row.branch ?? null],
-      ['HEAD', git.head ? git.head.slice(0, 7) + (git.dirty == null ? '' : git.dirty ? ' · dirty' : ' · clean') : null],
-      ['Base', [facts.baseBranch, facts.baseSha?.slice(0, 7)].filter(Boolean).join(' @ ') || null],
-      ['Last reviewed', facts.lastReviewedSha], ['Plan changed', planFile?.at ?? null]]
+      ['HEAD SHA', git.head ?? null],
+      ['Base', [facts.baseBranch, facts.baseSha].filter(Boolean).join(' @ ') || null],
+      ...reviewedFacts, ['Plan changed', planFile?.at ?? null]]
     ],
     waits, agentStatusUnavailable: row.agents === null,
-    roles: roles.map(role => {
-      const agent = available.filter(agent => paneRole(agent.title, null, agent.task) === role)
-        .sort((a, b) => urgency.indexOf(a.state) - urgency.indexOf(b.state))[0]
-      if (agent) return agent
-      return { role, state: 'off', label: row.agents === null ? 'Status unavailable' : 'Not open', focus: null,
-        record: lastRecord[role]?.name ?? null }
-    }),
-    otherAgents: available.filter(agent => paneRole(agent.title, null, agent.task) === 'agent'),
-    stages, review: { result, reason },
+    roles: primary,
+    otherAgents: available.filter(agent => !primary.includes(agent)),
+    stages, review: { result, reason, file: reviewFile },
     activity: [
-      ...events.map(({ source, at, name, text }) => ({ source: source ?? null, at: timestamp(at),
+      ...events.map(({ source, at, name, text, key }) => ({ key: key ?? null, source: source ?? null, at: timestamp(at),
         name: name ?? 'Unknown agent', text: text ?? null })),
       ...flow.map(file => ({ source: '.flow', at: file.at, name: file.name, text: 'changed' })),
       ...(git.commits ?? []).map(commit => ({ source: 'Git', at: timestamp(commit.at), name: commit.sha.slice(0, 7), text: commit.subject ?? null }))
-    ].sort((a, b) => b.at - a.at).slice(0, 30)
+    ].sort((a, b) => b.at - a.at)
   }
 }

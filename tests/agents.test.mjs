@@ -240,7 +240,7 @@ test('Task model describes live roles, records and the most recent activity from
   assert.equal(model.stages.build.summary, '1 commit since base · Dispatch ctx_1')
   assert.deepEqual(model.stages.plan.records.map(file => file.name), ['plan.md', 'plan-check.md'])
   assert.deepEqual(new Set(model.activity.map(event => event.source)), new Set(['Git', '.flow', 'Agent']))
-  assert.equal(model.activity.length, 30)
+  assert.equal(model.activity.length, 57)
   assert.deepEqual(model.activity.map(event => event.at), model.activity.map(event => event.at).sort((a, b) => b - a))
   assert.equal(model.activity.find(event => event.name === 'build-notes.md').text, 'changed')
 })
@@ -320,10 +320,10 @@ test('Task model keeps the review result and the parser reason available to the 
   const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
   const sha = 'c'.repeat(40)
   const cases = [
-    [{ state: 'current', verdict: 'PASS', sha }, 'Passed', /matches/],
-    [{ state: 'outdated', verdict: 'PASS', sha }, 'Outdated', /differs/],
+    [{ state: 'current', verdict: 'PASS', sha }, 'Passed', /PASS covers ccccccc/],
+    [{ state: 'outdated', verdict: 'PASS', sha }, 'Outdated', /PASS covers ccccccc/],
     [{ state: 'unverified', verdict: 'CHANGES', sha, reason: 'The report needs exactly one Verdict: PASS.' },
-      'Changes', /requests changes/],
+      'Changes', /review of ccccccc asks for changes/],
     ...[
       'The report needs exactly one Verdict: PASS.',
       'The report needs exactly one Reviewed SHA.',
@@ -336,6 +336,7 @@ test('Task model keeps the review result and the parser reason available to the 
   for (const [review, result, reason] of cases) {
     const model = taskModel({ stage: 'review', review })
     assert.equal(model.review.result, result)
+    assert.doesNotMatch(model.review.reason, /HEAD/)
     if (typeof reason === 'string') assert.equal(model.review.reason, reason)
     else assert.match(model.review.reason, reason)
   }
@@ -351,8 +352,8 @@ test('each role avatar matches the approved Humation original with only the new 
   assert.deepEqual(Object.keys(ROLE_AVATARS).map(roleName), ['Tech Lead', 'Builder', 'QA Tester', 'Code Reviewer'])
   const plugin = new URL('../plugins/mergecraft-tracker/', import.meta.url)
   for (const [role, hash] of Object.entries(originals)) {
-    const path = ROLE_AVATARS[role]
-    assert.equal(path, './assets/avatars/' + role + '.svg')
+    assert.equal(ROLE_AVATARS[role], './assets/sidebar-avatars/' + role + '.svg')
+    const path = './assets/avatars/' + role + '.svg'
     const svg = await readFile(new URL(path, plugin), 'utf8')
     assert.match(svg, /^<svg [^>]+viewBox="10 9 56 56"/)
     const restored = svg.replace('viewBox="10 9 56 56"', 'viewBox="-4 -4.5 88 88"')
@@ -398,4 +399,29 @@ test('T26: the HTML sidebar ships the four approved CC0 portraits and their prov
   }
   const notices = await readFile(new URL('../THIRD_PARTY_NOTICES.md', import.meta.url), 'utf8')
   assert.ok(notices.includes('](' + noticePath + ')'))
+})
+
+test('T10: Git details, review and activity keep complete evidence for the task', async () => {
+  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const head = 'a'.repeat(40)
+  const sha = 'b'.repeat(40)
+  const base = 'c'.repeat(40)
+  const next = 'Builder — update tests'
+  const model = taskModel({ next, review: { verdict: 'PASS', state: 'outdated', sha, file: 'review-r10.md' } }, {
+    plan: 'Base branch: main\nBase SHA: ' + base + '\nLast reviewed SHA: ' + base,
+    files: [{ name: 'review-r2.md' }, { name: 'review-r10.md' }],
+    git: { head, dirty: true, commits: [{ sha: head, at: 1, subject: 'earlier commit' }] },
+    events: Array.from({ length: 31 }, (_, i) => ({ at: 2 + i, key: 'session:1', source: 'Agent' }))
+  })
+  assert.deepEqual(model.head, { sha: head, dirty: true })
+  const facts = new Map(model.facts)
+  assert.equal(facts.get('HEAD SHA'), head)
+  assert.equal(facts.get('Base'), 'main @ ' + base)
+  assert.equal(facts.get('Reviewed SHA'), sha)
+  assert.equal(facts.get('Last reviewed (plan)'), base)
+  assert.equal(model.next, next)
+  assert.equal(model.review.file, 'review-r10.md')
+  assert.equal(model.review.reason, 'PASS covers bbbbbbb. HEAD is now aaaaaaa, which has not been reviewed.')
+  assert.equal(model.activity[0].key, 'session:1')
+  assert.equal(model.activity[31].text, 'earlier commit')
 })
