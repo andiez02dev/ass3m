@@ -11,6 +11,9 @@ header > :nth-child(n + 3) { grid-column: 1 / -1; }
 header:has(#repo:empty) > :is(#name:not([hidden]), #name[hidden] + .quiet) { grid-area: 1 / 1; }
 h1 { font-size: 13px; line-height: 1.4; font-weight: 650; }
 .btn.sm { min-height: 28px; font-size: 12px; }
+:root.light :is(#full-view, #retry):focus-visible {
+  outline-color: color-mix(in srgb, var(--orca-ring, var(--primary)) 75%, var(--fg));
+}
 #retry { justify-self: start; }
 #feedback { margin: 4px 0 0; font-size: 12px; overflow-wrap: anywhere; }
 #feedback:empty { display: none; }
