@@ -177,6 +177,8 @@ Claude/Codex/Antigravity accounts are chosen by you in Orca; the flow never pick
 
 ## Optional Orca tracker
 
+Select **ASS3M** in Orca’s right sidebar to see the active worktree’s task, stage, next step and anything waiting for you. The read-only panel names the worktree Orca reports as active across all windows. **Full view** opens the Tracker and keeps the page already open there.
+
 Click **ASS3M** in the status bar or choose **Open ASS3M Tracker** in Orca’s command palette to open the **ASS3M Tracker** editor tab in its own **ASS3M** folder project. The Tracker starts with the repository you last selected and lists tasks that need you across repositories. Use **All worktrees** to see the other repositories, or **New** to create a task in a local Git repository.
 
 **All worktrees** groups tasks by Orca project. Within a project, worktrees share a ticket heading when their plans each have one valid `Ticket:` key in common and one full `Branch:` ref matching the checkout, such as `refs/heads/fix/login`. Open a grouped task and use the repo tabs to see each worktree’s six stages, roles, Git facts and records. **Shared Lead** reads **Not verified** because Orca records no Lead scope across worktrees.
@@ -275,10 +277,11 @@ node --test tests/e2e-harness.test.mjs
 orca plugin validate .
 orca plugin check .
 orca plugin inspect . --json
+orca plugin test plugins/mergecraft-tracker --json
 ```
 
 The Python suite uses Git and zsh in temporary repositories with stub Orca and agent commands. The Tracker worker, agent and Web UI tests use Node's built-in test runner, with temporary Git repositories for the worker and Web UI suites. Manifest validation and plugin checks use the Orca CLI and can run without opening the app. A live build and review round exercises the IDE, account and orchestration integration separately.
 
-The [PR workflow](.github/workflows/verify.yml) cancels superseded runs on the same pull request and runs two jobs in parallel with Node 24.22.2. `Verify (Linux)` on `ubuntu-latest` runs the zsh syntax check, Python suite and Node tests. `Verify (Linux · Orca plugin)` on `ubuntu-24.04` verifies the SHA-256 checksum of the Orca 1.4.312 amd64 package and runs `orca-ide plugin validate`, `orca-ide plugin check`, `orca-ide plugin inspect` and `orca-ide plugin test`. The last command reruns the five Node suites through Orca’s test runner. Check both job results for the tested PR commit.
+The [PR workflow](.github/workflows/verify.yml) cancels superseded runs on the same pull request and runs two jobs in parallel with Node 24.22.2. `Verify (Linux)` on `ubuntu-latest` runs the zsh syntax check, Python suite and Node tests. `Verify (Linux · Orca plugin)` on `ubuntu-24.04` verifies the SHA-256 checksum of the Orca 1.4.312 amd64 package and runs `orca-ide plugin validate`, `orca-ide plugin check`, `orca-ide plugin inspect` and `orca-ide plugin test`. The last command runs the Node suites and the sidebar tests through Orca’s test runner. Check both job results for the tested PR commit.
 
 MIT licensed. `tdd` and `diagnosing-bugs` are from [mattpocock/skills](https://github.com/mattpocock/skills), `verification-before-completion` from [obra/superpowers](https://github.com/obra/superpowers), both MIT; see `THIRD_PARTY_NOTICES.md`.
