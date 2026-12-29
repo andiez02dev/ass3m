@@ -23,7 +23,7 @@ let latestRequest = 0
 let updatedAt
 let renderedTask
 let stageTab
-let disconnectDiagram
+const openSections = new Set()
 
 function selectStage(stage) {
   stageTab = stage
@@ -36,10 +36,9 @@ function render() {
   const selection = active instanceof HTMLInputElement ? [active.selectionStart, active.selectionEnd] : null
   const task = state.snapshot?.task
   const workspaceId = task?.workspaceId ?? null
-  disconnectDiagram?.()
-  disconnectDiagram = null
   if (workspaceId !== renderedTask) {
     stageTab = null
+    openSections.clear()
     if (renderedTask !== undefined) {
       key = workspaceId && renderedTask ? 'repo-tab:' + workspaceId :
         workspaceId ? 'back-to-tracker' : 'task:' + renderedTask
@@ -53,14 +52,13 @@ function render() {
   }
   if (state.snapshot && !state.snapshot.loading) {
     if (task) {
-      const { page, disconnect } = renderTask(task, { run, selectStage, pending: () => state.pending }, stageTab)
+      const { page } = renderTask(task, { run, selectStage, pending: () => state.pending }, stageTab, openSections)
       tracker.replaceChildren(page)
       if (state.snapshot.note) {
         const notice = element('p', 'notice', state.snapshot.note)
         notice.setAttribute('role', 'status')
         tracker.prepend(notice)
       }
-      disconnectDiagram = disconnect
     } else {
       tracker.replaceChildren(renderTracker(state, {
         render, run, openNew, refresh, checkSetup, setupAction, announce,

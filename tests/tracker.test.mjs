@@ -1217,6 +1217,7 @@ test('unverified review evidence explains the reason without changing its phase'
     if (body !== null) await writeFile(file, body)
     const review = await latestReview(root)
     assert.equal(review?.reason, reason)
+    assert.equal(review.file, body === null ? null : 'review.md')
     assert.equal(await reviewPhase(root, review), 'review-unverified')
   }
 })
@@ -1238,7 +1239,7 @@ test('Task review type comes from a single supported header without changing rev
     await writeFile(join(root, '.flow', name), header + 'Verdict: PASS\nReviewed SHA: ' + sha +
       '\n\nBlocking findings:\n- None\n\nReview type: Lead\n')
     const review = await latestReview(root)
-    assert.deepEqual(review, { type, verdict: 'PASS', sha, state: 'current', reason: null })
+    assert.deepEqual(review, { type, verdict: 'PASS', sha, state: 'current', reason: null, file: name })
     const task = taskModel({ stage: 'ship', review }, { files: [{ name, at: 1 }] })
     assert.equal(new Map(task.stages.review.facts).get('Review type'), type)
     assert.equal(task.review.result, 'Passed')
@@ -1646,7 +1647,7 @@ test('Task requests keep a current page and open only safe records in the same t
   await changed(event)
   assert.equal(posts, count)
   assert.deepEqual(get().task.activity.find(item => item.source === 'Agent'), {
-    source: 'Agent', at: event.receivedAt, name: 'Tech Lead', text: 'Working'
+    source: 'Agent', at: event.receivedAt, name: 'Tech Lead', text: 'Working', key: 'terminal:lead'
   })
   const sessionEvent = { workspaceId: 'host-id', workspaceListId: 'task', state: 'working' }
   const beforeReplays = scans
@@ -2979,7 +2980,8 @@ test('T6 only safe, complete, unambiguous plans on the current branch link or re
       ticketState === 'invalid' ? 'DEMO 1201 (plan)' : task.ticket)
     assert.equal(task.waits.length, active ? 1 : 0)
     assert.deepEqual(task.heldWait, held ? { text: next, reason, source: 'plan.md · Next: Owner (read-only)' } : null)
-    assert.equal(new Map(task.stages.review.facts).get('Next'), row.next)
+    assert.equal(task.next, row.next)
+    assert.ok(!new Map(task.stages.review.facts).has('Next'))
   }
   await check('active', 'full', 'valid')
   gitAt(ws.path, 'branch', 'feature/b')
@@ -3320,12 +3322,14 @@ test('T11 T12 T14 switching repositories keeps each Task’s facts, records, act
     assert.equal(task.review.result, api ? 'Passed' : 'Outdated')
     const review = new Map(task.stages.review.facts)
     assert.equal(review.get('Reviewed SHA'), reviewed[id])
-    assert.equal(review.get('Next'), api ? 'Owner — approve' : 'Builder — build')
+    assert.ok(!review.has('Next'))
+    assert.equal(task.next, api ? 'Owner — approve' : 'Builder — build')
     assert.deepEqual(task.roles.map(r => [r.role, r.terminalId]), [['lead', 'lead-' + id],
       ['builder', api ? 'api' : undefined], ['tester', api ? undefined : 'web'], ['reviewer', undefined]])
     assert.deepEqual(task.waits.map(w => w.text), api ? ['approve'] : [])
     assert.equal(new Map(task.facts).get('Branch'), 'feature/' + id)
-    assert.equal(new Map(task.facts).get('HEAD'), heads[id].slice(0, 7) + ' · clean')
+    assert.equal(new Map(task.facts).get('HEAD SHA'), heads[id])
+    assert.deepEqual(task.head, { sha: heads[id], dirty: false })
     assert.deepEqual(task.activity.filter(a => a.source === 'Git').map(a => a.text), ['work-' + id])
     assert.deepEqual(task.activity.filter(a => a.source === 'Agent').map(a => [a.name, a.text]),
       api ? [['Builder', 'Working']] : [['QA Tester', 'Done']])
@@ -3414,12 +3418,49 @@ async function unavailableActions(rpc, calls, launches, workspaceId) {
   assert.deepEqual([calls, launches], [[], []])
 }
 
+test('T13 Task opens only the safe newest report that supplied its verdict', async t => {
+  const { add, start, state, calls, rpc, open, refresh } = await projectFixture(t)
+  const api = await add('api')
+  const sha = gitAt(api.path, 'rev-parse', 'HEAD')
+  const r1 = 'review-r1.md', r2 = 'review-r2.md'
+  const latest = join(api.path, '.flow', r2)
+  const report = verdict => 'Review type: Reviewer\nVerdict: ' + verdict + '\nReviewed SHA: ' + sha
+  await writeFile(join(api.path, '.flow', r1), report('PASS'))
+  await start()
+  assert.ok((await open('api')).ok)
+  assert.equal(rpc.get().task.review.file, r1)
+  state.onAgents = async () => {
+    state.onAgents = null
+    await writeFile(latest, report('CHANGES'))
+  }
+  const check = (task, result, name, button) => {
+    assert.deepEqual([task.review.result, task.review.file], [result, button])
+    assert.equal(task.stages.review.summary, name + ' · ' + result)
+    assert.equal(new Map(task.stages.review.facts).get('Latest report'), name)
+  }
+  check((await refresh()).task, 'Passed', r1, null)
+  check((await refresh()).task, 'Changes', r2, r2)
+  const duplicate = join(api.path, 'review-copy')
+  await link(latest, duplicate)
+  check((await refresh()).task, 'Changes', r2, null)
+  await rm(duplicate)
+  const { task } = await refresh()
+  check(task, 'Changes', r2, r2)
+  assert.ok((await rpc.openFile({ workspaceId: api.id, name: task.review.file })).ok)
+  assert.deepEqual(calls.at(-1), ['editor.open', { workspaceId: api.id, path: '.flow/' + r2 }])
+  await rm(latest)
+  await mkdir(latest)
+  const unreadable = (await refresh()).task
+  check(unreadable, 'Unverified', r2, null)
+  assert.equal(unreadable.review.reason, 'The review report could not be read.')
+})
+
 test('T10i T16 stale Task refuses actions until publication even after Git recovery', async t => {
   const { add, start, state, calls, launches, rpc, open, refresh } = await projectFixture(t)
   await add('web')
   const api = await add('api')
   await writeFile(join(api.path, '.flow/pr.md'), 'API')
-  state.agents = { web: [pane('web', 'waiting')], api: [pane('builder'), pane('extra', 'working', 'shell')] }
+  state.agents = { web: [pane('web', 'waiting')], api: [pane('builder'), pane('extra', 'working', 'shell'), pane('second', 'done')] }
   const index = join(gitAt(api.path, 'rev-parse', '--absolute-git-dir'), 'index')
   const original = await readFile(index)
   await start()
@@ -3436,6 +3477,7 @@ test('T10i T16 stale Task refuses actions until publication even after Git recov
   const requests = [
     ['focus', workspace, 'workspace.open'], ['focus', { terminalId: 'builder' }, 'terminal.focus'],
     ['focus', { terminalId: 'extra' }, 'terminal.focus'],
+    ['focus', { terminalId: 'second' }, 'terminal.focus'],
     ['openFile', { ...workspace, name: 'plan.md' }, 'editor.open'],
     ['openFile', { ...workspace, name: 'pr.md' }, 'editor.open'],
     ['action', { ...workspace, projectId: 'r-api', kind: 'plan' }, 'editor.open'],
@@ -3541,7 +3583,8 @@ for (const change of ['branch', 'commit', 'plan']) test('R2 never publishes a mi
     assert.equal(row.owner, change === 'commit')
     assert.equal(task.waits.length, change === 'commit' ? 1 : 0)
     assert.equal(new Map(task.facts).get('Branch'), change === 'branch' ? 'other' : 'feature/api')
-    assert.equal(new Map(task.facts).get('HEAD'), head.slice(0, 7) + ' · clean')
+    assert.equal(new Map(task.facts).get('HEAD SHA'), head)
+    assert.deepEqual(task.head, { sha: head, dirty: false })
     assert.equal(task.review.result, change === 'plan' ? 'Passed' : 'Outdated')
     assert.equal(row.tester, change === 'plan' ? 'PASS' : 'PASS (outdated)')
     if (change === 'plan') assert.equal(task.heldWait.text, 'Owner — new')

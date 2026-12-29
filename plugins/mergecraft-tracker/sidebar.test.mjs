@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { Element, descendants, byClass } from './dom.fixture.mjs'
 
 const html = readFileSync(new URL('./sidebar.html', import.meta.url), 'utf8')
 const { mountSidebar } = await import('./sidebar.mjs')
@@ -12,27 +13,6 @@ const task = {
 }
 const agent = (name, state = 'working', label = 'Working') => ({ name, state, label })
 
-class Element {
-  children = []
-  attrs = {}
-  dataset = {}
-  handlers = {}
-  constructor(tag) { this.tag = tag }
-  append(...children) { this.children.push(...children) }
-  prepend(...children) { this.children.unshift(...children) }
-  replaceChildren(...children) { this.children = children }
-  set textContent(text) { this.replaceChildren(text) }
-  get textContent() { return this.children.map(child => child instanceof Element ? child.textContent : String(child)).join('') }
-  setAttribute(key, value) { this.attrs[key] = String(value) }
-  getAttribute(key) { return this.attrs[key] ?? null }
-  removeAttribute(key) { delete this.attrs[key] }
-  addEventListener(type, handler) { this.handlers[type] = handler }
-  focus() { document.activeElement = this }
-  press() { return this.handlers.click() }
-}
-
-const descendants = node => [node, ...node.children.filter(child => child instanceof Element).flatMap(descendants)]
-const byClass = (node, name) => descendants(node).filter(child => child.className?.split(' ').includes(name))
 const tick = () => Promise.resolve()
 function deferred() {
   let resolve, reject

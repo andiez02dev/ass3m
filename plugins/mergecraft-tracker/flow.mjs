@@ -198,10 +198,12 @@ async function commitState(root, sha, reportHeads) {
 }
 
 export async function latestReview(root, reportHeads) {
-  const missing = { type: null, verdict: null, sha: null, state: 'missing', reason: 'No review report found.' }
+  const missing = { type: null, verdict: null, sha: null, state: 'missing', reason: 'No review report found.', file: null }
+  let file = null
   try {
     const reports = numberedReports(await flowNames(root), /^review-r[1-9][0-9]*\.md$/)
-    const latest = join(root, '.flow', reports[0] ?? 'review.md')
+    file = reports[0] ?? 'review.md'
+    const latest = join(root, '.flow', file)
     const review = await header(latest, /^ {0,3}##(?:[ \t]|$)|^Blocking findings:[ \t]*\r?$/m)
     const verdicts = [...review.matchAll(/^Verdict:[ \t]*(.*)$/gm)]
     const shas = [...review.matchAll(/^Reviewed SHA:[ \t]*(.*)$/gm)]
@@ -223,10 +225,10 @@ export async function latestReview(root, reportHeads) {
       state = await commitState(root, sha, reportHeads).catch(() => 'unverified')
       if (state === 'unverified') reason = 'The reviewed commit could not be found in this checkout.'
     }
-    return { type, verdict, sha, state, reason }
+    return { type, verdict, sha, state, reason, file }
   } catch (error) {
     if (error.code === 'ENOENT') return missing
-    return { type: null, verdict: null, sha: null, state: 'unverified', reason: 'The review report could not be read.' }
+    return { type: null, verdict: null, sha: null, state: 'unverified', reason: 'The review report could not be read.', file }
   }
 }
 

@@ -6,10 +6,10 @@ export const ROLE_ICONS = {
 }
 
 export const ROLE_AVATARS = {
-  lead: './assets/avatars/lead.svg',
-  builder: './assets/avatars/builder.svg',
-  tester: './assets/avatars/tester.svg',
-  reviewer: './assets/avatars/reviewer.svg'
+  lead: './assets/sidebar-avatars/lead.svg',
+  builder: './assets/sidebar-avatars/builder.svg',
+  tester: './assets/sidebar-avatars/tester.svg',
+  reviewer: './assets/sidebar-avatars/reviewer.svg'
 }
 
 export const STAGE_ICONS = {
@@ -22,6 +22,10 @@ export const STAGE_ICONS = {
 }
 
 export const UI_ICONS = {
+  branch: 'M6 4v16M18 4a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM18 8c0 5-12 3-12 8',
+  commit: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM2 12h6M16 12h6',
+  chevron: 'm9 6 6 6-6 6',
+  next: 'M5 12h14M13 6l6 6-6 6',
   logo: 'M5 19 13 11M11 5l4-2 6 6-2 4-3-1-5 5-4-4 5-5z',
   refresh: 'M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5',
   bell: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 20h4',
