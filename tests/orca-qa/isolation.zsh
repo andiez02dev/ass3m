@@ -771,7 +771,7 @@ discard_refused() {
   return 3
 }
 discard_run() (
-  local owner_fd case_fd
+  local owner_fd case_fd mark_prefix=''
   lock owner 0 owner_fd || { discard_refused 'cannot acquire owner lock'; return; }
   lock case 0 case_fd || { discard_refused 'cannot acquire case lock'; return; }
   read_root || { discard_refused 'private root identity could not be verified'; return; }
@@ -788,7 +788,9 @@ discard_run() (
       4) discard_refused 'recorded supervisor exit is awaiting reap'; return ;;
       *) discard_refused 'cannot verify supervisor absence from a complete process scan'; return ;;
     esac
-    write_state stopping && unlock "$case_fd" && cleanup_started "$(( $(clock_now) + APP_RESERVE ))" || { write_state unresolved; return 3; }
+    # The original run's marks stay as they are; recovery time is separate.
+    mark_prefix=recovery-
+    stamp stopping && write_state stopping && unlock "$case_fd" && cleanup_started "$(( $(clock_now) + APP_RESERVE ))" || { write_state unresolved; return 3; }
   else
     if [[ -x $root/Orca.app/Contents/Resources/bin/orca ]] && state_is prepared; then
       stopped_status before-discard || { write_state unresolved; return 3; }

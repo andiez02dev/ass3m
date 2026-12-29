@@ -544,7 +544,7 @@ for (const mode of [
   'replaced root', 'missing identity', 'held owner lock', 'held case lock',
 ]) {
   test(`S3: discard after ${mode} checks recorded ownership`, { skip: process.platform !== 'darwin' }, async t => {
-    const { dir, sha } = await fixture(t)
+    const { dir, call, sha } = await fixture(t)
     const evidence = await readyFixture(dir, sha)
     const root = await mkdtemp('/private/tmp/ass3m-qa.')
     const id = await lstat(root, { bigint: true })
@@ -569,6 +569,7 @@ for (const mode of [
     await writeFile(join(evidence, 'supervisor-exit'), '3\n')
     await writeFile(join(evidence, 'stopping.time'), '1\n')
     await writeFile(join(evidence, 'cleanup.txt'), 'Initial shutdown was unresolved.\n')
+    if (mode === 'inactive historical run') await writeFile(join(evidence, 'app-exit.time'), '3\n')
     if (mode === 'missing identity') await writeFile(join(evidence, 'app-identity'), '')
     const command = `
       source "$1"; shift
@@ -623,12 +624,17 @@ for (const mode of [
     const result = exec('zsh', ['-f', '-c', command, 'qa-test', cli, mode, 'discard', 'trial'], { cwd: dir, timeout: 10000 })
     if (mode === 'killed supervisor') {
       await result
+      const { stdout } = await call('report', 'trial')
+      assert.match(stdout, /^App: unavailable, end not recorded$/m)
+      assert.match(stdout, /^Cleanup: unavailable, end not recorded$/m)
+      assert.match(stdout, /^Recovery cleanup: \d s$/m)
       assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'clean\n')
       assert.equal(await readFile(join(evidence, 'signal-attempts'), 'utf8'), '-TERM 51234\n')
       assert.match(await readFile(join(evidence, 'cleanup.txt'), 'utf8'), /App exit confirmed/)
       await assert.rejects(lstat(root), { code: 'ENOENT' })
     } else if (mode === 'inactive historical run') {
       await result
+      assert.match((await call('report', 'trial')).stdout, /^App: 2 s$/m)
       assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'clean\n')
       await assert.rejects(readFile(join(evidence, 'signal-attempts')), { code: 'ENOENT' })
       await assert.rejects(lstat(root), { code: 'ENOENT' })

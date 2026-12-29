@@ -15,7 +15,7 @@ lock() {
     zsystem flock -t "$2" -i 0.05 -f "$3" "$E/$1.lock"
 }
 unlock() { zsystem flock -u "$1"; }
-stamp() { date +%s > "$E/$1.time"; }
+stamp() { date +%s > "$E/${mark_prefix:-}$1.time"; }
 checkout_matches() {
   local current changes
   [[ -s $E/runner-sha ]] && current=$(git rev-parse HEAD) &&
@@ -70,13 +70,16 @@ evidence = Path(sys.argv[1])
 for label, start, end in (
     ("Preparation", "prepare", "prepared"), ("Approval wait", "approval-requested", "approval-granted"),
     ("App", "launch", "app-exit"), ("Window", "visible", "hidden"),
-    ("Cleanup", "stopping", "cleaned"), ("Total (AND-38: 802 s)", "handoff", "report-sent"),
+    ("Cleanup", "stopping", "cleaned"), ("Recovery cleanup", "recovery-stopping", "recovery-cleaned"),
+    ("Total (AND-38: 802 s)", "handoff", "report-sent"),
 ):
     a, b = (evidence / (name + ".time") for name in (start, end))
     if a.is_file() and b.is_file():
         print(f"{label}: {int(b.read_text()) - int(a.read_text())} s")
     elif start == "handoff" and a.is_file():
         print(f"{label}: {int(time.time()) - int(a.read_text())} s elapsed so far")
+    elif a.is_file():
+        print(f"{label}: unavailable, end not recorded")
 for image in sorted(evidence.glob("*.png")):
     print(f"Inspect image: {image}")
 PY
