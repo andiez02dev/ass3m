@@ -575,10 +575,6 @@ def check_routes(protected, changes):
         safe_path(parent / 'entry')
         if parent.is_dir():
             names.update(str(p.relative_to(home)) for p in parent.iterdir() if p not in changes)
-    check_links(names, changes)
-
-
-def check_links(names, changes):
     for name in names:
         path = home / name
         safe_path(path)
@@ -889,16 +885,12 @@ def main():
     if retained is None:
         return
     load_state()
-    personal_skills = retained.difference(instructions)
-    require(personal_skills.isdisjoint(state['owned']), f'conflicting ownership in {receipt} and {home / old_state}')
+    require(retained.difference(instructions).isdisjoint(state['owned']), f'conflicting ownership in {receipt} and {home / old_state}')
     if dry_run and state['pending'] is not None:
         print(json.dumps({'state': 'interrupted', 'pendingArgs': state['pending'].get('args')}))
         return
     if state['pending'] is not None:
-        pending = state['pending']
-        if personal_skills and isinstance(pending, dict) and valid_name(pending.get('name')):
-            check_links(personal_skills, [home / pending['name'], private, backups])
-        settle(pending) if plugin else finish(pending, resuming=True)
+        settle(state['pending']) if plugin else finish(state['pending'], resuming=True)
     retained.difference_update(state['owned'])
     if plugin:
         links = [home / name for name in (runtime, guides, canonical) if (home / name).is_symlink()]
@@ -1067,11 +1059,6 @@ def main():
             if name in changes:
                 del changes[name]
                 conflict(home / name, f'{home / canonical} retained to preserve {home / owner}')
-    if changes and personal_skills:
-        targets = [home / name for name in changes] + [receipt]
-        if action == 'install':
-            targets.extend(backups / run / name for name, change in changes.items() if change[2])
-        check_links(personal_skills, targets)
     if dry_run:
         print(json.dumps({'state': 'ready' if not changes else 'update' if lexists(home / canonical) else 'missing',
                           'changes': [{'path': str(home / n), 'replaces': bool(c[2])} for n, c in changes.items()], 'kept': kept}))

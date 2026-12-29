@@ -247,10 +247,13 @@ with tempfile.TemporaryDirectory(prefix='ass3m-check-') as tmp:
         note.symlink_to(h / 'notes')
         assert run_install(h, '--copy').returncode == 0 and note.is_symlink()
         assert run_install(h, '--uninstall').returncode == 0 and note.is_symlink()
-        note.unlink()
-        note.symlink_to(h / '.orca/ass3m/runtime')
-        refused = run_install(h, '--copy')
-        assert refused.returncode and str(note) in refused.stderr and not launcher.exists(), refused
+        # Links inside a personal skill are user data, even into ASS3M paths or back to themselves.
+        for target in (h / '.agents/ass3m/lead.md', h / '.orca/ass3m/runtime', note):
+            note.unlink()
+            note.symlink_to(target)
+            for flags in [('--copy',), ('--copy',), ('--uninstall',), ('--copy', '--plugin'), ('--uninstall', '--plugin')]:
+                result = run_install(h, *flags)
+                assert result.returncode == 0 and os.readlink(note) == str(target), (target, flags, result)
         note.unlink()
         assert run_install(h, '--copy').returncode == 0
         assert (skill / 'SKILL.md').read_text() == 'private' and receipt.read_bytes() == before
@@ -265,7 +268,7 @@ with tempfile.TemporaryDirectory(prefix='ass3m-check-') as tmp:
         subprocess.run([h / '.orca/ass3m/runtime/layout.sh', h], cwd=h, check=True,
                        env=dict(env, HOME=str(h), PATH=str(h) + ':/usr/bin:/bin', ASS3M_CALL_LOG=str(log)))
         assert 'terminal' in log.read_text()
-        print('PASS: removed v3 skills remain personal across native operations and dependent links block writes')
+        print('PASS: removed v3 skills remain personal across native operations, including their links')
 
         h = fresh_install_home()
         assert run_install(h, '--copy', checkout=release).returncode == 0
