@@ -345,13 +345,15 @@ test(`S3: ${mode} preserves the exit code and records stand-in cleanup`, { skip:
     }
     ps() {
       [[ $fixture_mode != hide-unreadable || ! -e $E/hide-attempt ]] || return 1
-      print '1 0 0 Tue Dec 29 10:01:36 2026 init'
+      local state=""
+      [[ $* != *stat=* ]] || state="S "
+      print "\${state}1 0 0 Tue Dec 29 10:01:36 2026 init"
       if [[ $fixture_mode == 'restored terminal' ]]; then
-        awk 'BEGIN{for(i=100000;i<104000;i++) print i, "1 501 Tue Dec 29 10:01:36 2026 foreign"}'
+        awk -v state="$state" 'BEGIN{for(i=100000;i<104000;i++) print state i, "1 501 Tue Dec 29 10:01:36 2026 foreign"}'
       fi
-      print "$supervisor_pid 1 $UID Tue Dec 29 10:01:36 2026 fixture-supervisor"
+      print "$state$supervisor_pid 1 $UID Tue Dec 29 10:01:36 2026 fixture-supervisor"
       if [[ -n $launcher ]] && kill -0 "$launcher" 2>/dev/null; then
-        print "$launcher $supervisor_pid $UID Tue Dec 29 10:01:36 2026 fixture-app"
+        print "$state$launcher $supervisor_pid $UID Tue Dec 29 10:01:36 2026 fixture-app"
       elif [[ -n $launcher && ! -e $E/app-exit-observed ]]; then
         clock_now > "$E/app-exit-observed"
       fi
@@ -416,11 +418,12 @@ test(`S3: ${mode} preserves the exit code and records stand-in cleanup`, { skip:
       qa_main start trial --approval fixture --hidden --total-max 4
     fi
   `
-  await assert.rejects(exec('zsh', ['-f', '-c', command, 'qa-test', cli, mode],
-  { cwd: dir, env: { ...process.env, PATH: `${evidence}:${process.env.PATH}`, FIXTURE_EVIDENCE: evidence }, timeout: 10000 }),
-  error => error.code === exitCode && !error.killed)
-  assert.equal(await readFile(join(evidence, 'state'), 'utf8'), `${cleanup}\n`)
+  const outcome = await exec('zsh', ['-f', '-c', command, 'qa-test', cli, mode],
+    { cwd: dir, env: { ...process.env, PATH: `${evidence}:${process.env.PATH}`, FIXTURE_EVIDENCE: evidence }, timeout: 10000 })
+    .then(() => ({ code: 0 }), error => error)
   const record = await readFile(join(evidence, 'cleanup.txt'), 'utf8')
+  assert.ok(outcome.code === exitCode && !outcome.killed, `Expected exit ${exitCode}, got ${outcome.code}\n${record}`)
+  assert.equal(await readFile(join(evidence, 'state'), 'utf8'), `${cleanup}\n`, record)
   if (mode === 'hide-unreadable') {
     assert.match(record, /limit exceeded: app ownership or exit unverified/)
     assert.doesNotMatch(record, /signal (TERM|KILL) to /)
@@ -448,6 +451,89 @@ test(`S3: ${mode} preserves the exit code and records stand-in cleanup`, { skip:
   if (cleanup === 'clean') assert.equal(await readFile(join(evidence, 'removed'), 'utf8'), 'removed\n')
   else await assert.rejects(readFile(join(evidence, 'removed')))
 })
+}
+
+for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused PID', 'live after zombie']) {
+  test(`S3: stop observes ${afterTerm} after TERM`, { skip: process.platform !== 'darwin' }, async t => {
+    const { dir, sha } = await fixture(t)
+    const evidence = await readyFixture(dir, sha)
+    await writeFile(join(evidence, 'state'), 'prepared\n')
+    await writeFile(join(evidence, 'live-before.txt'), 'fixture live observation\n')
+    const command = `
+      source "$1"; shift
+      fixture_mode=$1
+      desktop_preflight() { return 0; }
+      read_root() { root=$PWD/.flow; }
+      verify_root() { return 0; }
+      stopped_status() { return 0; }
+      stopped_scans() { return 0; }
+      bundle_version() { print 1.4.324; }
+      live_gate() { return 0; }
+      port_gate() { return 0; }
+      live_record() { cp "$E/live-before.txt" "$E/live-after.txt"; }
+      service_names() { return 0; }
+      clear_registrations() { return 0; }
+      remove_root() { : > "$E/removed"; }
+      launch_private() { launcher=51234; }
+      startup_gate() {
+        app_identity=$(row_identity "$(row_for "$(process_list)" "$launcher")")
+        : > "$E/stop-request"
+      }
+      host_command() { "$@"; }
+      ps() {
+        local row_state='' zombie_state=''
+        if [[ $* == *stat=* ]]; then row_state='S '; zombie_state='Z '; fi
+        print "\${row_state}1 0 0 Tue Dec 29 10:01:36 2026 init"
+        print "\${row_state}\${supervisor_pid:-41234} 1 $UID Tue Dec 29 10:01:36 2026 fixture-supervisor"
+        if [[ ! -e $E/term-delivered ]]; then
+          print "\${row_state}51234 $supervisor_pid $UID Tue Dec 29 10:01:37 2026 fixture-app"
+        else
+          case $fixture_mode in
+            zombie|'live after zombie')
+              if [[ ! -e $E/zombie-observed ]]; then
+                : > "$E/zombie-observed"
+                print "\${zombie_state}51234 1 $UID Tue Dec 29 10:01:37 2026 (fixture-app)"
+              elif [[ $fixture_mode == 'live after zombie' ]]; then
+                print "\${row_state}51234 1 $UID Tue Dec 29 10:01:37 2026 fixture-app"
+              fi ;;
+            'persistent zombie') print "\${zombie_state}51234 1 $UID Tue Dec 29 10:01:37 2026 (fixture-app)" ;;
+            'partial row') print "\${zombie_state}51234 1 $UID Tue Dec 29 10:01:37 2026 " ;;
+            'reused PID') print "\${zombie_state}51234 1 $UID Tue Dec 29 10:01:39 2026 (other)" ;;
+          esac
+        fi
+        return 0
+      }
+      kill() {
+        print -r -- "$*" >> "$E/attempted-signals"
+        [[ $1 == -TERM && $2 == 51234 && ! -e $E/term-delivered ]] || return 99
+        : > "$E/term-delivered"
+      }
+      APP_RESERVE=2 EXIT_RESERVE=0.5 LOCK_RESERVE=0.5
+      qa_main start trial --approval fixture --hidden --total-max 4
+      print -r -- "start exit $?"
+      qa_main stop trial
+      print -r -- "stop exit $?"
+    `
+    const { stdout } = await exec('zsh', ['-f', '-c', command, 'qa-test', cli, afterTerm], { cwd: dir, timeout: 8000 })
+    const record = await readFile(join(evidence, 'cleanup.txt'), 'utf8')
+    assert.equal(await readFile(join(evidence, 'attempted-signals'), 'utf8'), '-TERM 51234\n')
+    if (afterTerm === 'zombie') {
+      assert.match(stdout, /^start exit 0\nstop exit 0\n$/, record)
+      assert.match(record, /App exit awaiting reap .*state=Z/)
+      assert.match(record, /App exit confirmed/)
+      assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'clean\n')
+      assert.ok(await lstat(join(evidence, 'removed')))
+    } else {
+      assert.match(stdout, /^start exit 3\nstop exit 1\n$/, record)
+      const problem = {
+        'reused PID': /App PID identity changed/,
+        'live after zombie': /App PID returned to a live state after exit/,
+      }[afterTerm] ?? /limit exceeded/
+      assert.match(record, problem)
+      assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'unresolved\n')
+      await assert.rejects(lstat(join(evidence, 'removed')), { code: 'ENOENT' })
+    }
+  })
 }
 
 for (const mode of ['killed supervisor', 'reused supervisor PID', 'reused app PID', 'unreadable scan', 'replaced root']) {
@@ -485,15 +571,17 @@ for (const mode of ['killed supervisor', 'reused supervisor PID', 'reused app PI
       LSREGISTER=fixture_register
       ps() {
         [[ $fixture_mode != 'unreadable scan' ]] || return 1
-        print '1 0 0 Tue Dec 29 10:01:36 2026 init'
-        print '2 1 501 Tue Dec 29 10:01:36 2026 live'
-        print '61234 1 501 Tue Dec 29 10:01:38 2026 foreign'
-        [[ $fixture_mode != 'reused supervisor PID' ]] || print '41234 1 501 Tue Dec 29 10:01:38 2026 foreign-supervisor'
+        local state=''
+        [[ $* != *stat=* ]] || state='S '
+        print "\${state}1 0 0 Tue Dec 29 10:01:36 2026 init"
+        print "\${state}2 1 501 Tue Dec 29 10:01:36 2026 live"
+        print "\${state}61234 1 501 Tue Dec 29 10:01:38 2026 foreign"
+        [[ $fixture_mode != 'reused supervisor PID' ]] || print "\${state}41234 1 501 Tue Dec 29 10:01:38 2026 foreign-supervisor"
         if [[ ! -e $E/signal-delivered ]]; then
           if [[ $fixture_mode == 'reused app PID' ]]; then
-            print '51234 1 501 Tue Dec 29 10:01:39 2026 foreign-app'
+            print "\${state}51234 1 501 Tue Dec 29 10:01:39 2026 foreign-app"
           else
-            print "51234 1 501 Tue Dec 29 10:01:37 2026 $root/fixture-app"
+            print "\${state}51234 1 501 Tue Dec 29 10:01:37 2026 $root/fixture-app"
           fi
         fi
       }

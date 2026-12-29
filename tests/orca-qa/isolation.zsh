@@ -157,9 +157,17 @@ PLAN
 }
 
 process_list() {
-  local rows
-  rows=$(LC_ALL=C host_command ps -ww -axo pid=,ppid=,uid=,lstart=,command=) || return 3
-  print -r -- "$rows" | awk '$1==1 {seen=1} NF && ($1 !~ /^[0-9]+$/ || NF<9) {bad=1} END {exit (!seen||bad)}' || return 3
+  local rows format=pid=,ppid=,uid=,lstart=,command= offset=0
+  if [[ ${1:-} == state ]]; then format="stat=,$format" offset=1; fi
+  rows=$(LC_ALL=C host_command ps -ww -axo "$format") || return 3
+  print -r -- "$rows" | awk -v offset="$offset" '
+    NF {
+      pid=$(1+offset)
+      if(pid==1) seen=1
+      if(pid !~ /^[0-9]+$/ || $(2+offset) !~ /^[0-9]+$/ || $(3+offset) !~ /^[0-9]+$/ ||
+         NF<9+offset || found[pid]++) bad=1
+    }
+    END {exit (!seen||bad)}' || return 3
   print -r -- "$rows"
 }
 row_for() { print -r -- "$1" | awk -v pid="$2" '$1==pid'; }
@@ -179,14 +187,24 @@ tree_rows() {
     }'
 }
 
-# 0 exact, 1 absent, 2 different identity, 3 unreadable.
+# 0 exact and signalable, 1 absent, 2 different identity, 3 unreadable, 4 exited but unreaped.
 process_match() {
-  local wanted=$1 pid rows row
+  local wanted=$1 pid rows row state remainder current
+  local -a expected_fields actual_fields
   pid=$(pid_of "$wanted")
   [[ $pid == <1-> && -n $wanted ]] || return 3
-  rows=$(process_list) && row=$(row_for "$rows" "$pid") || return 3
+  rows=$(process_list state) && row=$(print -r -- "$rows" | awk -v pid="$pid" '$2==pid') || return 3
   [[ -n $row ]] || return 1
-  [[ $(row_identity "$row") == "$wanted" ]] || return 2
+  read -r state remainder <<< "$row"
+  [[ $state =~ '^[IRSTUZ][A-Za-z+<>-]*$' ]] || return 3
+  current=$(print -r -- "$row" | sed -E 's/^[[:space:]]*[^[:space:]]+[[:space:]]+//' | row_identity_stream) || return 3
+  if [[ $state != Z* && $current == "$wanted" ]]; then return 0; fi
+  expected_fields=(${=wanted}) actual_fields=(${=current})
+  if [[ ${2:-} == explain ]]; then
+    observed="pid=$pid state=$state uid=$actual_fields[2] start=${(j: :)actual_fields[3,7]}"
+  fi
+  if [[ $state == Z* && "${(j: :)actual_fields[1,7]}" == "${(j: :)expected_fields[1,7]}" ]]; then return 4; fi
+  return 2
 }
 signal_owned() {
   process_match "$2" || return
@@ -556,14 +574,20 @@ hide_private() {
 
 stop_app() {
   local -F until=$1 fallback=$(( $1 - EXIT_RESERVE ))
-  local state=3 term_sent=0 kill_sent=0 now
+  local state=3 term_sent=0 kill_sent=0 unreaped=0 now observed last_observed=''
   while (( $(clock_now) < until )); do
-    state=0
-    process_match "$app_identity" || state=$?
+    state=0 observed=''
+    process_match "$app_identity" explain || state=$?
+    [[ -z $observed ]] || last_observed=$observed
     case $state in
       1) stamp app-exit; [[ ! -e $E/visible.time || -e $E/hidden.time ]] || stamp hidden; record 'App exit confirmed'; return ;;
-      2) record 'App PID identity changed'; return 3 ;;
+      2) record "App PID identity changed ($observed)"; return 3 ;;
+      4)
+        (( unreaped )) || record "App exit awaiting reap ($observed)"
+        unreaped=1
+        ;;
       0)
+        if (( unreaped )); then record 'App PID returned to a live state after exit'; return 3; fi
         now=$(clock_now) || return 3
         if (( now < fallback && ! term_sent )); then
           signal_owned TERM "$app_identity" && term_sent=1
@@ -574,7 +598,7 @@ stop_app() {
     esac
     tick
   done
-  record 'limit exceeded: app ownership or exit unverified'
+  record "limit exceeded: app ownership or exit unverified${last_observed:+ ($last_observed)}"
   return 3
 }
 stop_services() {
