@@ -60,6 +60,7 @@ agent_bin() {   # <agent>
 agent_flags() {   # <agent> <model> <effort>
   case $1 in
     claude|antigravity|agy) print -r -- "--model ${(q)2} --effort ${(q)3}" ;;
+    # Codex 0.180.0 has no interactive --effort for new, resumed, or forked sessions; -c preserves the role effort.
     codex)                  print -r -- "-m ${(q)2} -c model_reasoning_effort=${(q)3}" ;;
     *) die "unknown agent '$1' (adapters: claude, codex, antigravity; alias: agy); fix models.conf or add one to agent_bin/agent_flags" ;;
   esac
