@@ -302,6 +302,8 @@ with open(os.environ['MERGECRAFT_COMMAND_LOG'], 'a') as f:
         assert (lead, builder) == ('agy', 'agy --model org/m-env-b --effort e-env-b'), (agy_name, lead, builder)
         agy_lead(args, ['--model', 'org/m-env-l', '--effort', 'e-env-l'])
         assert model_in(linked, 'builder', extra_env=env_override)[:2] == (0, ['agy', '--model', 'org/m-env-b', '--effort', 'e-env-b'])
+    codex_override = model_in(linked, 'builder', extra_env={'MERGECRAFT_BUILDER': 'codex/org/m-env-b/e-env-b'})
+    assert codex_override[:2] == (0, ['codex', '-m', 'org/m-env-b', '-c', 'model_reasoning_effort=e-env-b']), codex_override
     # Empty MERGECRAFT_<ROLE> falls through to worktree git config (and then repo/global/models.conf).
     assert model_in(linked, 'builder', extra_env={'MERGECRAFT_BUILDER': ''})[:2] == (0, ['claude', '--model', 'm-wt', '--effort', 'e-wt'])
     assert model_in(fresh, 'reviewer', extra_env={'MERGECRAFT_REVIEWER': ''})[:2] == (0, ['claude', *claude_flags('REVIEWER')])
@@ -2100,6 +2102,9 @@ exec(sys.stdin.read())
             r, calls, _ = mergecraft_cmd(['start', role, str(req)], linked,
                                          extra_env={f'MERGECRAFT_{role.upper()}': f"{agy_name}/org/m 'env'/e-env"})
             assert r.returncode == 0 and calls[-1][2:8] == ['--agent', 'antigravity', '--model', "org/m 'env'", '--effort', 'e-env'], (role, agy_name, calls)
+        r, calls, _ = mergecraft_cmd(['start', role, str(req)], linked,
+                                     extra_env={f'MERGECRAFT_{role.upper()}': 'codex/org/m-env/e-env'})
+        assert r.returncode == 0 and calls[-1][2:8] == ['--agent', 'codex', '--model', 'org/m-env', '--effort', 'e-env'], (role, r.stderr, calls)
         # Empty MERGECRAFT_<ROLE> falls through to the worktree's git config.
         r, calls, _ = mergecraft_cmd(['start', role, str(req)], linked, extra_env={f'MERGECRAFT_{role.upper()}': ''})
         assert r.returncode == 0 and calls[-1][2:8] == ['--agent', *want], (role, calls)
