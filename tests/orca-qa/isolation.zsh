@@ -156,20 +156,37 @@ PLAN
   seed_hashes > "$E/seeds.sha256"
 }
 
+# A rejected scan prints the first bad row's structure instead of the rows, never its command.
 process_list() {
   local rows format=pid=,ppid=,uid=,lstart=,command= offset=0
   if [[ ${1:-} == state ]]; then format="stat=,$format" offset=1; fi
   rows=$(LC_ALL=C host_command ps -ww -axo "$format") || return 3
   # macOS ps prints UIDs as signed integers, so nobody is -2.
   print -r -- "$rows" | awk -v offset="$offset" '
-    NF {
+    function number(value) {return value ~ /^-?[0-9]+$/ ? value : "invalid"}
+    NF && !bad {
       pid=$(1+offset)
       if(pid==1) seen=1
-      if(pid !~ /^[0-9]+$/ || $(2+offset) !~ /^[0-9]+$/ || $(3+offset) !~ /^-?[0-9]+$/ ||
-         NF<9+offset || found[pid]++) bad=1
+      if(pid !~ /^[0-9]+$/) bad="pid"
+      else if($(2+offset) !~ /^[0-9]+$/) bad="parent"
+      else if($(3+offset) !~ /^-?[0-9]+$/) bad="uid"
+      else if(NF<9+offset) bad="fields"
+      else if(found[pid]++) bad="duplicate"
+      if(bad) {
+        state=offset ? $1 : "not-read"; if(state !~ /^[A-Z?][A-Za-z+<>-]*$|^not-read$/) state="invalid"
+        start=$(4+offset) " " $(5+offset) " " $(6+offset) " " $(7+offset) " " $(8+offset)
+        if(start !~ /^[A-Z][a-z][a-z] [A-Z][a-z][a-z] [0-9]+ [0-9:]+ [0-9]+$/) start="invalid"
+        printf "pid=%s parent=%s uid=%s state=%s start=%s check=%s\n", number(pid), number($(2+offset)), number($(3+offset)), state, start, bad
+      }
     }
-    END {exit (!seen||bad)}' || return 3
+    END {if(!seen && !bad) print "check=pid-1-missing"; exit (!seen||bad!="")}' || return 3
   print -r -- "$rows"
+}
+# Structure of accepted rows that start with a state column.
+row_note() {
+  print -r -- "$1" | awk -v check="$2" 'NF {
+    printf "pid=%s parent=%s uid=%s state=%s start=%s %s %s %s %s check=%s\n", $2,$3,$4,$1,$5,$6,$7,$8,$9,check
+  }'
 }
 row_for() { print -r -- "$1" | awk -v pid="$2" '$1==pid'; }
 row_identity() {
@@ -188,23 +205,28 @@ tree_rows() {
     }'
 }
 
-# 0 exact and signalable, 1 absent, 2 different identity, 3 unreadable, 4 exited but unreaped.
+# 0 exact and signalable, 1 absent, 2 different identity, 3 unreadable or exiting, 4 exited but unreaped.
+# Sets the caller's "observed" to the structure of a row that caused 2, 3 or 4.
 process_match() {
-  local wanted=$1 pid rows row state remainder current
+  local wanted=$1 pid rows row state remainder current check
   local -a expected_fields actual_fields
+  observed=''
   pid=$(pid_of "$wanted")
   [[ $pid == <1-> && -n $wanted ]] || return 3
-  rows=$(process_list state) && row=$(print -r -- "$rows" | awk -v pid="$pid" '$2==pid') || return 3
+  rows=$(process_list state) || { observed=$rows; return 3; }
+  row=$(print -r -- "$rows" | awk -v pid="$pid" '$2==pid') || return 3
   [[ -n $row ]] || return 1
   read -r state remainder <<< "$row"
-  [[ $state =~ '^[IRSTUZ][A-Za-z+<>-]*$' ]] || return 3
+  [[ $state =~ '^[IRSTUZ][A-Za-z+<>-]*$' ]] || { observed=$(row_note "$row" state); return 3; }
   current=$(print -r -- "$row" | sed -E 's/^[[:space:]]*[^[:space:]]+[[:space:]]+//' | row_identity_stream) || return 3
   if [[ $state != Z* && $current == "$wanted" ]]; then return 0; fi
   expected_fields=(${=wanted}) actual_fields=(${=current})
-  if [[ ${2:-} == explain ]]; then
-    observed="pid=$pid state=$state uid=$actual_fields[2] start=${(j: :)actual_fields[3,7]}"
-  fi
-  if [[ $state == Z* && "${(j: :)actual_fields[1,7]}" == "${(j: :)expected_fields[1,7]}" ]]; then return 4; fi
+  if [[ $actual_fields[2] != $expected_fields[2] ]]; then check=uid
+  elif [[ "${(j: :)actual_fields[3,7]}" != "${(j: :)expected_fields[3,7]}" ]]; then check=start
+  elif [[ $state == Z* ]]; then check=awaiting-reap
+  else check=command; fi
+  observed=$(row_note "$row" "$check")
+  [[ $check != awaiting-reap ]] || return 4
   return 2
 }
 signal_owned() {
@@ -359,8 +381,10 @@ root_processes() {
 }
 stopped_scans() {
   local rows matches services live_pid
-  rows=$(process_list) && matches=$(root_processes "$rows") && services=$(service_names) || return 3
-  [[ -z $matches && -z $services ]] || return 3
+  rows=$(process_list state) || { record "Process scan rejected${rows:+ ($rows)}"; return 3; }
+  matches=$(root_processes "$rows") && services=$(service_names) || return 3
+  [[ -z $matches ]] || { record "private root still in use ($(row_note "$matches" private-root))"; return 3; }
+  [[ -z $services ]] || return 3
   live_pid=$(head -n 1 "$E/live-before.txt" | jq -er .pid) || return 3
   port_snapshot "$live_pid" "" "$E/live-before.ports" > "$E/stopped.ports" 2>> "$E/listeners.log"
 }
@@ -575,10 +599,10 @@ hide_private() {
 
 stop_app() {
   local -F until=$1 fallback=$(( $1 - EXIT_RESERVE ))
-  local state=3 term_sent=0 kill_sent=0 unreaped=0 now observed last_observed=''
+  local state=3 term_sent=0 kill_sent=0 unreaped=0 now observed='' last_observed=''
   while (( $(clock_now) < until )); do
-    state=0 observed=''
-    process_match "$app_identity" explain || state=$?
+    state=0
+    process_match "$app_identity" || state=$?
     [[ -z $observed ]] || last_observed=$observed
     case $state in
       1) stamp app-exit; [[ ! -e $E/visible.time || -e $E/hidden.time ]] || stamp hidden; record 'App exit confirmed'; return ;;
@@ -610,8 +634,11 @@ stop_services() {
     pid=$(service_pid "$info")
     if [[ -n $pid ]]; then
       [[ $pid == <1-> ]] || return 3
-      rows=$(process_list) && owned=$(row_for "$rows" "$pid") || return 3
-      [[ $owned == *" $root/profile/daemon-host/"* && $owned == *"--socket $root/profile/daemon/"* ]] || return 3
+      rows=$(process_list) || { observed=$rows; return 3; }
+      owned=$(row_for "$rows" "$pid") || return 3
+      [[ -n $owned ]] || { observed="pid=$pid absent"; return 3; }
+      [[ $owned == *" $root/profile/daemon-host/"* && $owned == *"--socket $root/profile/daemon/"* ]] ||
+        { observed=$(row_note "not-read $owned" service-program); return 3; }
       signal_owned TERM "$(row_identity "$owned")" || return 3
     fi
     verify_root && service_info "$job" >/dev/null && record "Boot out exact service gui/$UID/$job" &&
@@ -621,8 +648,9 @@ stop_services() {
 cleanup_started() {
   local -F deadline=$1 until command_limit=$(( $(clock_now) + LOCK_RESERVE ))
   (( command_limit <= deadline - EXIT_RESERVE )) || command_limit=$(( deadline - EXIT_RESERVE ))
-  local rows owned='' pid info job names descendants rc=0 case_fd
-  rows=$(process_list) && names=$(service_names) || rc=3
+  local rows owned='' pid info job names descendants rc=0 case_fd observed='' pending
+  rows=$(process_list) || { rc=3; record "Process scan rejected${rows:+ ($rows)}"; }
+  (( rc )) || names=$(service_names) || rc=3
   local roots="$(pid_of "$app_identity")"
   if (( ! rc )); then
     for job in ${(f)names}; do
@@ -643,27 +671,33 @@ cleanup_started() {
   fi
   until=$(( $(clock_now) + CLEANUP_MAX ))
   command_limit=$until
-  stop_services || rc=3
+  observed=''
+  stop_services || { rc=3; [[ -z $observed ]] || record "Service process unverified ($observed)"; }
   (( ! rc )) || return 3
   local identity result alive
   for identity in ${(f)owned}; do
     result=0
     process_match "$identity" || result=$?
+    # signal_owned checks again, so it can also find the process exiting and send nothing.
+    (( result )) || signal_owned TERM "$identity" || result=$?
     case $result in
-      0) signal_owned TERM "$identity" || return 3 ;;
-      1) ;;
-      *) return 3 ;;
+      0|1|3|4) ;;
+      *) record "Descendant PID identity changed ($observed)"; return 3 ;;
     esac
   done
   while true; do
-    alive=0
+    alive=0 pending=''
     for identity in ${(f)owned}; do
       result=0
       process_match "$identity" || result=$?
-      case $result in 0) alive=1 ;; 1) ;; *) return 3 ;; esac
+      case $result in
+        0|3|4) alive=1 pending=${pending:-${observed:-pid=${identity%% *} result=$result}} ;;
+        1) ;;
+        *) record "Descendant PID identity changed ($observed)"; return 3 ;;
+      esac
     done
     (( alive )) || break
-    (( $(clock_now) < until )) || return 3
+    (( $(clock_now) < until )) || { record "limit exceeded: descendant exit unverified ($pending)"; return 3; }
     tick
   done
   local -F left=$(( until - $(clock_now) ))
@@ -767,11 +801,11 @@ stop_run() {
   state_is clean && checkout_matches && compare_live
 }
 discard_refused() {
-  print -ru2 -- "orca-qa: discard refused: $*"
+  print -ru2 -- "orca-qa: discard refused: $*${observed:+ ($observed)}"
   return 3
 }
 discard_run() (
-  local owner_fd case_fd mark_prefix=''
+  local owner_fd case_fd observed='' mark_prefix=''
   lock owner 0 owner_fd || { discard_refused 'cannot acquire owner lock'; return; }
   lock case 0 case_fd || { discard_refused 'cannot acquire case lock'; return; }
   read_root || { discard_refused 'private root identity could not be verified'; return; }

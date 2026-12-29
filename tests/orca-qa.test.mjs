@@ -530,7 +530,8 @@ for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused P
       const problem = {
         'reused PID': /App PID identity changed/,
         'live after zombie': /App PID returned to a live state after exit/,
-      }[afterTerm] ?? /limit exceeded/
+        'persistent zombie': /limit exceeded.* \(pid=51234 parent=1 uid=\d+ state=Z start=Tue Dec 29 10:01:37 2026 check=awaiting-reap\)/,
+      }[afterTerm] ?? /limit exceeded.* check=fields\)/
       assert.match(record, problem)
       assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'unresolved\n')
       await assert.rejects(lstat(join(evidence, 'removed')), { code: 'ENOENT' })
@@ -542,6 +543,7 @@ for (const mode of [
   'killed supervisor', 'inactive historical run', 'reused supervisor PID', 'reused app PID',
   'active supervisor', 'unreaped supervisor', 'unreadable scan', 'partial scan', 'malformed UID', 'nobody process in root',
   'replaced root', 'missing identity', 'held owner lock', 'held case lock',
+  'exiting descendant', 'surviving descendant', 'unsettled descendant', 'reused descendant PID',
 ]) {
   test(`S3: discard after ${mode} checks recorded ownership`, { skip: process.platform !== 'darwin' }, async t => {
     const { dir, call, sha } = await fixture(t)
@@ -599,6 +601,23 @@ for (const mode of [
           'malformed UID') print "\${state}71234 1 - Tue Dec 29 10:01:36 2026 foreign" ;;
           'nobody process in root') print "\${state}71234 1 -2 Tue Dec 29 10:01:36 2026 $root/helper" ;;
         esac
+        if [[ $fixture_mode == *descendant* ]]; then
+          local exiting='' unreaped='' scans=0
+          if [[ -n $state ]]; then exiting='?E ' unreaped='Z '; fi
+          if [[ -e $E/signal-delivered && ( $fixture_mode != surviving* || -e $E/descendant-signalled ) ]]; then
+            print scan >> "$E/descendant-scans"
+            scans=$(wc -l < "$E/descendant-scans")
+          fi
+          if (( ! scans )); then
+            print "\${state}51235 51234 501 Tue Dec 29 10:01:38 2026 $root/helper"
+          elif (( scans <= 5 )) || [[ $fixture_mode == unsettled* ]]; then
+            print "\${exiting}51235 1 501 Tue Dec 29 10:01:38 2026 (helper)"
+          elif [[ $fixture_mode == reused* ]]; then
+            print "\${state}51235 1 501 Tue Dec 29 10:02:00 2026 foreign-reuse"
+          elif (( scans <= 9 )); then
+            print "\${unreaped}51235 1 501 Tue Dec 29 10:01:38 2026 <defunct>"
+          fi
+        fi
         if [[ ! -e $E/signal-delivered && $fixture_mode != ('inactive historical run'|'nobody process in root') ]]; then
           if [[ $fixture_mode == 'reused app PID' ]]; then
             print "\${state}51234 1 501 Tue Dec 29 10:01:39 2026 foreign-app"
@@ -609,9 +628,11 @@ for (const mode of [
       }
       kill() {
         print -r -- "$*" >> "$E/signal-attempts"
-        [[ $1 == -TERM && $2 == 51234 && $fixture_mode == 'killed supervisor' ]] || return 98
+        if [[ $1 == -TERM && $2 == 51235 && $fixture_mode == surviving* ]]; then : > "$E/descendant-signalled"; return; fi
+        [[ $1 == -TERM && $2 == 51234 && $fixture_mode == ('killed supervisor'|*descendant*) ]] || return 98
         : > "$E/signal-delivered"
       }
+      [[ $fixture_mode != unsettled* ]] || CLEANUP_MAX=1
       case $fixture_mode in
         'held owner lock'|'held case lock')
           zmodload zsh/system
@@ -622,7 +643,23 @@ for (const mode of [
       qa_main "$@"
     `
     const result = exec('zsh', ['-f', '-c', command, 'qa-test', cli, mode, 'discard', 'trial'], { cwd: dir, timeout: 10000 })
-    if (mode === 'killed supervisor') {
+    if (mode === 'exiting descendant' || mode === 'surviving descendant') {
+      await result
+      assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'clean\n')
+      assert.equal(await readFile(join(evidence, 'signal-attempts'), 'utf8'),
+        mode === 'exiting descendant' ? '-TERM 51234\n' : '-TERM 51234\n-TERM 51235\n')
+      await assert.rejects(lstat(root), { code: 'ENOENT' })
+    } else if (mode === 'unsettled descendant' || mode === 'reused descendant PID') {
+      await assert.rejects(result, error => error.code === 3 && !error.killed)
+      const record = await readFile(join(evidence, 'cleanup.txt'), 'utf8')
+      assert.match(record, mode === 'unsettled descendant'
+        ? /limit exceeded: descendant exit unverified \(pid=51235 parent=1 uid=501 state=\?E start=Tue Dec 29 10:01:38 2026 check=state\)/
+        : /Descendant PID identity changed \(pid=51235 parent=1 uid=501 state=S start=Tue Dec 29 10:02:00 2026 check=start\)/)
+      assert.doesNotMatch(record, /foreign-reuse/)
+      assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'unresolved\n')
+      assert.equal(await readFile(join(evidence, 'signal-attempts'), 'utf8'), '-TERM 51234\n')
+      assert.equal((await lstat(root, { bigint: true })).ino, id.ino)
+    } else if (mode === 'killed supervisor') {
       await result
       const { stdout } = await call('report', 'trial')
       assert.match(stdout, /^App: unavailable, end not recorded$/m)
@@ -640,12 +677,12 @@ for (const mode of [
       await assert.rejects(lstat(root), { code: 'ENOENT' })
     } else {
       const diagnostic = {
-        'reused supervisor PID': /supervisor PID identity changed/,
+        'reused supervisor PID': /supervisor PID identity changed \(pid=41234 .* check=start\)$/m,
         'active supervisor': /supervisor is still active/,
         'unreaped supervisor': /supervisor exit is awaiting reap/,
         'unreadable scan': /cannot verify supervisor absence/,
-        'partial scan': /cannot verify supervisor absence/,
-        'malformed UID': /cannot verify supervisor absence/,
+        'partial scan': /cannot verify supervisor absence.* \(pid=41234 parent=1 uid=501 state=S start=invalid check=fields\)$/m,
+        'malformed UID': /cannot verify supervisor absence.* \(pid=71234 parent=1 uid=invalid state=S start=Tue Dec 29 10:01:36 2026 check=uid\)$/m,
         'replaced root': /private root identity could not be verified/,
         'missing identity': /required launch evidence is missing/,
         'held owner lock': /cannot acquire owner lock/,
@@ -660,7 +697,14 @@ for (const mode of [
       })
       assert.equal((await lstat(root, { bigint: true })).ino, id.ino)
       if (mode === 'nobody process in root') {
-        assert.match(await readFile(join(evidence, 'cleanup.txt'), 'utf8'), /App exit confirmed/)
+        const record = await readFile(join(evidence, 'cleanup.txt'), 'utf8')
+        assert.match(record, /App exit confirmed/)
+        assert.match(record, /private root still in use \(pid=71234 parent=1 uid=-2 state=S start=Tue Dec 29 10:01:36 2026 check=private-root\)/)
+        assert.doesNotMatch(record, /helper/)
+      }
+      if (mode === 'reused app PID') {
+        const record = await readFile(join(evidence, 'cleanup.txt'), 'utf8')
+        assert.match(record, /App PID identity changed \(pid=51234 parent=1 uid=501 state=S start=Tue Dec 29 10:01:39 2026 check=start\)$/m)
       }
       await assert.rejects(readFile(join(evidence, 'signal-attempts')), { code: 'ENOENT' })
       if (diagnostic) {
@@ -688,10 +732,12 @@ for (const [mode, exitCode] of [['closed', 0], ['wildcard', 3], ['partial', 3]])
       read_root() { root=$PWD/owned; }
       verify_root() { [[ $root == "$PWD/owned" && -d $root && ! -L $root ]]; }
       ps() {
-        print '1 0 0 Tue Dec 29 10:01:36 2026 init'
-        print '1286 1 -2 Mon Dec 21 11:19:15 2026 nobody-daemon'
-        print '2 1 501 Tue Dec 29 10:01:36 2026 live'
-        print '3 1 501 Tue Dec 29 10:01:36 2026 foreign'
+        local state=''
+        [[ $* != *stat=* ]] || state='S '
+        print "\${state}1 0 0 Tue Dec 29 10:01:36 2026 init"
+        print "\${state}1286 1 -2 Mon Dec 21 11:19:15 2026 nobody-daemon"
+        print "\${state}2 1 501 Tue Dec 29 10:01:36 2026 live"
+        print "\${state}3 1 501 Tue Dec 29 10:01:36 2026 foreign"
       }
       lsof() {
         print -rl p2 u501 f1 tIPv4 'n*:6768'
