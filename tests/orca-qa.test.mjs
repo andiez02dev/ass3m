@@ -348,6 +348,7 @@ test(`S3: ${mode} preserves the exit code and records stand-in cleanup`, { skip:
       local state=""
       [[ $* != *stat=* ]] || state="S "
       print "\${state}1 0 0 Tue Dec 29 10:01:36 2026 init"
+      print "\${state}1286 1 -2 Mon Dec 21 11:19:15 2026 nobody-daemon"
       if [[ $fixture_mode == 'restored terminal' ]]; then
         awk -v state="$state" 'BEGIN{for(i=100000;i<104000;i++) print state i, "1 501 Tue Dec 29 10:01:36 2026 foreign"}'
       fi
@@ -484,6 +485,7 @@ for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused P
         local row_state='' zombie_state=''
         if [[ $* == *stat=* ]]; then row_state='S '; zombie_state='Z '; fi
         print "\${row_state}1 0 0 Tue Dec 29 10:01:36 2026 init"
+        print "\${row_state}1286 1 -2 Mon Dec 21 11:19:15 2026 nobody-daemon"
         print "\${row_state}\${supervisor_pid:-41234} 1 $UID Tue Dec 29 10:01:36 2026 fixture-supervisor"
         if [[ ! -e $E/term-delivered ]]; then
           print "\${row_state}51234 $supervisor_pid $UID Tue Dec 29 10:01:37 2026 fixture-app"
@@ -538,7 +540,7 @@ for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused P
 
 for (const mode of [
   'killed supervisor', 'inactive historical run', 'reused supervisor PID', 'reused app PID',
-  'active supervisor', 'unreaped supervisor', 'unreadable scan', 'partial scan',
+  'active supervisor', 'unreaped supervisor', 'unreadable scan', 'partial scan', 'malformed UID', 'nobody process in root',
   'replaced root', 'missing identity', 'held owner lock', 'held case lock',
 ]) {
   test(`S3: discard after ${mode} checks recorded ownership`, { skip: process.platform !== 'darwin' }, async t => {
@@ -584,6 +586,8 @@ for (const mode of [
         local state=''
         [[ $* != *stat=* ]] || state='S '
         print "\${state}1 0 0 Tue Dec 29 10:01:36 2026 init"
+        # macOS ps prints UIDs as signed integers, so nobody is -2
+        print "\${state}1286 1 -2 Mon Dec 21 11:19:15 2026 nobody-daemon"
         print "\${state}2 1 501 Tue Dec 29 10:01:36 2026 live"
         print "\${state}61234 1 501 Tue Dec 29 10:01:38 2026 foreign"
         [[ $fixture_mode != 'reused supervisor PID' ]] || print "\${state}41234 1 501 Tue Dec 29 10:01:38 2026 foreign-supervisor"
@@ -591,8 +595,10 @@ for (const mode of [
           'active supervisor') print "\${state}41234 1 501 Tue Dec 29 10:01:36 2026 fixture-supervisor" ;;
           'unreaped supervisor') print 'Z 41234 1 501 Tue Dec 29 10:01:36 2026 (fixture-supervisor)' ;;
           'partial scan') print "\${state}41234 1 501" ;;
+          'malformed UID') print "\${state}71234 1 - Tue Dec 29 10:01:36 2026 foreign" ;;
+          'nobody process in root') print "\${state}71234 1 -2 Tue Dec 29 10:01:36 2026 $root/helper" ;;
         esac
-        if [[ ! -e $E/signal-delivered && $fixture_mode != 'inactive historical run' ]]; then
+        if [[ ! -e $E/signal-delivered && $fixture_mode != ('inactive historical run'|'nobody process in root') ]]; then
           if [[ $fixture_mode == 'reused app PID' ]]; then
             print "\${state}51234 1 501 Tue Dec 29 10:01:39 2026 foreign-app"
           else
@@ -633,6 +639,7 @@ for (const mode of [
         'unreaped supervisor': /supervisor exit is awaiting reap/,
         'unreadable scan': /cannot verify supervisor absence/,
         'partial scan': /cannot verify supervisor absence/,
+        'malformed UID': /cannot verify supervisor absence/,
         'replaced root': /private root identity could not be verified/,
         'missing identity': /required launch evidence is missing/,
         'held owner lock': /cannot acquire owner lock/,
@@ -646,6 +653,9 @@ for (const mode of [
         return true
       })
       assert.equal((await lstat(root, { bigint: true })).ino, id.ino)
+      if (mode === 'nobody process in root') {
+        assert.match(await readFile(join(evidence, 'cleanup.txt'), 'utf8'), /App exit confirmed/)
+      }
       await assert.rejects(readFile(join(evidence, 'signal-attempts')), { code: 'ENOENT' })
       if (diagnostic) {
         assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'unresolved\n')
@@ -673,6 +683,7 @@ for (const [mode, exitCode] of [['closed', 0], ['wildcard', 3], ['partial', 3]])
       verify_root() { [[ $root == "$PWD/owned" && -d $root && ! -L $root ]]; }
       ps() {
         print '1 0 0 Tue Dec 29 10:01:36 2026 init'
+        print '1286 1 -2 Mon Dec 21 11:19:15 2026 nobody-daemon'
         print '2 1 501 Tue Dec 29 10:01:36 2026 live'
         print '3 1 501 Tue Dec 29 10:01:36 2026 foreign'
       }

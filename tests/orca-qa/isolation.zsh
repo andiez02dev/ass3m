@@ -160,11 +160,12 @@ process_list() {
   local rows format=pid=,ppid=,uid=,lstart=,command= offset=0
   if [[ ${1:-} == state ]]; then format="stat=,$format" offset=1; fi
   rows=$(LC_ALL=C host_command ps -ww -axo "$format") || return 3
+  # macOS ps prints UIDs as signed integers, so nobody is -2.
   print -r -- "$rows" | awk -v offset="$offset" '
     NF {
       pid=$(1+offset)
       if(pid==1) seen=1
-      if(pid !~ /^[0-9]+$/ || $(2+offset) !~ /^[0-9]+$/ || $(3+offset) !~ /^[0-9]+$/ ||
+      if(pid !~ /^[0-9]+$/ || $(2+offset) !~ /^[0-9]+$/ || $(3+offset) !~ /^-?[0-9]+$/ ||
          NF<9+offset || found[pid]++) bad=1
     }
     END {exit (!seen||bad)}' || return 3
