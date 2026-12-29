@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, execFileSync } from 'node:child_process'
-import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
@@ -791,15 +791,37 @@ if (process.env.ASS3M_TEST_V070) {
       const before = await readFile(path, 'utf8')
       const journal = join(home, '.ass3m-install/migration.json')
       const history = rollback && await readFile(journal, 'utf8')
+      const common = join(home, '.agents/AGENTS.md')
+      if (terminal) {
+        await writeFile(common + '.new', 'personal')
+        await rename(common + '.new', common)
+      }
       assert.equal(await migrationNotice(home), null)
       assert.equal((await current.check()).state, 'missing')
       await apply(current, 'install')
+      if (terminal) {
+        await writeFile(common, 'in place')
+        await rm(join(home, '.codex/AGENTS.md'))
+        await writeFile(common + '.new', 'updated')
+        await rename(common + '.new', common)
+      }
+      if (edit) await symlink(join(home, 'my-note'), join(dirname(skill), 'note'))
+      assert.equal(await migrationNotice(home), null)
       assert.equal((await current.check()).state, 'ready')
       assert.equal(await readFile(path, 'utf8'), before)
       if (rollback) assert.equal(await readFile(journal, 'utf8'), history)
       if (edit) assert.equal(await readFile(skill, 'utf8'), 'my edit')
       const native = JSON.parse(await readFile(join(home, '.ass3m-install/state.json'), 'utf8'))
       for (const name of Object.keys(JSON.parse(before).owned)) assert.equal(native.owned[name], undefined)
+      if (terminal && !edit) {
+        await execFileAsync(join(REPO_ROOT, 'install.sh'), ['--copy', '--replace-instructions'], { env })
+        assert.equal((await current.check()).state, 'ready')
+        assert.equal(await migrationNotice(home), null)
+        assert.equal(await readFile(common, 'utf8'), await readFile(join(REPO_ROOT, 'agents/AGENTS.md'), 'utf8'))
+      }
+      await apply(current, 'remove')
+      if (terminal && edit) assert.equal(await readFile(common, 'utf8'), 'updated')
+      if (edit) assert.equal(await readFile(skill, 'utf8'), 'my edit')
     }
   })
 }

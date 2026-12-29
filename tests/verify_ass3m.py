@@ -227,20 +227,75 @@ with tempfile.TemporaryDirectory(prefix='ass3m-check-') as tmp:
             receipt.write_bytes(bad)
             reject_reinstall()
         receipt.write_bytes(before)
+        launcher = h / '.local/bin/ass3m'
+        launcher.symlink_to(h / '.local/bin/mergecraft')
+        reject_reinstall()
+        launcher.unlink()
         moved = h / 'personal-skill'
+        skill.parent.rename(moved)
+        skill.parent.symlink_to(moved)
+        reject_reinstall()
+        skill.parent.unlink()
+        moved.rename(skill.parent)
+        print('PASS: stale core, damaged, pending and unsafe v3 paths block native writes')
+
+        # A removed v3 skill is personal even when renamed, replaced or deleted.
         skill.rename(moved)
-        reject_reinstall()
+        assert run_install(h, '--copy').returncode == 0 and not skill.exists()
         shutil.copytree(moved, skill)
-        reject_reinstall()
+        note = skill / 'note'
+        note.symlink_to(h / 'notes')
+        assert run_install(h, '--copy').returncode == 0 and note.is_symlink()
+        assert run_install(h, '--uninstall').returncode == 0 and note.is_symlink()
+        note.unlink()
+        note.symlink_to(h / '.orca/ass3m/runtime')
+        refused = run_install(h, '--copy')
+        assert refused.returncode and str(note) in refused.stderr and not launcher.exists(), refused
+        note.unlink()
+        assert run_install(h, '--copy').returncode == 0
+        assert (skill / 'SKILL.md').read_text() == 'private' and receipt.read_bytes() == before
+        assert '.claude/skills/tdd' not in json.loads((h / '.ass3m-install/state.json').read_bytes())['owned']
         shutil.rmtree(skill)
-        moved.rename(skill)
-        (skill / 'unsafe').symlink_to(h / '.orca/ass3m')
-        reject_reinstall()
-        (skill / 'unsafe').unlink()
-        (h / '.local/bin/ass3m').symlink_to(h / '.local/bin/mergecraft')
-        reject_reinstall()
-        assert (skill / 'SKILL.md').read_text() == 'private'
-        print('PASS: stale, damaged, pending and unsafe v3 leftovers block native writes')
+        assert run_install(h, '--status').returncode == 0
+        assert subprocess.check_output([launcher, 'model', 'builder'], cwd=h, env=dict(env, HOME=str(h)))
+        stub = h / 'orca'
+        stub.write_text(STUB)
+        stub.chmod(0o755)
+        log = h / 'calls'
+        subprocess.run([h / '.orca/ass3m/runtime/layout.sh', h], cwd=h, check=True,
+                       env=dict(env, HOME=str(h), PATH=str(h) + ':/usr/bin:/bin', ASS3M_CALL_LOG=str(log)))
+        assert 'terminal' in log.read_text()
+        print('PASS: removed v3 skills remain personal across native operations and dependent links block writes')
+
+        h = fresh_install_home()
+        assert run_install(h, '--copy', checkout=release).returncode == 0
+        assert run_install(h, '--uninstall', '--plugin', checkout=release).returncode == 0
+        old_receipt = h / '.mergecraft-install/state.json'
+        before = old_receipt.read_bytes()
+        common = h / '.agents/AGENTS.md'
+        original = common.read_bytes()
+        assert run_install(h, '--copy').returncode == 0 and common.read_bytes() == original
+        native = h / '.ass3m-install/state.json'
+        saved = native.read_bytes()
+        linked = h / 'second-name'
+        os.link(common, linked)
+        result = run_install(h, '--copy', '--replace-instructions')
+        assert result.returncode and str(common) in result.stderr and native.read_bytes() == saved, result
+        linked.unlink()
+        inode = common.stat().st_ino
+        result = run_install(h, '--copy', '--replace-instructions')
+        assert result.returncode == 0 and common.read_bytes() == (REPO / 'agents/AGENTS.md').read_bytes(), result
+        data = json.loads(native.read_bytes())
+        key, = data['backups']
+        backup = h / '.ass3m-backups' / key / '.agents/AGENTS.md'
+        assert backup.read_bytes() == original and backup.stat().st_ino == inode
+        assert data['owned']['.agents/AGENTS.md'][0] == key
+        assert run_install(h, '--copy').returncode == run_install(h, '--status').returncode == 0
+        assert subprocess.check_output([h / '.local/bin/ass3m', 'model', 'builder'], cwd=h, env=dict(env, HOME=str(h)))
+        assert run_install(h, '--restore', key).returncode == 0 and common.read_bytes() == original
+        assert run_install(h, '--copy').returncode == 0 and common.read_bytes() == original
+        assert '.agents/AGENTS.md' not in json.loads(native.read_bytes())['owned'] and old_receipt.read_bytes() == before
+        print('PASS: explicit replacement backs up retained instructions and restore returns them to personal use')
 
         h = fresh_install_home()
         assert run_install(h, '--copy', checkout=release).returncode == 0
@@ -1900,13 +1955,14 @@ esac
     injection = sandbox / 'interrupted-install'
     injection.mkdir()
     wrapper = injection / 'python3'
-    wrapper.write_text('#!' + shutil.which('python3') + '\n' + """import os, sys
+    wrapper.write_text('#!' + shutil.which('python3') + '\n' + """import json, os, sys
 from pathlib import Path
 def interrupt(event, args):
     home = Path(os.environ['HOME'])
+    if event == 'os.rename' and os.environ.get('STOP_RECEIPT') and args[1] == str(home / '.ass3m-install/state.json'):
+        os._exit(71)
     stop_entry = os.environ.get('STOP_ENTRY')
     if stop_entry and event in ('ctypes.dlopen', 'os.rename'):
-        import json
         receipt = home / '.ass3m-install/state.json'
         if receipt.is_file():
             pending = json.loads(receipt.read_bytes()).get('pending')
@@ -1939,6 +1995,78 @@ exec(sys.stdin.read())
 """)
     wrapper.chmod(0o755)
     audit = {'PATH': str(injection) + os.pathsep + env['PATH']}
+    for history in (False, True):
+        h = fresh_install_home()
+        private = h / '.ass3m-install'
+        journal = private / 'migration.json'
+        if history:
+            if not os.environ.get('ASS3M_TEST_V070'):
+                continue
+            release = Path(os.environ['ASS3M_TEST_V070'])
+            assert run_install(h, '--copy', checkout=release).returncode == 0
+            key = run_install(h, '--migrate').stdout.split()[1]
+            assert run_install(h, '--rollback-migration', key).returncode == 0
+            assert run_install(h, '--uninstall', checkout=release).returncode == 0
+            archive = h / '.ass3m-backups' / ('migration-' + key) / 'models.conf'
+            before = journal.read_bytes(), archive.read_bytes()
+        args = ('--copy', '--plugin')
+        stopped = run_install(h, *args, extra_env={**audit, 'STOP_RECEIPT': '1'})
+        assert stopped.returncode == 71 and not (private / 'state.json').exists(), stopped
+        orphan, = private.glob('tmp*')
+        raw = orphan.read_bytes()
+        assert json.loads(raw)['owned'] == {}
+        def refuse_orphan():
+            for flags in [('--copy',), (*args, '--dry-run')]:
+                result = run_install(h, *flags)
+                assert result.returncode and str(private) in result.stderr and not (private / 'state.json').exists(), result
+        orphan.write_bytes(raw.replace(b'"version": 4', b'"version": 3'))
+        refuse_orphan()
+        orphan.write_bytes(raw)
+        private.chmod(0o777)
+        refuse_orphan()
+        private.chmod(0o700)
+        other = h / 'other'
+        os.link(orphan, other)
+        refuse_orphan()
+        other.unlink()
+        orphan.rename(other)
+        orphan.symlink_to(other)
+        refuse_orphan()
+        orphan.unlink()
+        other.rename(orphan)
+        orphan.chmod(0o666)
+        refuse_orphan()
+        orphan.chmod(0o600)
+        if history:
+            orphan.write_bytes(b'')
+        preview = run_install(h, *args, '--dry-run')
+        assert preview.returncode == 0 and json.loads(preview.stdout.splitlines()[-1])['state'] == 'missing', preview
+        assert not (private / 'state.json').exists()
+        retry = run_install(h, *(args if history else ('--copy',)))
+        assert retry.returncode == 0 and run_install(h, '--status').returncode == 0, retry
+        if history:
+            assert before == (journal.read_bytes(), archive.read_bytes())
+        print('PASS: first receipt interrupted before publication, safe retry with history', history)
+
+    if os.environ.get('ASS3M_TEST_V070'):
+        h = fresh_install_home()
+        assert run_install(h, '--copy', checkout=release).returncode == 0
+        assert run_install(h, '--uninstall', '--plugin', checkout=release).returncode == 0
+        args = ('--copy', '--replace-instructions')
+        stopped = run_install(h, *args, extra_env={**audit, 'STOP_ENTRY': '.agents/AGENTS.md', 'STOP_STAGE': 'moved'})
+        assert stopped.returncode == 71, stopped
+        alias = h / '.claude/CLAUDE.md'
+        alias.unlink()
+        alias.symlink_to(h / 'other-link')
+        (h / 'other-link').symlink_to(h / '.agents/AGENTS.md')
+        blocked = run_install(h, *args)
+        assert blocked.returncode and str(alias) in blocked.stderr and not (h / '.agents/AGENTS.md').exists(), blocked
+        alias.unlink()
+        alias.symlink_to(h / '.agents/AGENTS.md')
+        retry = run_install(h, *args)
+        assert retry.returncode == 0 and run_install(h, '--status').returncode == 0, retry
+        print('PASS: explicit v3 instruction replacement resumes with retained aliases')
+
     for concurrent in (False, True):
         interrupted = fresh_install_home()
         dest = interrupted / '.agents/AGENTS.md'

@@ -95,25 +95,15 @@ def legacy_status(home):
             info = launcher.lstat()
             require((token and token[1:3] == [info.st_dev, info.st_ino])
                     or (isinstance(pending, dict) and pending.get('name') == canonical), reason)
-        # v3 Remove keeps instructions and edited skills. Never import ownership of these files.
-        for name, record in owned.items():
-            path = home / name
-            for parent in path.relative_to(home).parents:
-                require(not (home / parent).is_symlink(), f'unsafe parent {home / parent}')
-            info = path.lstat()
-            require([info.st_dev, info.st_ino] == record[1:3], f'stale ownership of {path}')
-            if name in aliases:
-                require(info.st_nlink == 1 and path.is_symlink() and os.readlink(path) == str(home / common), f'unsafe alias {path}')
-            elif name == common:
-                require(not path.is_symlink() and path.is_file() and info.st_nlink == 1, f'unsafe instructions {path}')
-            else:
-                require(not path.is_symlink() and path.is_dir(), f'unsafe skill {path}')
-                for child in path.rglob('*'):
-                    require(not child.is_symlink() and (child.is_dir() or child.is_file() and child.stat().st_nlink == 1),
-                            f'unsafe retained skill entry {child}')
+        # After removal these names reserve personal paths, not the old file identities.
+        for name in owned:
+            for parent in Path(name).parents:
+                path = home / parent
+                require(not path.is_symlink() and (not path.exists() or path.is_dir()),
+                        f'Check unsafe parent {path} before reinstalling.')
         return None, set(owned)
     except (ValueError, OSError) as error:
-        return f'{error} Preserve {receipt} and reconcile the retained files before reinstalling.', set()
+        return f'{str(error).rstrip(".")}. Preserve {receipt} and inspect the original installation.', set()
 
 
 if __name__ == '__main__':

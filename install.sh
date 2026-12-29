@@ -203,16 +203,27 @@ def load_state():
         return
     require(private.is_dir() and not private.is_symlink(), f'unsafe installer state: {private}')
     if not lexists(receipt):
+        folder = private.stat()
+        require(folder.st_uid == os.getuid() and not folder.st_mode & 0o022,
+                f'Check ownership and write permissions before using {private}.')
         entries = set(private.iterdir())
-        if not entries:
+        if plugin and all(p.name.startswith('tmp') and not p.is_symlink() and p.is_dir()
+                          and not any(p.iterdir()) for p in entries):
             return
-        if entries == {journal}:
+        if journal in entries:
             tx = read_transaction()
             require(tx and tx['phase'] == 'rolled-back' and tx.get('index') == 0,
                     f'missing native receipt {receipt}. Preserve and inspect {journal} before continuing.')
-            return
-        require(plugin and all(p.name.startswith('tmp') and not p.is_symlink() and p.is_dir()
-                               and not any(p.iterdir()) for p in entries), f'unrecognized installer state: {private}')
+            entries.remove(journal)
+        # A stop before the first replace can leave an empty or fully flushed initial receipt.
+        initial = json.dumps(state).encode()
+        for path in entries:
+            info = path.lstat()
+            require(re.fullmatch(r'tmp[a-z0-9_]{8}', path.name) and stat.S_ISREG(info.st_mode)
+                    and info.st_nlink == 1 and info.st_uid == folder.st_uid and info.st_dev == folder.st_dev
+                    and stat.S_IMODE(info.st_mode) == 0o600
+                    and info.st_size in (0, len(initial)) and path.read_bytes() in (b'', initial),
+                    f'unrecognized installer state: {path}. Preserve it and verify the original receipt before retrying.')
         return
     state.update(read_receipt(receipt, 4))
 
@@ -351,6 +362,10 @@ def finish(pending, resuming=False):
         for instruction in instructions:
             safe_path(home / instruction)
             if instruction != name and (home / instruction).is_symlink() and not owned(instruction):
+                # An explicit replacement also installs these exact aliases to the shared file.
+                if (name == common and '--replace-instructions' in args and instruction in aliases
+                        and os.readlink(home / instruction) == str(path) and (home / instruction).lstat().st_nlink == 1):
+                    continue
                 routes[instruction] = route = link_route(home / instruction)
                 if resuming and action == 'uninstall' and name in dependencies and lexists(home / canonical):
                     require(not route_conflict(route, home / canonical),
@@ -560,6 +575,10 @@ def check_routes(protected, changes):
         safe_path(parent / 'entry')
         if parent.is_dir():
             names.update(str(p.relative_to(home)) for p in parent.iterdir() if p not in changes)
+    check_links(names, changes)
+
+
+def check_links(names, changes):
     for name in names:
         path = home / name
         safe_path(path)
@@ -870,12 +889,17 @@ def main():
     if retained is None:
         return
     load_state()
-    require(retained.isdisjoint(state['owned']), f'conflicting ownership in {receipt} and {home / old_state}')
+    personal_skills = retained.difference(instructions)
+    require(personal_skills.isdisjoint(state['owned']), f'conflicting ownership in {receipt} and {home / old_state}')
     if dry_run and state['pending'] is not None:
         print(json.dumps({'state': 'interrupted', 'pendingArgs': state['pending'].get('args')}))
         return
     if state['pending'] is not None:
-        settle(state['pending']) if plugin else finish(state['pending'], resuming=True)
+        pending = state['pending']
+        if personal_skills and isinstance(pending, dict) and valid_name(pending.get('name')):
+            check_links(personal_skills, [home / pending['name'], private, backups])
+        settle(pending) if plugin else finish(pending, resuming=True)
+    retained.difference_update(state['owned'])
     if plugin:
         links = [home / name for name in (runtime, guides, canonical) if (home / name).is_symlink()]
         if links and dry_run:
@@ -960,16 +984,24 @@ def main():
                 if exists:
                     print('preserved instructions', path)
                 continue
+            if name in retained:
+                continue
             if managed:
                 changes[name] = (None, False, record[1:])
             elif exists or record:
                 conflict(path, 'unowned or changed; retained' if exists else 'managed entry already absent')
         elif src:
             if name in retained:
-                print('preserved personal entry', path)
-                if name not in instructions:
-                    kept.append(str(path))
-                continue
+                if not replacing or name not in instructions:
+                    if exists:
+                        print('preserved personal entry', path)
+                        if name not in instructions:
+                            kept.append(str(path))
+                    continue
+                if exists:
+                    info = path.lstat()
+                    require(info.st_nlink == 1 and (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)),
+                            f'Inspect unsafe instructions at {path} and back them up separately before replacing.')
             if plugin and name in instructions:
                 continue
             if plugin and '/skills/' in name and exists and not managed and not matches_install(path, src, False):
@@ -1035,6 +1067,11 @@ def main():
             if name in changes:
                 del changes[name]
                 conflict(home / name, f'{home / canonical} retained to preserve {home / owner}')
+    if changes and personal_skills:
+        targets = [home / name for name in changes] + [receipt]
+        if action == 'install':
+            targets.extend(backups / run / name for name, change in changes.items() if change[2])
+        check_links(personal_skills, targets)
     if dry_run:
         print(json.dumps({'state': 'ready' if not changes else 'update' if lexists(home / canonical) else 'missing',
                           'changes': [{'path': str(home / n), 'replaces': bool(c[2])} for n, c in changes.items()], 'kept': kept}))
