@@ -205,8 +205,10 @@ tree_rows() {
     }'
 }
 
-# 0 exact and signalable, 1 absent, 2 different identity, 3 unreadable or exiting, 4 exited but unreaped.
-# Sets the caller's "observed" to the structure of a row that caused 2, 3 or 4.
+# 0 exact and signalable, 1 absent, 2 different identity, 3 unreadable or exiting, 4 exited but unreaped,
+# 5 same PID, user and start time with another command. Only 0 may be signalled. While a process exits, ps can
+# show 5 with a normal state, so callers may wait on 3, 4 and 5 once its shutdown has begun.
+# Sets the caller's "observed" to the structure of a row that caused 2, 3, 4 or 5.
 process_match() {
   local wanted=$1 pid rows row state remainder current check
   local -a expected_fields actual_fields
@@ -224,9 +226,14 @@ process_match() {
   if [[ $actual_fields[2] != $expected_fields[2] ]]; then check=uid
   elif [[ "${(j: :)actual_fields[3,7]}" != "${(j: :)expected_fields[3,7]}" ]]; then check=start
   elif [[ $state == Z* ]]; then check=awaiting-reap
-  else check=command; fi
+  elif [[ $actual_fields[8] == '('* && $actual_fields[-1] == *')' &&
+          "${(j: :)expected_fields[8,-1]}" == *"${${(j: :)actual_fields[8,-1]}[2,-2]}"* ]]; then check=exiting-name
+  else check=other-program; fi
   observed=$(row_note "$row" "$check")
-  [[ $check != awaiting-reap ]] || return 4
+  case $check in
+    awaiting-reap) return 4 ;;
+    exiting-name|other-program) return 5 ;;
+  esac
   return 2
 }
 signal_owned() {
@@ -599,7 +606,7 @@ hide_private() {
 
 stop_app() {
   local -F until=$1 fallback=$(( $1 - EXIT_RESERVE ))
-  local state=3 term_sent=0 kill_sent=0 unreaped=0 now observed='' last_observed=''
+  local state=3 term_sent=0 kill_sent=0 unreaped=0 exiting=0 now observed='' last_observed=''
   while (( $(clock_now) < until )); do
     state=0
     process_match "$app_identity" || state=$?
@@ -607,6 +614,11 @@ stop_app() {
     case $state in
       1) stamp app-exit; [[ ! -e $E/visible.time || -e $E/hidden.time ]] || stamp hidden; record 'App exit confirmed'; return ;;
       2) record "App PID identity changed ($observed)"; return 3 ;;
+      5)
+        (( term_sent )) || { record "App PID identity changed ($observed)"; return 3; }
+        (( exiting )) || record "App exit in progress ($observed)"
+        exiting=1
+        ;;
       4)
         (( unreaped )) || record "App exit awaiting reap ($observed)"
         unreaped=1
@@ -626,23 +638,50 @@ stop_app() {
   record "limit exceeded: app ownership or exit unverified${last_observed:+ ($last_observed)}"
   return 3
 }
+service_absent() {
+  local names
+  names=$(service_names) && ! print -r -- "$names" | grep -Fxq -- "$1"
+}
+# Runs inside cleanup_started and uses its "owned" snapshot and "until" limit.
 stop_services() {
-  local job names info pid rows owned
+  local job names info pid rows row identity result
   names=$(service_names) || return 3
   for job in ${(f)names}; do
-    info=$(service_info "$job") || return 3
+    info=$(service_info "$job") || { service_absent "$job" && continue; return 3; }
     pid=$(service_pid "$info")
     if [[ -n $pid ]]; then
       [[ $pid == <1-> ]] || return 3
-      rows=$(process_list) || { observed=$rows; return 3; }
-      owned=$(row_for "$rows" "$pid") || return 3
-      [[ -n $owned ]] || { observed="pid=$pid absent"; return 3; }
-      [[ $owned == *" $root/profile/daemon-host/"* && $owned == *"--socket $root/profile/daemon/"* ]] ||
-        { observed=$(row_note "not-read $owned" service-program); return 3; }
-      signal_owned TERM "$(row_identity "$owned")" || return 3
+      identity=$(row_for "$owned" "$pid")
+      if [[ -z $identity ]]; then
+        rows=$(process_list) || { observed=$rows; return 3; }
+        row=$(row_for "$rows" "$pid") || return 3
+        [[ -z $row ]] || identity=$(row_identity "$row")
+      fi
+      if [[ -n $identity ]]; then
+        [[ $identity == *" $root/profile/daemon-host/"* && $identity == *"--socket $root/profile/daemon/"* ]] ||
+          { observed="pid=$pid check=service-program"; return 3; }
+        result=0
+        signal_owned TERM "$identity" || result=$?
+        # It can exit by itself after the app. Wait for that, without a signal.
+        while [[ $result == [345] ]]; do
+          (( $(clock_now) < until )) || return 3
+          tick
+          result=0
+          process_match "$identity" || result=$?
+        done
+        [[ $result == [01] ]] || return 3
+      fi
     fi
-    verify_root && service_info "$job" >/dev/null && record "Boot out exact service gui/$UID/$job" &&
-      host_command launchctl bootout "gui/$UID/$job" || return 3
+    verify_root || return 3
+    if service_info "$job" >/dev/null; then
+      record "Boot out exact service gui/$UID/$job"
+      host_command launchctl bootout "gui/$UID/$job" || service_absent "$job" || return 3
+    fi
+    # bootout returns before launchd has dropped the job.
+    until service_absent "$job"; do
+      (( $(clock_now) < until )) || { observed="service still listed"; return 3; }
+      tick
+    done
   done
 }
 cleanup_started() {
@@ -681,7 +720,7 @@ cleanup_started() {
     # signal_owned checks again, so it can also find the process exiting and send nothing.
     (( result )) || signal_owned TERM "$identity" || result=$?
     case $result in
-      0|1|3|4) ;;
+      0|1|3|4|5) ;;
       *) record "Descendant PID identity changed ($observed)"; return 3 ;;
     esac
   done
@@ -691,7 +730,7 @@ cleanup_started() {
       result=0
       process_match "$identity" || result=$?
       case $result in
-        0|3|4) alive=1 pending=${pending:-${observed:-pid=${identity%% *} result=$result}} ;;
+        0|3|4|5) alive=1 pending=${pending:-${observed:-pid=${identity%% *} result=$result}} ;;
         1) ;;
         *) record "Descendant PID identity changed ($observed)"; return 3 ;;
       esac
@@ -818,7 +857,7 @@ discard_run() (
     case $rc in
       1) ;;
       0) discard_refused 'recorded supervisor is still active'; return ;;
-      2) discard_refused 'recorded supervisor PID identity changed'; return ;;
+      2|5) discard_refused 'recorded supervisor PID identity changed'; return ;;
       4) discard_refused 'recorded supervisor exit is awaiting reap'; return ;;
       *) discard_refused 'cannot verify supervisor absence from a complete process scan'; return ;;
     esac

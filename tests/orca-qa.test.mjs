@@ -454,7 +454,8 @@ test(`S3: ${mode} preserves the exit code and records stand-in cleanup`, { skip:
 })
 }
 
-for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused PID', 'live after zombie']) {
+for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused PID', 'live after zombie',
+  'exiting name', 'another program', 'a changed command without']) {
   test(`S3: stop observes ${afterTerm} after TERM`, { skip: process.platform !== 'darwin' }, async t => {
     const { dir, sha } = await fixture(t)
     const evidence = await readyFixture(dir, sha)
@@ -487,7 +488,9 @@ for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused P
         print "\${row_state}1 0 0 Tue Dec 29 10:01:36 2026 init"
         print "\${row_state}1286 1 -2 Mon Dec 21 11:19:15 2026 nobody-daemon"
         print "\${row_state}\${supervisor_pid:-41234} 1 $UID Tue Dec 29 10:01:36 2026 fixture-supervisor"
-        if [[ ! -e $E/term-delivered ]]; then
+        if [[ $fixture_mode == 'a changed command without' && -e $E/stopping.time ]]; then
+          print "\${row_state}51234 $supervisor_pid $UID Tue Dec 29 10:01:37 2026 secret-program"
+        elif [[ ! -e $E/term-delivered ]]; then
           print "\${row_state}51234 $supervisor_pid $UID Tue Dec 29 10:01:37 2026 fixture-app"
         else
           case $fixture_mode in
@@ -498,6 +501,11 @@ for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused P
               elif [[ $fixture_mode == 'live after zombie' ]]; then
                 print "\${row_state}51234 1 $UID Tue Dec 29 10:01:37 2026 fixture-app"
               fi ;;
+            'exiting name')
+              # A normal state letter: the process ended while ps was still reading the list.
+              print scan >> "$E/exit-scans"
+              (( $(wc -l < "$E/exit-scans") > 4 )) || print "\${row_state}51234 1 $UID Tue Dec 29 10:01:37 2026 (fixture-app)" ;;
+            'another program') print "\${row_state}51234 1 $UID Tue Dec 29 10:01:37 2026 secret-program" ;;
             'persistent zombie') print "\${zombie_state}51234 1 $UID Tue Dec 29 10:01:37 2026 (fixture-app)" ;;
             'partial row') print "\${zombie_state}51234 1 $UID Tue Dec 29 10:01:37 2026 " ;;
             'reused PID') print "\${zombie_state}51234 1 $UID Tue Dec 29 10:01:39 2026 (other)" ;;
@@ -518,10 +526,16 @@ for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused P
     `
     const { stdout } = await exec('zsh', ['-f', '-c', command, 'qa-test', cli, afterTerm], { cwd: dir, timeout: 8000 })
     const record = await readFile(join(evidence, 'cleanup.txt'), 'utf8')
-    assert.equal(await readFile(join(evidence, 'attempted-signals'), 'utf8'), '-TERM 51234\n')
-    if (afterTerm === 'zombie') {
+    if (afterTerm === 'a changed command without') {
+      await assert.rejects(readFile(join(evidence, 'attempted-signals')), { code: 'ENOENT' })
+    } else {
+      assert.equal(await readFile(join(evidence, 'attempted-signals'), 'utf8'), '-TERM 51234\n')
+    }
+    assert.doesNotMatch(record, /check=.*secret-program|secret-program.*check=/)
+    if (afterTerm === 'zombie' || afterTerm === 'exiting name') {
       assert.match(stdout, /^start exit 0\nstop exit 0\n$/, record)
-      assert.match(record, /App exit awaiting reap .*state=Z/)
+      assert.match(record, afterTerm === 'zombie' ? /App exit awaiting reap .*state=Z/
+        : /App exit in progress \(pid=51234 parent=1 uid=\d+ state=S start=Tue Dec 29 10:01:37 2026 check=exiting-name\)/)
       assert.match(record, /App exit confirmed/)
       assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'clean\n')
       assert.ok(await lstat(join(evidence, 'removed')))
@@ -530,6 +544,8 @@ for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused P
       const problem = {
         'reused PID': /App PID identity changed/,
         'live after zombie': /App PID returned to a live state after exit/,
+        'another program': /limit exceeded.* state=S .* check=other-program\)/,
+        'a changed command without': /App PID identity changed \(.* check=other-program\)/,
         'persistent zombie': /limit exceeded.* \(pid=51234 parent=1 uid=\d+ state=Z start=Tue Dec 29 10:01:37 2026 check=awaiting-reap\)/,
       }[afterTerm] ?? /limit exceeded.* check=fields\)/
       assert.match(record, problem)
@@ -544,6 +560,7 @@ for (const mode of [
   'active supervisor', 'unreaped supervisor', 'unreadable scan', 'partial scan', 'malformed UID', 'nobody process in root',
   'replaced root', 'missing identity', 'held owner lock', 'held case lock',
   'exiting descendant', 'surviving descendant', 'unsettled descendant', 'reused descendant PID',
+  'renamed descendant', 'service exiting by itself', 'slow service removal', 'reused service PID',
 ]) {
   test(`S3: discard after ${mode} checks recorded ownership`, { skip: process.platform !== 'darwin' }, async t => {
     const { dir, call, sha } = await fixture(t)
@@ -580,7 +597,22 @@ for (const mode of [
       bundle_version() { print 1.4.324; }
       live_record() { cp "$E/live-before.txt" "$E/live-after.txt"; }
       host_command() { "$@"; }
-      launchctl() { [[ $1 == list ]] && print 'PID Status Label'; }
+      launchctl() {
+        local label=com.stablyai.orca.terminal.$(print -rn -- "$root/profile" | shasum -a 256 | cut -c1-16).v75
+        case $1 in
+          list)
+            print 'PID Status Label'
+            [[ $fixture_mode == *service* ]] || return 0
+            if [[ -e $E/service-removed ]]; then
+              # The real bootout returns before the job leaves the list.
+              print list >> "$E/lists-after-removal"
+              (( $(wc -l < "$E/lists-after-removal") <= 3 )) && [[ $fixture_mode == slow* ]] || return 0
+            fi
+            print "51236 0 $label" ;;
+          print) print -rl "$2 = {" "  program = $root/profile/daemon-host/host" '  pid = 51236' '}' ;;
+          bootout) print -r -- "$2" >> "$E/service-removed" ;;
+        esac
+      }
       lsof() { print -rl p2 u501 f1 tIPv4 'n*:6768'; }
       fixture_register() { [[ $1 == -dump ]] && print 'path: /Applications/Unrelated.app (0x1)'; }
       LSREGISTER=fixture_register
@@ -604,6 +636,7 @@ for (const mode of [
         if [[ $fixture_mode == *descendant* ]]; then
           local exiting='' unreaped='' scans=0
           if [[ -n $state ]]; then exiting='?E ' unreaped='Z '; fi
+          [[ $fixture_mode != renamed* ]] || exiting=$state unreaped=$state
           if [[ -e $E/signal-delivered && ( $fixture_mode != surviving* || -e $E/descendant-signalled ) ]]; then
             print scan >> "$E/descendant-scans"
             scans=$(wc -l < "$E/descendant-scans")
@@ -618,6 +651,20 @@ for (const mode of [
             print "\${unreaped}51235 1 501 Tue Dec 29 10:01:38 2026 <defunct>"
           fi
         fi
+        if [[ $fixture_mode == *service* && ! -e $E/service-signalled ]]; then
+          local service="51236 1 501 Tue Dec 29 10:01:38 2026" scans=0
+          if [[ -e $E/signal-delivered && $fixture_mode != slow* ]]; then
+            print scan >> "$E/service-scans"
+            scans=$(wc -l < "$E/service-scans")
+          fi
+          if (( ! scans )); then
+            print "\${state}$service $root/profile/daemon-host/host --socket $root/profile/daemon/s"
+          elif [[ $fixture_mode == reused* ]]; then
+            print "\${state}51236 1 501 Tue Dec 29 10:02:00 2026 foreign-reuse"
+          elif (( scans <= 5 )); then
+            print "\${state}$service (host)"
+          fi
+        fi
         if [[ ! -e $E/signal-delivered && $fixture_mode != ('inactive historical run'|'nobody process in root') ]]; then
           if [[ $fixture_mode == 'reused app PID' ]]; then
             print "\${state}51234 1 501 Tue Dec 29 10:01:39 2026 foreign-app"
@@ -629,7 +676,8 @@ for (const mode of [
       kill() {
         print -r -- "$*" >> "$E/signal-attempts"
         if [[ $1 == -TERM && $2 == 51235 && $fixture_mode == surviving* ]]; then : > "$E/descendant-signalled"; return; fi
-        [[ $1 == -TERM && $2 == 51234 && $fixture_mode == ('killed supervisor'|*descendant*) ]] || return 98
+        if [[ $1 == -TERM && $2 == 51236 && $fixture_mode == slow* ]]; then : > "$E/service-signalled"; return; fi
+        [[ $1 == -TERM && $2 == 51234 && $fixture_mode == ('killed supervisor'|*descendant*|*service*) ]] || return 98
         : > "$E/signal-delivered"
       }
       [[ $fixture_mode != unsettled* ]] || CLEANUP_MAX=1
@@ -643,12 +691,27 @@ for (const mode of [
       qa_main "$@"
     `
     const result = exec('zsh', ['-f', '-c', command, 'qa-test', cli, mode, 'discard', 'trial'], { cwd: dir, timeout: 10000 })
-    if (mode === 'exiting descendant' || mode === 'surviving descendant') {
+    const settled = {
+      'exiting descendant': '-TERM 51234\n', 'renamed descendant': '-TERM 51234\n',
+      'surviving descendant': '-TERM 51234\n-TERM 51235\n',
+      'service exiting by itself': '-TERM 51234\n', 'slow service removal': '-TERM 51234\n-TERM 51236\n',
+    }[mode]
+    if (settled) {
       await result
       assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'clean\n')
-      assert.equal(await readFile(join(evidence, 'signal-attempts'), 'utf8'),
-        mode === 'exiting descendant' ? '-TERM 51234\n' : '-TERM 51234\n-TERM 51235\n')
+      assert.equal(await readFile(join(evidence, 'signal-attempts'), 'utf8'), settled)
+      if (mode.includes('service')) {
+        assert.match(await readFile(join(evidence, 'service-removed'), 'utf8'), /^gui\/\d+\/com\.stablyai\.orca\.terminal\.[0-9a-f]{16}\.v75\n$/)
+      }
       await assert.rejects(lstat(root), { code: 'ENOENT' })
+    } else if (mode === 'reused service PID') {
+      await assert.rejects(result, error => error.code === 3 && !error.killed)
+      const record = await readFile(join(evidence, 'cleanup.txt'), 'utf8')
+      assert.match(record, /Service process unverified \(pid=51236 parent=1 uid=501 state=S start=Tue Dec 29 10:02:00 2026 check=start\)/)
+      assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'unresolved\n')
+      assert.equal(await readFile(join(evidence, 'signal-attempts'), 'utf8'), '-TERM 51234\n')
+      await assert.rejects(readFile(join(evidence, 'service-removed')), { code: 'ENOENT' })
+      assert.equal((await lstat(root, { bigint: true })).ino, id.ino)
     } else if (mode === 'unsettled descendant' || mode === 'reused descendant PID') {
       await assert.rejects(result, error => error.code === 3 && !error.killed)
       const record = await readFile(join(evidence, 'cleanup.txt'), 'utf8')
