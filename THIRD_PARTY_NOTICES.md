@@ -48,7 +48,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## plugins/mergecraft-tracker/assets/avatars — from https://github.com/humation-labs/humation
+## plugins/ass3m-tracker/assets/avatars — from https://github.com/humation-labs/humation
 
 MIT License
 
@@ -72,8 +72,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-See [the avatar notice](plugins/mergecraft-tracker/assets/avatars/LICENSE.md) for the source version, original hashes and viewBox change.
+See [the avatar notice](plugins/ass3m-tracker/assets/avatars/LICENSE.md) for the source version, original hashes and viewBox change.
 
-## plugins/mergecraft-tracker/assets/sidebar-avatars
+## plugins/ass3m-tracker/assets/sidebar-avatars
 
-Pixel Art by DiceBear, under CC0 1.0. See the [sidebar portrait notice](plugins/mergecraft-tracker/assets/sidebar-avatars/LICENSE.md) for the license, source, settings and hashes.
+Pixel Art by DiceBear, under CC0 1.0. See the [sidebar portrait notice](plugins/ass3m-tracker/assets/sidebar-avatars/LICENSE.md) for the license, source, settings and hashes.

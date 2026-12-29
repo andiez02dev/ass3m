@@ -2,6 +2,11 @@
 
 See [GitHub Releases](https://github.com/andiez02dev/ass3m/releases) for earlier versions.
 
+## 0.8.0 (unreleased)
+
+- **Breaking change.** The runtime, role files, launcher, Git keys and environment variables now use ASS3M. Keep your old checkout and follow the [upgrade and rollback instructions](README.md#upgrade-from-mergecraft) before updating. Existing installations require an explicit terminal migration.
+- Console saves personal settings separately from the runtime. Tracker keeps its published identity and can reopen a registered legacy editor.
+
 ## 0.7.0
 
 - The read-only **ASS3M** panel in Orca’s right sidebar shows the current worktree’s stage, agents, review and QA status. Open the full Tracker from the panel to act on a task. [#44](https://github.com/andiez02dev/ass3m/pull/44)

@@ -9,13 +9,13 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { after, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { CONTENT_SECURITY_POLICY, createUiServer, openBrowser } from '../mergecraft/ui/server.mjs'
+import { CONTENT_SECURITY_POLICY, createUiServer, openBrowser } from '../ass3m/ui/server.mjs'
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(TEST_DIR, '..')
-const BIN_MERGECRAFT = join(REPO_ROOT, 'bin', 'mergecraft')
+const BIN_ASS3M = join(REPO_ROOT, 'bin', 'ass3m')
 const INSTALL_SH = join(REPO_ROOT, 'install.sh')
-const MARKDOWN_JS_PATH = join(REPO_ROOT, 'mergecraft', 'ui', 'static', 'markdown.js')
+const MARKDOWN_JS_PATH = join(REPO_ROOT, 'ass3m', 'ui', 'static', 'markdown.js')
 const { renderMarkdown, sanitizeUrl } = await import(
   `data:text/javascript;base64,${(await readFile(MARKDOWN_JS_PATH)).toString('base64')}`
 )
@@ -27,7 +27,7 @@ async function removeFixture(root, original) {
   await rm(root, { recursive: true })
 }
 
-const fixtureHome = await mkdtemp(join(tmpdir(), 'mergecraft-fixture-home-'))
+const fixtureHome = await mkdtemp(join(tmpdir(), 'ass3m-fixture-home-'))
 const homeIdentity = await lstat(fixtureHome, { bigint: true })
 let homeCleanup
 const releaseHome = () => homeCleanup ??= removeFixture(fixtureHome, homeIdentity)
@@ -133,7 +133,7 @@ function launchRequest(ui, path, options) {
 }
 
 test('localhost binding, Host/Origin/method guards, static allowlist, and CSP headers', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-sec-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-ui-sec-')))
   t.after(() => rm(root, { recursive: true, force: true }))
 
   const repo = join(root, 'sec-repo')
@@ -164,9 +164,9 @@ test('localhost binding, Host/Origin/method guards, static allowlist, and CSP he
     assert.equal(headRes.buffer.length, 0)
   }
 
-  const logo = await launchRequest(ui, '/static/mergecraft-logo.svg')
+  const logo = await launchRequest(ui, '/static/ass3m-logo.svg')
   assert.equal(logo.headers['content-type'], 'image/svg+xml')
-  assert.deepEqual(logo.buffer, await readFile(join(REPO_ROOT, 'assets', 'mergecraft-logo.svg')))
+  assert.deepEqual(logo.buffer, await readFile(join(REPO_ROOT, 'assets', 'ass3m-logo.svg')))
   assert.match(logo.buffer.toString(), />ASS3M<\/title>/)
   assert.match((await launchRequest(ui, '/')).buffer.toString(), /<title>ASS3M Control Center<\/title>/)
 
@@ -219,7 +219,7 @@ test('localhost binding, Host/Origin/method guards, static allowlist, and CSP he
 })
 
 test('worktree discovery, collator ordering, and review/tester evidence parity', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-flow-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-ui-flow-')))
   t.after(() => rm(root, { recursive: true, force: true }))
 
   const mainRepo = join(root, 'alpha-main')
@@ -427,7 +427,7 @@ test('worktree discovery, collator ordering, and review/tester evidence parity',
 })
 
 test('path-traversal, symlink-escape, and media-type protection on .flow/test/ assets', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-assets-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-ui-assets-')))
   t.after(() => rm(root, { recursive: true, force: true }))
 
   const repo = join(root, 'asset-repo')
@@ -511,7 +511,7 @@ test('path-traversal, symlink-escape, and media-type protection on .flow/test/ a
 })
 
 test('role config resolution precedence, agy normalization, custom roles, and malformed overrides', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-cfg-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-ui-cfg-')))
   t.after(() => rm(root, { recursive: true, force: true }))
 
   const mainRepo = join(root, 'cfg-repo')
@@ -547,20 +547,20 @@ test('role config resolution precedence, agy normalization, custom roles, and ma
   const globalGitConfig = join(root, 'global.gitconfig')
   await writeFile(
     globalGitConfig,
-    '[mergecraft]\n\tbuilder = codex/m-global/e-global\n\treviewer = codex/m-rev-global/e-rev-global\n'
+    '[ass3m]\n\tbuilder = codex/m-global/e-global\n\treviewer = codex/m-rev-global/e-rev-global\n'
   )
 
   const isolatedEnv = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('MERGECRAFT_'))),
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('ASS3M_'))),
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: globalGitConfig,
-    MERGECRAFT_TESTER: 'agy/org/m-env/e-env',
-    MERGECRAFT_REVIEWER: '' // empty env must fall through to git config
+    ASS3M_TESTER: 'agy/org/m-env/e-env',
+    ASS3M_REVIEWER: '' // empty env must fall through to git config
   }
 
-  git('-C', mainRepo, 'config', '--local', 'mergecraft.builder', 'claude/m-local/e-local')
+  git('-C', mainRepo, 'config', '--local', 'ass3m.builder', 'claude/m-local/e-local')
   git('-C', mainRepo, 'config', 'extensions.worktreeConfig', 'true')
-  git('-C', linkedWt, 'config', '--worktree', 'mergecraft.builder', 'agy/vendor/m-wt/e-wt')
+  git('-C', linkedWt, 'config', '--worktree', 'ass3m.builder', 'agy/vendor/m-wt/e-wt')
 
   const ui = await createUiServer({
     cwd: mainRepo,
@@ -599,7 +599,7 @@ test('role config resolution precedence, agy normalization, custom roles, and ma
     model: 'vendor/m-wt',
     effort: 'e-wt',
     source: 'git:worktree',
-    sourceDetail: 'git: worktree',
+    sourceDetail: 'git: worktree file:' + git('-C', linkedWt, 'rev-parse', '--path-format=absolute', '--git-path', 'config.worktree').trim(),
     error: null
   })
 
@@ -608,11 +608,11 @@ test('role config resolution precedence, agy normalization, custom roles, and ma
   assert.equal(roleIn(mainCfg, 'builder').source, 'git:local')
   assert.equal(roleIn(mainCfg, 'builder').model, 'm-local')
 
-  // Reviewer had MERGECRAFT_REVIEWER="" so it fell through to git:global
+  // Reviewer had ASS3M_REVIEWER="" so it fell through to git:global
   assert.equal(roleIn(linkedCfg, 'reviewer').source, 'git:global')
   assert.equal(roleIn(linkedCfg, 'reviewer').model, 'm-rev-global')
 
-  // Tester overridden by MERGECRAFT_TESTER env
+  // Tester overridden by ASS3M_TESTER env
   assert.deepEqual(roleIn(linkedCfg, 'tester'), {
     role: 'tester',
     agent: 'antigravity',
@@ -620,7 +620,7 @@ test('role config resolution precedence, agy normalization, custom roles, and ma
     model: 'org/m-env',
     effort: 'e-env',
     source: 'env',
-    sourceDetail: 'env: MERGECRAFT_TESTER',
+    sourceDetail: 'env: ASS3M_TESTER',
     error: null
   })
 
@@ -630,8 +630,8 @@ test('role config resolution precedence, agy normalization, custom roles, and ma
   assert.equal(roleIn(linkedCfg, 'scribe').model, 'org/m-scribe')
 
   // Malformed git override returns structured role error with HTTP 200
-  git('-C', linkedWt, 'config', '--worktree', 'mergecraft.scribe', 'unknowncli/m-bad/e-bad')
-  git('-C', linkedWt, 'config', '--worktree', 'mergecraft.lead', 'missing-parts')
+  git('-C', linkedWt, 'config', '--worktree', 'ass3m.scribe', 'unknowncli/m-bad/e-bad')
+  git('-C', linkedWt, 'config', '--worktree', 'ass3m.lead', 'missing-parts')
   const errCfgRes = await launchRequest(ui, `/api/worktrees/${linkedId}/config`)
   assert.equal(errCfgRes.status, 200)
   assert.match(roleIn(errCfgRes.json, 'scribe').error, /Unknown agent 'unknowncli'/)
@@ -711,7 +711,7 @@ test('flow Markdown renders report-relative raster evidence through the worktree
 })
 
 test('SSE /api/events streams ready and live .flow/ change notifications and closes cleanly', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-sse-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-ui-sse-')))
   t.after(() => rm(root, { recursive: true, force: true }))
 
   const repo = join(root, 'sse-repo')
@@ -834,8 +834,8 @@ async function waitFor(check, message, timeout = 3000) {
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   test(`CLI interruption by ${signal} stops the worker and its server only`, async t => {
-    const root = await mkdtemp(join(tmpdir(), 'mergecraft-interrupt-'))
-    const env = { ...process.env, TMPDIR: root, MERGECRAFT_INTERRUPT_TEST: '1' }
+    const root = await mkdtemp(join(tmpdir(), 'ass3m-interrupt-'))
+    const env = { ...process.env, TMPDIR: root, ASS3M_INTERRUPT_TEST: '1' }
     delete env.NODE_TEST_CONTEXT
     let sentinel, runner
     await cleanupCli(t, root, async () => {
@@ -860,7 +860,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     for (const stream of [runner.stdout, runner.stderr]) stream.on('data', chunk => { output += chunk })
     await Promise.all([once(sentinel, 'spawn'), once(runner, 'spawn')])
 
-    const ready = /CLI ready (\d+) (\d+) (\d+) (mergecraft-fixture-home-\w{6})/
+    const ready = /CLI ready (\d+) (\d+) (\d+) (ass3m-fixture-home-\w{6})/
     await waitFor(() => ready.test(output) || !alive(runner.pid), () => output, 15000)
     assert.match(output, ready)
     const match = output.match(ready)
@@ -872,7 +872,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
       await writeFile(join(home, 'marker'), 'replacement')
     }
     assert.ok(alive(worker) && alive(server))
-    const probe = () => httpRequest(port, '/static/mergecraft-logo.svg', { signal: AbortSignal.timeout(3000) })
+    const probe = () => httpRequest(port, '/static/ass3m-logo.svg', { signal: AbortSignal.timeout(3000) })
     assert.equal((await probe()).status, 200)
     t.diagnostic(`runner=${runner.pid} worker=${worker} server=${server} port=${port} sentinel=${sentinel.pid}`)
     const exited = once(runner, 'exit', { signal: AbortSignal.timeout(5000) })
@@ -895,7 +895,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 }
 
 test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME copy and symlink installs', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-ui-cli-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-ui-cli-')))
   let active
   const checkRunning = await cleanupCli(t, root, async () => {
     if (active) await stopCli(active)
@@ -953,14 +953,14 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
     ['ui', '--unknown'],
     ['ui', 'positional']
   ]) {
-    const res = await runCliSync(BIN_MERGECRAFT, badArgs, { cwd: repo })
+    const res = await runCliSync(BIN_ASS3M, badArgs, { cwd: repo })
     assert.notEqual(res.code, 0, `Expected failure for ${badArgs.join(' ')}`)
     assert.equal(res.stdout, '')
     assert.ok(res.stderr.length > 0)
   }
 
   // Outside a Git repository exits non-zero
-  const outsideRes = await runCliSync(BIN_MERGECRAFT, ['ui', '--port', '0', '--no-open'], { cwd: nonGit })
+  const outsideRes = await runCliSync(BIN_ASS3M, ['ui', '--port', '0', '--no-open'], { cwd: nonGit })
   assert.notEqual(outsideRes.code, 0)
   assert.match(outsideRes.stderr, /not inside a Git repository/i)
 
@@ -970,7 +970,7 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
   t.after(() => blocker.close())
   const busyPort = blocker.address().port
 
-  const busyRes = await runCliSync(BIN_MERGECRAFT, ['ui', '--port', String(busyPort), '--no-open'], { cwd: repo })
+  const busyRes = await runCliSync(BIN_ASS3M, ['ui', '--port', String(busyPort), '--no-open'], { cwd: repo })
   assert.notEqual(busyRes.code, 0)
   assert.match(busyRes.stderr, /already in use/i)
 
@@ -1005,12 +1005,12 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
     })
 
     assert.ok(port > 0)
-    if (process.env.MERGECRAFT_INTERRUPT_TEST === '1') {
+    if (process.env.ASS3M_INTERRUPT_TEST === '1') {
       console.log(`CLI ready ${process.pid} ${child.pid} ${port} ${basename(fixtureHome)}`)
       await closed
       assert.fail('CLI exited before interruption')
     }
-    const logo = await httpRequest(port, '/static/mergecraft-logo.svg')
+    const logo = await httpRequest(port, '/static/ass3m-logo.svg')
     assert.equal(logo.status, 200)
     const guides = await httpRequest(port, '/api/guides')
     assert.ok(guides.json.guides.some(guide => guide.name === 'lead.md'))
@@ -1032,22 +1032,22 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
   const bareHome = join(root, 'bare-home')
   await mkdir(bareHome)
   const cleanEnv = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('MERGECRAFT_'))),
+    ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('ASS3M_'))),
     HOME: bareHome,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_GLOBAL: join(root, 'empty.gitconfig')
   }
-  await verifyLiveCli(BIN_MERGECRAFT, cleanEnv)
+  await verifyLiveCli(BIN_ASS3M, cleanEnv)
   await verifyLiveCli(join(REPO_ROOT, 'bin', 'ass3m'), cleanEnv)
 
-  // 2. Disposable HOME `--copy` install via install.sh (uses ~/.local/bin/mergecraft -> ~/.orca/mergecraft/ui/server.mjs)
+  // 2. Disposable HOME `--copy` install via install.sh (uses ~/.local/bin/ass3m -> ~/.orca/ass3m/ui/server.mjs)
   const copyHome = join(root, 'copy-home')
   await mkdir(copyHome)
   const installEnv = { ...cleanEnv, HOME: copyHome }
   const installRes = await runCliSync(INSTALL_SH, ['--copy'], { cwd: root, env: installEnv })
   assert.equal(installRes.code, 0, installRes.stderr)
 
-  const installedBin = join(copyHome, '.local', 'bin', 'mergecraft')
+  const installedBin = join(copyHome, '.local', 'bin', 'ass3m')
   await verifyLiveCli(join(copyHome, '.local', 'bin', 'ass3m'), installEnv)
   const copyStatus = await runCliSync(installedBin, ['status'], { cwd: root, env: installEnv })
   assert.notEqual(copyStatus.code, 0)
@@ -1058,13 +1058,13 @@ test('CLI validation, EADDRINUSE error, checkout launch, and disposable HOME cop
   const linkEnv = { ...cleanEnv, HOME: linkHome }
   const linkInstall = await runCliSync(INSTALL_SH, [], { cwd: root, env: linkEnv })
   assert.equal(linkInstall.code, 0, linkInstall.stderr)
-  await verifyLiveCli(join(linkHome, '.local', 'bin', 'mergecraft'), linkEnv)
+  await verifyLiveCli(join(linkHome, '.local', 'bin', 'ass3m'), linkEnv)
   const linkStatus = await runCliSync(join(linkHome, '.local', 'bin', 'ass3m'), ['status'], { cwd: root, env: linkEnv })
   assert.equal(linkStatus.code, 0, linkStatus.stderr)
 })
 
 async function controlFixture(t, { bare = false, liveDefaults = false } = {}) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-control-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-control-')))
   const home = join(root, 'home')
   const repo = join(root, 'repo')
   const runtime = join(root, 'app')
@@ -1100,7 +1100,7 @@ fi
   let start = createUiServer
   if (liveDefaults) {
     const uiDir = join(runtime, 'ui')
-    await cp(join(REPO_ROOT, 'mergecraft', 'ui'), uiDir, { recursive: true })
+    await cp(join(REPO_ROOT, 'ass3m', 'ui'), uiDir, { recursive: true })
     start = (await import(pathToFileURL(join(uiDir, 'server.mjs')).href)).createUiServer
   }
   await writeFile(modelsConfPath, '# Keep this comment\nBUILDER_AGENT=codex\nBUILDER_MODEL=default\nBUILDER_EFFORT=medium\nEXTRA=value\n')
@@ -1110,14 +1110,14 @@ fi
   assert.ok(token)
   const request = (path, method = 'GET', payload, headers) => launchRequest(ui, path, {
     method,
-    headers: { Origin: ui.url, 'X-Mergecraft-Token': token, 'Content-Type': 'application/json', ...headers },
+    headers: { Origin: ui.url, 'X-Ass3m-Token': token, 'Content-Type': 'application/json', ...headers },
     body: payload === undefined ? undefined : JSON.stringify(payload)
   })
   return { root, home, repo: commonRepo, cwd, modelsConfPath, guidesDir, fixtureGit, request, ui }
 }
 
 async function repositoryFixtures(t) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-repositories-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-repositories-')))
   const home = join(root, 'home')
   const tools = join(root, 'bin')
   const inventory = join(root, 'inventory.json')
@@ -1212,7 +1212,7 @@ test('T2 scoped reads and evidence stay in the selected repository for GET and H
   for (const [index, path] of [a, b].entries()) {
     const marker = markers[index]
     git('-C', path, 'branch', marker)
-    git('-C', path, 'config', '--local', 'mergecraft.builder', `codex/${marker}/high`)
+    git('-C', path, 'config', '--local', 'ass3m.builder', `codex/${marker}/high`)
     await mkdir(join(path, '.flow', 'test'), { recursive: true })
     await writeFile(join(path, '.flow', 'plan.md'), `# ${marker}\n\nStatus: planned\n`)
     await writeFile(join(path, '.flow', 'review-r1.md'), `# ${marker} review\n`)
@@ -1312,7 +1312,7 @@ test('T3 ready, changes, capacity and reconnect are isolated across repository s
 
   const write = await httpRequest(ui.port, `/api/repos/${repoB.id}/config`, {
     method: 'PUT',
-    headers: { Origin: ui.url, 'X-Mergecraft-Token': ui.csrfToken, 'Content-Type': 'application/json' },
+    headers: { Origin: ui.url, 'X-Ass3m-Token': ui.csrfToken, 'Content-Type': 'application/json' },
     body: JSON.stringify({ scope: 'local', role: 'builder', agent: 'codex', model: 'beta', effort: 'high' })
   })
   assert.equal(write.status, 200)
@@ -1348,7 +1348,7 @@ test('T4 repository-scoped writes change only their verified fixture destination
   t.after(() => ui.close())
   const { repos: [repoA, repoB] } = (await httpRequest(ui.port, '/api/repos')).json
   const prefix = `/api/repos/${repoB.id}`
-  const originHeaders = { Origin: ui.url, 'X-Mergecraft-Token': ui.csrfToken, 'Content-Type': 'application/json' }
+  const originHeaders = { Origin: ui.url, 'X-Ass3m-Token': ui.csrfToken, 'Content-Type': 'application/json' }
   const send = (method, route, data) => httpRequest(ui.port, route, {
     method, headers: originHeaders, body: JSON.stringify(data)
   })
@@ -1385,7 +1385,7 @@ test('T4 repository-scoped writes change only their verified fixture destination
   const cfg = await send('PUT', prefix + '/config', save)
   assert.equal(cfg.status, 200, cfg.text)
   assert.equal(cfg.json.config.modelsConfPath, modelsConfPath)
-  assert.equal(git('-C', b, 'config', '--local', '--get', 'mergecraft.builder'), 'codex/fixture-b/high')
+  assert.equal(git('-C', b, 'config', '--local', '--get', 'ass3m.builder'), 'codex/fixture-b/high')
   assert.deepEqual(await snapshot(a), original[0])
   assert.equal((await send('DELETE', prefix + '/config', clear)).status, 200)
   assert.deepEqual(await all(), original)
@@ -1419,7 +1419,7 @@ test('role writes reject invalid requests and persist with CLI-compatible scope 
     [{ Host: 'example.org' }, 403],
     [{ Origin: ui.url.replace('127.0.0.1', 'localhost') }, 403],
     [{ Origin: '' }, 403],
-    [{ 'X-Mergecraft-Token': 'wrong' }, 403],
+    [{ 'X-Ass3m-Token': 'wrong' }, 403],
     [{ 'Content-Type': 'text/plain' }, 415]
   ]) {
     assert.equal((await request('/api/config', 'PUT', { ...payload, scope: 'local' }, headers)).status, status)
@@ -1435,14 +1435,14 @@ test('role writes reject invalid requests and persist with CLI-compatible scope 
   assert.equal((await put('local', { model: 'repository' })).status, 200)
   assert.equal((await put('worktree')).status, 200)
   assert.equal(fixtureGit('-C', repo, 'config', '--local', '--bool', '--get', 'extensions.worktreeConfig'), 'true')
-  assert.equal(fixtureGit('-C', worktree, 'config', '--show-scope', '--get', 'mergecraft.builder'), 'worktree\tcodex/org/build-v2/high')
-  assert.equal(fixtureGit('-C', repo, 'config', '--get', 'mergecraft.builder'), 'codex/repository/high')
+  assert.equal(fixtureGit('-C', worktree, 'config', '--show-scope', '--get', 'ass3m.builder'), 'worktree\tcodex/org/build-v2/high')
+  assert.equal(fixtureGit('-C', repo, 'config', '--get', 'ass3m.builder'), 'codex/repository/high')
   let result = await request(`/api/config?worktreeId=${worktreeId}`)
   assert.equal(result.json.roles.find(role => role.role === 'builder').source, 'git:worktree')
   assert.equal((await request('/api/config', 'DELETE', { scope: 'worktree', role: 'builder', worktreeId })).status, 200)
-  assert.equal(fixtureGit('-C', worktree, 'config', '--get', 'mergecraft.builder'), 'codex/repository/high')
+  assert.equal(fixtureGit('-C', worktree, 'config', '--get', 'ass3m.builder'), 'codex/repository/high')
   assert.equal((await request('/api/config', 'DELETE', { scope: 'local', role: 'builder', worktreeId })).status, 200)
-  assert.equal(fixtureGit('-C', worktree, 'config', '--get', 'mergecraft.builder'), 'codex/machine/high')
+  assert.equal(fixtureGit('-C', worktree, 'config', '--get', 'ass3m.builder'), 'codex/machine/high')
   result = await request('/api/config', 'DELETE', { scope: 'global', role: 'builder', worktreeId })
   assert.equal(result.json.config.roles.find(role => role.role === 'builder').source, 'models.conf')
 
@@ -1485,7 +1485,7 @@ test('worktree role saves refuse to enable config when a shared Git setting need
         const migratedConfig = await readFile(sharedConfig)
         const saved = await request('/api/config', 'PUT', update)
         assert.equal(saved.status, 200, saved.text)
-        assert.equal(fixtureGit('-C', otherWorktree, 'config', '--show-scope', '--get', 'mergecraft.builder'), 'worktree\tcodex/fixture/high')
+        assert.equal(fixtureGit('-C', otherWorktree, 'config', '--show-scope', '--get', 'ass3m.builder'), 'worktree\tcodex/fixture/high')
         assert.deepEqual(await readFile(sharedConfig), migratedConfig)
         assert.equal(fixtureGit('-C', repo, 'show-ref'), refsBefore)
         for (const path of [cwd, otherWorktree]) assert.equal(fixtureGit('-C', path, 'status', '--porcelain'), '')
@@ -1512,7 +1512,7 @@ test('models.conf updates the effective assignment while preserving unrelated by
 
 test('T4 Worktree clear is empty when only the Repository scope is configured', async t => {
   const { repo, fixtureGit, request } = await controlFixture(t)
-  fixtureGit('-C', repo, 'config', '--local', 'mergecraft.builder', 'codex/repository/high')
+  fixtureGit('-C', repo, 'config', '--local', 'ass3m.builder', 'codex/repository/high')
   const before = await readFile(join(repo, '.git', 'config'))
   const dashboard = await request('/api/worktrees')
   const worktreeId = dashboard.json.worktrees[0].id
@@ -1530,18 +1530,8 @@ test('T4 shared models.conf follows live loads and requires the displayed destin
   const fallback = await readFile(modelsConfPath, 'utf8')
   const installedDir = join(home, '.orca')
   await mkdir(installedDir)
-  const activeInstall = join(installedDir, 'mergecraft')
-  const first = join(root, 'install-one')
-  const second = join(root, 'install-two')
-  const firstConf = join(first, 'models.conf')
-  const secondConf = join(second, 'models.conf')
-  const firstContents = fallback.replace('MODEL=default', 'MODEL=first')
-  const secondContents = fallback.replace('MODEL=default', 'MODEL=second')
-  await mkdir(first)
-  await mkdir(second)
-  await writeFile(firstConf, firstContents)
-  await writeFile(secondConf, secondContents)
-
+  const activeInstall = join(installedDir, 'ass3m')
+  const installed = join(activeInstall, 'models.conf')
   const load = async (path = '/api/config') => {
     const response = await request(path)
     assert.equal(response.status, 200, response.text)
@@ -1553,38 +1543,28 @@ test('T4 shared models.conf follows live loads and requires the displayed destin
   })
   const original = await load()
   assert.equal(original.modelsConfPath, modelsConfPath)
-  await symlink(first, activeInstall)
-  const installed = await load()
-  assert.equal(installed.modelsConfPath, firstConf)
-  assert.equal(installed.roles.find(role => role.role === 'builder').model, 'first')
   assert.equal((await save(original.modelsConfPath)).status, 409)
-  assert.equal(await readFile(modelsConfPath, 'utf8'), fallback)
-
-  const replacement = join(installedDir, 'replacement')
-  await symlink(second, replacement)
-  await rename(replacement, activeInstall)
-  const stale = await save(installed.modelsConfPath)
-  assert.equal(stale.status, 409)
-  assert.match(stale.json.error, /reload/i)
-  assert.equal(await readFile(firstConf, 'utf8'), firstContents)
-  assert.equal(await readFile(secondConf, 'utf8'), secondContents)
-
-  const current = await load()
-  assert.equal(current.modelsConfPath, secondConf)
-  const dashboard = await request('/api/worktrees')
-  const detail = await load(`/api/worktrees/${dashboard.json.worktrees[0].id}/config`)
-  assert.equal(detail.modelsConfPath, secondConf)
-  assert.equal((await save(undefined)).status, 409)
-  assert.equal(await readFile(secondConf, 'utf8'), secondContents)
-  const saved = await save(current.modelsConfPath)
-  assert.equal(saved.status, 200, saved.text)
-  assert.equal(saved.json.config.modelsConfPath, secondConf)
-  assert.equal(await readFile(secondConf, 'utf8'), secondContents.replace('MODEL=second', 'MODEL=saved'))
-  assert.equal(await readFile(firstConf, 'utf8'), firstContents)
+  await symlink(join(root, 'app'), activeInstall)
+  assert.equal((await request('/api/config')).status, 409)
+  assert.equal((await save(modelsConfPath)).status, 409)
   await rm(activeInstall)
-  assert.equal((await load()).modelsConfPath, modelsConfPath)
-  assert.equal((await save(current.modelsConfPath)).status, 409)
+  await mkdir(activeInstall)
+  await symlink(modelsConfPath, installed)
+  assert.equal((await save(installed)).status, 409)
+  await rm(installed)
+  await writeFile(installed, fallback)
+  assert.equal((await load()).modelsConfPath, installed)
+  assert.equal((await save(modelsConfPath)).status, 409)
+  await writeFile(installed + '.lock', 'busy')
+  assert.equal((await save(installed)).status, 409)
+  assert.equal(await readFile(installed + '.lock', 'utf8'), 'busy')
+  await rm(installed + '.lock')
+  assert.equal((await save(installed)).status, 200)
+  assert.equal(await readFile(installed, 'utf8'), fallback.replace('MODEL=default', 'MODEL=saved'))
   assert.equal(await readFile(modelsConfPath, 'utf8'), fallback)
+  await rm(installed)
+  assert.equal((await save(installed)).status, 409)
+
 })
 
 test('Guides serves only bundled guide names and refuses symlinked documents', async t => {
@@ -1614,7 +1594,7 @@ test('Doctor only deletes a confirmed, unchanged, merged branch with no checkout
   gitAt(repo, 'worktree', 'remove', join(root, 'unmerged'))
   const doctor = (await request('/api/doctor')).json
   assert.deepEqual(doctor.installLinks.slice(0, 2).map(link => link.label), [
-    '~/.local/bin/ass3m', '~/.local/bin/mergecraft'
+    '~/.local/bin/ass3m', '~/.orca/ass3m/runtime'
   ])
   assert.ok(doctor.installLinks.some(link => link.status === 'missing'))
   assert.ok(doctor.clis.some(cli => cli.name === 'git' && cli.found))
@@ -1638,7 +1618,7 @@ test('Doctor only deletes a confirmed, unchanged, merged branch with no checkout
   assert.equal(gitAt(repo, 'branch', '--list', 'checked-out', 'unmerged'), '+ checked-out\n  unmerged')
 })
 
-test('Doctor skips unrelated root plugin manifests and prefers a running installed tracker copy (K2)', async t => {
+test('Doctor skips unrelated root plugin manifests and rejects ambiguous tracker registrations (K2)', async t => {
   const { root, repo, request } = await controlFixture(t)
   // Write an unrelated plugin's root manifest in the fixture repo; Doctor should skip it and still find ASS3M's manifest.
   await writeFile(join(repo, 'orca-plugin.json'), JSON.stringify({
@@ -1656,5 +1636,24 @@ fi
   assert.equal(doctor.plugin.found, true)
   assert.equal(doctor.plugin.valid, true)
   assert.equal(doctor.plugin.id, 'ass3m')
-  assert.equal(doctor.plugin.hostStatus, 'running')
+  assert.equal(doctor.plugin.hostStatus, 'Ambiguous registration')
+})
+
+test('Direct reset keeps an included value and reports its effective Git origin', async t => {
+  const { root, repo, fixtureGit, request } = await controlFixture(t)
+  const included = join(root, 'included settings')
+  const original = '[ass3m]\n  builder = codex/initial/low\n  builder = agy/provider/last/high\n'
+  await writeFile(included, original)
+  fixtureGit('-C', repo, 'config', '--local', 'ass3m.builder', 'codex/direct/high')
+  fixtureGit('-C', repo, 'config', '--local', 'include.path', included)
+  const worktreeId = (await request('/api/worktrees')).json.worktrees[0].id
+  for (let i = 0; i < 2; i++) {
+    const response = await request('/api/config', 'DELETE', { scope: 'local', role: 'builder', worktreeId })
+    assert.equal(response.status, 200, response.text)
+    const role = response.json.config.roles.find(role => role.role === 'builder')
+    assert.equal(role.model, 'provider/last')
+    assert.equal(role.scopes.local.present, false)
+    assert.ok(role.sourceDetail.includes(included), role.sourceDetail)
+    assert.equal(await readFile(included, 'utf8'), original)
+  }
 })
