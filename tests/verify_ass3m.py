@@ -99,6 +99,8 @@ with tempfile.TemporaryDirectory(prefix='ass3m-check-') as tmp:
                 assert prior_status.returncode == 0, prior_status
             result = run_install(old, '--migrate')
             assert result.returncode == 0, result.stderr
+            if producer.name == 'V070':
+                assert result.stdout.split()[2] == 'v0.7.0', result
             key = result.stdout.split()[1]
             assert (old / '.orca/ass3m/models.conf').read_bytes() == saved + b"\nBUILDER_MODEL='custom/id'\n"
             assert not os.path.lexists(old / '.local/bin/mergecraft')
@@ -120,6 +122,47 @@ with tempfile.TemporaryDirectory(prefix='ass3m-check-') as tmp:
         finally:
             if not mode:
                 (producer / 'mergecraft/models.conf').write_bytes(saved)
+
+    h = fresh_install_home()
+    intent = h / '.ass3m-install/migration.intent'
+    intent.parent.mkdir()
+    for damaged in (b'', b'{"phase":', b'[]'):
+        intent.write_bytes(damaged)
+        for probe in (run_install(h, '--status'), run_install(h, '--migrate'),
+                      subprocess.run([REPO / 'bin/ass3m', 'doctor'], cwd=h, env=dict(env, HOME=str(h)),
+                                     capture_output=True, text=True)):
+            assert probe.returncode and str(intent) in probe.stderr and 'preserve' in probe.stderr.lower(), probe
+            assert 'Traceback' not in probe.stderr and intent.read_bytes() == damaged
+        assert subprocess.check_output([REPO / 'bin/ass3m', 'help'], cwd=h, env=dict(env, HOME=str(h))).startswith(b'Usage:')
+    print('PASS: damaged intent preserved with recovery guidance and accessible help')
+
+    if os.environ.get('ASS3M_TEST_V070'):
+        release = Path(env['ASS3M_TEST_V070'])
+        for mode in [(), ('--copy',), ('--copy', '--plugin')]:
+            h = fresh_install_home()
+            old = h / '.agents/mergecraft'
+            old.mkdir(parents=True)
+            (old / 'personal').write_text('original')
+            assert run_install(h, *mode, checkout=release).returncode == 0
+            assert subprocess.check_output([REPO / 'bin/ass3m', '--help'], cwd=h, env=dict(env, HOME=str(h))).startswith(b'Usage:')
+            remove = ['--uninstall'] + (['--plugin'] if '--plugin' in mode else [])
+            assert run_install(h, *remove, checkout=release).returncode == 0
+            receipt = h / '.mergecraft-install/state.json'
+            saved = receipt.read_bytes()
+            key, = json.loads(saved)['backups']
+            backup = h / '.mergecraft-backups' / key / '.agents/mergecraft/personal'
+            preview = run_install(h, '--copy', '--plugin', '--dry-run')
+            assert json.loads(preview.stdout)['state'] == 'missing', preview
+            result = run_install(h, *mode)
+            assert result.returncode == 0, result
+            assert receipt.read_bytes() == saved and backup.read_text() == 'original'
+            assert run_install(h, '--status').returncode == 0
+            assert subprocess.check_output([h / '.local/bin/ass3m', 'model', 'builder'], cwd=h, env=dict(env, HOME=str(h)))
+            subprocess.run(['git', 'init', '-q', h], env=dict(env, HOME=str(h)), check=True)
+            layout = subprocess.run([ROOT / 'layout.sh', h], cwd=h, env=dict(env, HOME=str(h), PATH='/usr/bin:/bin'),
+                                    capture_output=True, text=True)
+            assert 'main checkout' in layout.stderr, layout
+            print('PASS: native install after settled v3 removal', mode)
 
     if os.environ.get('ASS3M_TEST_V060'):
         producer = Path(os.environ['ASS3M_TEST_V060'])
@@ -227,6 +270,12 @@ with tempfile.TemporaryDirectory(prefix='ass3m-check-') as tmp:
         python = hooks / 'python3'
         python.write_text('#!' + sys.executable + '\n' + """import json, os, sys
 from pathlib import Path
+if os.environ['PHASE'] == 'writing':
+    def interrupt(data, out, **kwargs):
+        out.write('{')
+        out.flush()
+        os._exit(71)
+    json.dump = interrupt
 def observe(event, args):
     if event == 'os.rename' and str(args[1]).endswith('/migration.json'):
         draft = json.loads(Path(args[0]).read_bytes())
@@ -237,7 +286,29 @@ sys.argv = sys.argv[sys.argv.index('-'):]
 exec(sys.stdin.read())
 """)
         python.chmod(0o755)
+        h = fresh_install_home()
+        assert run_install(h, '--copy', checkout=producer).returncode == 0
+        receipt = h / '.mergecraft-install/state.json'
+        before = receipt.read_bytes()
+        stopped = run_install(h, '--migrate', extra_env={'PATH': str(hooks) + ':' + env['PATH'], 'PHASE': 'writing'})
+        assert stopped.returncode == 71 and receipt.read_bytes() == before
+        assert not any((h / '.ass3m-install').iterdir())
+        retry = run_install(h, '--migrate')
+        assert retry.returncode == 0 and run_install(h, '--rollback-migration', retry.stdout.split()[1]).returncode == 0
+        assert receipt.read_bytes() == before
+        print('PASS: interrupted intent write publishes nothing and retry succeeds')
+
         old = fresh_install_home()
+        instruction = old / '.agents/AGENTS.md'
+        instruction.parent.mkdir()
+        skill = old / '.claude/skills/my-skill/SKILL.md'
+        skill.parent.mkdir(parents=True)
+        def edit_personal(text):
+            for path in (instruction, skill):
+                path.write_text(text)
+        def check_personal(text):
+            assert instruction.read_text() == skill.read_text() == text
+        edit_personal('original')
         assert run_install(old, '--copy', checkout=producer).returncode == 0
         project, task = old / 'project', old / 'task'
         def fixture_git(*args, cwd=project):
@@ -284,8 +355,10 @@ exec(sys.stdin.read())
         stopped = run_install(old, '--migrate', extra_env={'PATH': str(hooks) + ':' + env['PATH'],
                                                             'STEP': '0', 'PHASE': 'forward'})
         assert stopped.returncode == 71 and receipt.read_bytes() == before
+        assert str(journal.with_suffix('.intent')) in run_install(old, '--status').stderr
         staged, = (old / '.ass3m-backups').glob('migration-*')
         key = stop('forward', 1, '--migrate')
+        edit_personal('during forward')
         assert staged.name == 'migration-' + key
         count = len(json.loads(journal.read_bytes())['moves'])
         for step in range(2, count + 1):
@@ -293,11 +366,21 @@ exec(sys.stdin.read())
         stop('committed', count, '--migrate')
         assert run_install(old, '--migrate').returncode == 0
         assert worktree_state() == baseline
+        check_personal('during forward')
+        edit_personal('after commit')
         reverse = ('--rollback-migration', key)
+        new_link = skill.parents[1] / 'added-after-commit'
+        new_link.symlink_to(old / '.orca/ass3m/models.conf')
+        assert run_install(old, *reverse).returncode != 0 and new_link.exists()
+        new_link.unlink()
         for step in reversed(range(count)):
             stop('reverse', step, *reverse)
+            if step == count - 1:
+                check_personal('after commit')
+                edit_personal('during reverse')
         stop('rolled-back', 0, *reverse)
         assert run_install(old, *reverse).returncode == 0
+        check_personal('during reverse')
         assert receipt.read_bytes() == before and worktree_state() == baseline
         print('PASS: forward and reverse process stops across', count, 'moves', key)
 

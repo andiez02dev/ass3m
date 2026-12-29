@@ -180,6 +180,35 @@ test('the shared editor link is created once, ignored by Git, and opened by exac
   await assert.rejects(readFile(join(outside, '.gitignore')), { code: 'ENOENT' })
 })
 
+test('Full view resolves the state root and never creates from partial or conflicting registrations', async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'tracker state ')))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const root = join(home, 'actual')
+  await mkdir(root)
+  await symlink(root, join(home, '.local'))
+  const env = { HOME: home }
+  const partial = { workspaces: [], truncated: true }
+  assert.throws(() => ensureTabFile(env, partial), /full workspace list/)
+  assert.throws(() => ensureTabFile(env, { workspaces: [] }), /full workspace list/)
+  assert.deepEqual(await fs.readdir(root), [])
+  const folder = join(root, 'state/ass3m/ASS3M')
+  const file = join(folder, 'ASS3M Tracker')
+  assert.equal(ensureTabFile(env), file)
+  env.XDG_STATE_HOME = join(home, 'link')
+  await symlink(join(root, 'state'), env.XDG_STATE_HOME)
+  const ws = { id: 'existing', kind: 'folder', hostId: null, path: folder }
+  partial.workspaces.push(ws)
+  assert.equal(ensureTabFile(env, partial), file)
+  partial.workspaces.push({ ...ws, id: 'duplicate', path: tabFolder(env) })
+  assert.throws(() => ensureTabFile(env, partial), /conflicting/)
+  partial.workspaces.shift()
+  await rm(file)
+  assert.throws(() => ensureTabFile(env, partial), /full workspace list/)
+  await assert.rejects(readFile(file), { code: 'ENOENT' })
+  assert.equal(ensureTabFile(env, { ...partial, truncated: false }), file)
+  assert.equal(await readFile(file, 'utf8'), '')
+})
+
 test('the status bar and sole Tracker palette command share the isolated editor opener', async t => {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'tracker opener ')))
   const previous = { HOME: process.env.HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME }
@@ -1558,7 +1587,7 @@ test('Task requests keep a current page and open only safe records in the same t
   await activate({
     host: { call: async (method, input) => {
       switch (method) {
-        case 'workspace.list': scans++; return { workspaces }
+        case 'workspace.list': scans++; return { workspaces, truncated: false }
         case 'workspace.readContext': return { workspaceId: 'ass3m' }
         case 'project.list': return { projects: [{ id: 'repo', kind: 'git', hostId: 'local', path: repo }] }
         case 'agents.list':
@@ -2676,7 +2705,9 @@ test('sidebar T1 T2 projects only display fields and reading it does no work', a
 })
 
 test('sidebar T5 T6 distinguishes no task, unavailable data and the Tracker folder', async t => {
-  const { add, start, list, state, events, posts, rpc, refresh } = await projectFixture(t)
+  const { add, start, list, state, events, posts, rpc, refresh } = await projectFixture(t, cliStub({
+    repos: inventoryRepos, fallback: async args => assert.equal(args[0], 'plugin')
+  }))
   const api = await add('api')
   const web = await add('web')
   const primaryPath = join(web.path, '..', web.projectId)
@@ -2703,6 +2734,23 @@ test('sidebar T5 T6 distinguishes no task, unavailable data and the Tracker fold
   const unavailable = (model, name, reason) => assert.deepEqual(model, { state: 'unresolved', name, reason })
   expectState(await select(tracker.id), 'tracker', 'ASS3M')
   assert.equal(rpc.get().lastSelected.workspaceId, api.id)
+  const stateRoot = process.env.XDG_STATE_HOME
+  const linked = join(web.path, 'state-link')
+  await symlink(stateRoot, linked)
+  process.env.XDG_STATE_HOME = linked
+  try {
+    list.truncated = true
+    expectState(await select(tracker.id), 'tracker', 'ASS3M')
+    assert.equal(rpc.get().lastSelected.workspaceId, api.id)
+    list.truncated = false
+    await rm(marker)
+    expectState(await select(tracker.id), 'no-task', 'ASS3M')
+    await assert.rejects(readFile(marker), { code: 'ENOENT' })
+    assert.deepEqual(await rpc.openTab(), { ok: true })
+    assert.equal(await readFile(marker, 'utf8'), '')
+  } finally {
+    process.env.XDG_STATE_HOME = stateRoot
+  }
   await writeFile(marker, 'unrelated file')
   expectState(await select(tracker.id), 'no-task', 'ASS3M')
   await writeFile(marker, '')

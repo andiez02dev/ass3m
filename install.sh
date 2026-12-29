@@ -494,7 +494,7 @@ producers = {
      '441a6228d524eb6f7ff016b97b9bbde9db2112f7fff7756468a2860ae91a9f29'): 'v0.6.0',
     ('58d2e1722bb8f75a7eedf7871db694f6d7b6a56300e2bfda8ade13e4eeaf144f',
      '7fe7cc0d8a4c84bb0cee657309b796f065a5228f0e76f7138606b9502381e50e',
-     '3c485d6a6bbba6505f986499391ef156f271ea11da9721bafaf0f3bac95502a9'): 'a069ae4',
+     '3c485d6a6bbba6505f986499391ef156f271ea11da9721bafaf0f3bac95502a9'): 'v0.7.0',
 }
 
 
@@ -516,7 +516,8 @@ def shipped(path):
         executable = bool(info.st_mode & 0o111)
         require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == (0o755 if directory or executable else 0o644)
                 and supported_metadata(node),
-                f'unsupported package metadata: {node}')
+                f'unsupported package metadata: {node}. For a clean group-writable v3 copy, back up settings '
+                'and rerun --copy from the same verified old release extracted with umask 022. See README.')
         digest.update(os.fsencode(node.relative_to(path)) + b'\0')
         digest.update(b'd' if directory else (b'x' if executable else b'f') + hashlib.sha256(node.read_bytes()).digest())
     return digest.hexdigest()
@@ -550,14 +551,18 @@ def checksum(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest()
 
 
+def synced_record(tx, folder):
+    with tempfile.NamedTemporaryFile('w', dir=folder, delete=False, encoding='utf-8') as out:
+        json.dump(dict(tx, checksum=checksum(tx)), out, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+        out.flush()
+        os.fsync(out.fileno())
+    return Path(out.name)
+
+
 def checkpoint(tx, phase, index):
     require(read_transaction() == tx, f'changed journal at {journal}')
     tx.update(phase=phase, index=index)
-    with tempfile.NamedTemporaryFile('w', dir=private, delete=False) as out:
-        json.dump(dict(tx, checksum=checksum(tx)), out, sort_keys=True)
-        out.flush()
-        os.fsync(out.fileno())
-    os.replace(out.name, journal)
+    os.replace(synced_record(tx, private), journal)
     sync(private)
 
 
@@ -566,10 +571,15 @@ def read_transaction(journal=journal):
         return None
     require(not journal.is_symlink() and journal.is_file() and journal.stat().st_nlink == 1,
             f'unsafe migration journal {journal}')
-    tx = json.loads(journal.read_bytes())
-    require(isinstance(tx, dict) and tx.pop('checksum', None) == checksum(tx)
-            and tx.get('phase') in ('forward', 'committed', 'reverse', 'rolled-back')
-            and re.fullmatch(run_pattern, tx.get('id', '')), f'damaged migration journal {journal}; recover before continuing')
+    damaged = f'Damaged migration record {journal}. Preserve all files and recover a verified record before retrying.'
+    try:
+        tx = json.loads(journal.read_bytes())
+        require(isinstance(tx, dict) and tx.pop('checksum', None) == checksum(tx)
+                and tx.get('phase') in ('forward', 'committed', 'reverse', 'rolled-back')
+                and isinstance(tx.get('source'), str) and isinstance(tx.get('id'), str)
+                and re.fullmatch(run_pattern, tx['id']), damaged)
+    except (OSError, ValueError, RecursionError) as error:
+        raise ValueError(damaged) from error
     return tx
 
 
@@ -586,7 +596,13 @@ def check_destination(path):
 
 
 def check_routes(protected, changes):
-    for name in protected:
+    names = set(protected)
+    for folder in ('.agents/skills', '.claude/skills'):
+        parent = home / folder
+        safe_path(parent / 'entry')
+        if parent.is_dir():
+            names.update(str(p.relative_to(home)) for p in parent.iterdir() if p not in changes)
+    for name in names:
         path = home / name
         safe_path(path)
         for node in [path, *([] if path.is_symlink() else path.rglob('*'))]:
@@ -685,11 +701,6 @@ def prepare():
             protected.add(name)
         state['owned'][name] = token
         pin(path)
-    for folder in ('.agents/skills', '.claude/skills'):
-        parent = home / folder
-        if parent.is_dir():
-            protected.update(str(p.relative_to(home)) for p in parent.iterdir()
-                             if str(p.relative_to(home)) not in replace)
     for suffix in ('-repos', '-lessons.md'):
         src, dst = home / (old_guides + suffix), home / (guides + suffix)
         check_destination(dst)
@@ -709,8 +720,6 @@ def prepare():
         pin(home / old_backups)
     changes = [home / n for n in [*retire, *replace, *personal, '.orca/ass3m']] + [receipt, journal, intent, archive]
     require(len(set(map(path_key, changes))) == len(set(changes)), 'overlapping legacy names')
-    for name in protected:
-        pin(home / name)
     for source in pins:
         require(not any(Path(source) == path or path in Path(source).parents for path in changes),
                 f'source would move during migration: {source}')
@@ -765,10 +774,8 @@ def prepare():
     tx = dict(id=run, source=str(repo), mode='link' if linked else 'copy', producer=version,
               moves=moves, pins=pins, protected=sorted(protected), parents=parents, index=0, phase='forward')
     verify_position(tx)
-    with intent.open('x') as out:
-        json.dump(dict(tx, checksum=checksum(tx)), out, sort_keys=True)
-        out.flush()
-        os.fsync(out.fileno())
+    place(synced_record(tx, archive), intent)
+    sync(archive)
     sync(private)
     return tx
 
@@ -854,13 +861,26 @@ def migrate(tx):
     print('Rolled back' if reverse else 'Migrated', tx['id'], tx['producer'], tx['mode'])
 
 
+def legacy_installed():
+    if any(lexists(home / name) for name in (old_runtime, old_bin, old_guides)):
+        return True
+    root = home / old_state
+    if not lexists(root):
+        return False
+    if root.is_symlink() or not root.is_dir():
+        return True
+    data = read_receipt(root / 'state.json', 3)
+    return bool(data['owned']) or data['pending'] is not None
+
+
 def migration_gate():
     safe_path(journal)
     tx = read_transaction()
     if lexists(intent):
         require(not tx or tx['phase'] == 'rolled-back', f'conflicting migration intent at {intent}')
         tx = read_transaction(intent)
-        require(tx['phase'] == 'forward' and tx['index'] == 0, f'invalid migration intent at {intent}')
+        require(tx['phase'] == 'forward' and tx.get('index') == 0,
+                f'invalid migration intent at {intent}. Preserve all files and recover a verified record before retrying.')
     if action in ('migrate', 'rollback'):
         try:
             migrate(tx)
@@ -868,15 +888,17 @@ def migration_gate():
             pending = read_transaction(intent) or read_transaction()
             if pending and pending['phase'] in ('forward', 'reverse'):
                 command = '--migrate' if pending['phase'] == 'forward' else '--rollback-migration ' + pending['id']
-                raise ValueError(f'{error}. Recovery required for {pending["phase"]} {pending["id"]} at {journal}. '
+                record = intent if lexists(intent) else journal
+                raise ValueError(f'{error}. Recovery required for {pending["phase"]} {pending["id"]} at {record}. '
                                  f'Reconcile paths, then use {pending["source"]}/install.sh {command}') from error
             raise
         return True
     if tx and tx['phase'] in ('forward', 'reverse'):
         command = '--migrate' if tx['phase'] == 'forward' else '--rollback-migration ' + tx['id']
-        message = f'Migration {tx["phase"]} pending {tx["id"]} at {journal}. From {tx["source"]} run ./install.sh {command}'
+        record = intent if lexists(intent) else journal
+        message = f'Migration {tx["phase"]} pending {tx["id"]} at {record}. From {tx["source"]} run ./install.sh {command}'
         phase = 'migration-pending'
-    elif any(lexists(home / name) for name in (old_state, old_runtime, old_bin, old_guides)):
+    elif legacy_installed():
         message = 'Legacy installation. From the pinned new release run ./install.sh --migrate in a terminal.'
         phase = 'legacy'
     else:

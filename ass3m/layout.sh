@@ -2,7 +2,9 @@
 # Usage: layout.sh [worktree-path] [tab-title]
 set -euo pipefail
 # The installed alias can still point to the v3 launcher before cutover.
-if [[ -e $HOME/.mergecraft-install || -L $HOME/.mergecraft-install ]]; then
+if [[ -e $HOME/.local/bin/mergecraft || -L $HOME/.local/bin/mergecraft ||
+      -e $HOME/.orca/mergecraft || -L $HOME/.orca/mergecraft ||
+      -e $HOME/.agents/mergecraft || -L $HOME/.agents/mergecraft ]]; then
   print -u2 -- 'Legacy install. Check ./install.sh --status and finish the terminal migration with --migrate before opening a layout.'
   exit 1
 fi

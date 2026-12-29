@@ -7,7 +7,7 @@ import { actionTarget, registerActions, trackedCheckout } from './actions.mjs'
 import { registerSetup } from './setup.mjs'
 import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from './agents.mjs'
 import { bandOf, ownerItems, reviewReport, stageFor, STAGES } from './stages.mjs'
-import { ensureTabFile, openTab, runOrca, tabFolder } from './tab.mjs'
+import { isTrackerWorkspace, openTab, runOrca } from './tab.mjs'
 import { taskFileName, taskModel, ticketHeader } from './task.mjs'
 
 const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' })
@@ -42,16 +42,6 @@ async function directoryState(path, absent) {
 }
 
 const localWorkspace = ws => ws?.hostId === 'local' || ws?.hostId === null
-
-function isTrackerWorkspace(ws, list) {
-  if (ws?.path !== tabFolder() && ws?.path !== tabFolder(process.env, true)) return false
-  try {
-    ensureTabFile(process.env, list)
-    return true
-  } catch {
-    return false
-  }
-}
 
 function sidebarTask(row, name) {
   const { branch, binding, title, owner, next, agents, review, tester } = row
@@ -589,7 +579,7 @@ export default async function activate(orca, runCli = runOrca, runAss3m) {
   registerSetup(orca, { lock: actionLock })
   async function openFullView() {
     try {
-      await openTab(runCli, process.env, undefined, await orca.host.call('workspace.list'))
+      await openTab(runCli, process.env, undefined, await orca.host.call('workspace.list') ?? null)
       return { ok: true }
     } catch (error) {
       return { ok: false, message: error?.message || String(error) }

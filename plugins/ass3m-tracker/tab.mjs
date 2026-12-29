@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -24,9 +24,13 @@ export function runOrca(args) {
   return run(cli, args, { timeout: 10000 })
 }
 
-export function tabFolder(env = process.env, legacy = false) {
+function stateRoot(env = process.env) {
   const state = env.XDG_STATE_HOME || ''
-  return join(isAbsolute(state) ? state : join(env.HOME || homedir(), '.local/state'), legacy ? 'mergecraft' : 'ass3m', 'ASS3M')
+  return isAbsolute(state) ? state : join(env.HOME || homedir(), '.local/state')
+}
+
+export function tabFolder(env, legacy = false) {
+  return join(stateRoot(env), legacy ? 'mergecraft' : 'ass3m', 'ASS3M')
 }
 
 function directories(folder, create) {
@@ -71,23 +75,52 @@ function ensureFile(path, content, create) {
   }
 }
 
-export function ensureTabFile(env, list = { workspaces: [] }) {
-  if (list.truncated || !Array.isArray(list.workspaces)) throw new Error('Refresh the full workspace list first.')
-  const canonical = tabFolder(env)
-  const legacy = tabFolder(env, true)
-  const matches = list.workspaces.filter(ws => ws.path === canonical || ws.path === legacy)
+function statePath(path) {
+  if (lstatSync(path, { throwIfNoEntry: false })) return realpathSync(path)
+  return join(statePath(dirname(path)), basename(path))
+}
+
+function trackerFile(env, list, selected) {
+  const refresh = 'Refresh the full workspace list first.'
+  if (!Array.isArray(list?.workspaces)) throw new Error(refresh)
+  const root = statePath(stateRoot(env))
+  const paths = new Map()
+  for (const legacy of [false, true]) {
+    const literal = tabFolder(env, legacy)
+    const physical = tabFolder({ XDG_STATE_HOME: root }, legacy)
+    paths.set(literal, physical)
+    paths.set(physical, physical)
+  }
+  const matches = list.workspaces.filter(ws => paths.has(ws.path))
   const [ws] = matches
   if (matches.length > 1 || (ws && (ws.kind !== 'folder' || !ws.id || !['local', null].includes(ws.hostId)))) {
     throw new Error('Resolve conflicting ASS3M Tracker folders in Orca before opening.')
   }
-  const folder = ws?.path ?? canonical
+  if (selected && selected !== ws) return false
+  const canCreate = !selected && list.truncated === false
+  if (!canCreate && !ws) throw new Error(refresh)
+  const folder = paths.get(ws?.path ?? tabFolder(env))
   const exists = directories(folder, false)
   if (ws && !exists) throw new Error('Restore the registered Tracker folder at ' + folder)
   if (!exists) directories(folder, true)
   ensureFile(join(folder, '.gitignore'), '*\n', !exists)
   const file = join(folder, 'ASS3M Tracker')
-  ensureFile(file, '', !exists)
+  if (!canCreate && !lstatSync(file, { throwIfNoEntry: false })) throw new Error(refresh)
+  ensureFile(file, '', canCreate)
   return file
+}
+
+export function isTrackerWorkspace(ws, list) {
+  if (ws?.kind !== 'folder') return false
+  try {
+    return Boolean(trackerFile(process.env, list, ws))
+  } catch {
+    return false
+  }
+}
+
+export function ensureTabFile(env, list = { workspaces: [], truncated: false }) {
+  return trackerFile(env, list)
 }
 
 export async function openTab(runCli = runOrca, env, key = pluginKey(), list) {

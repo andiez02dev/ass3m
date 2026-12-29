@@ -728,4 +728,32 @@ test('Legacy installs stay read-only and direct Setup users to terminal migratio
       ...(action === 'remove' && { confirmed: true }) })).ok, false)
   }
   assert.deepEqual(await readdir(home), ['.mergecraft-install'])
+  const path = join(home, '.mergecraft-install/state.json')
+  const removed = { version: 3, owned: {}, restored: {}, backups: {}, pending: null }
+  for (const change of [{ pending: { args: ['--uninstall'] } }, { owned: { unknown: [] } }, { version: 4 }]) {
+    await writeFile(path, JSON.stringify({ ...removed, ...change }))
+    assert.equal((await setup.check()).state, 'legacy')
+  }
+  await writeFile(path, JSON.stringify(removed))
+  const preview = await setup.check()
+  assert.equal(preview.state, 'missing')
+  const installed = await setup.handle({ action: 'install', previewId: preview.previewId })
+  assert.equal(installed.setup.state, 'ready')
+  assert.equal(await readFile(path, 'utf8'), JSON.stringify(removed))
+})
+
+test('Setup verifies migration records without rounding large inode numbers', async t => {
+  const { createHash } = await import('node:crypto')
+  const { createSetup } = await import('../plugins/ass3m-tracker/setup.mjs')
+  const home = await makeTempHome(t)
+  const setup = createSetup({ home, platform: 'darwin', env: cleanEnv(home, ['/usr/bin', '/bin']) })
+  const file = join(home, '.ass3m-install/migration.intent')
+  await mkdir(dirname(file))
+  const payload = '{"id":"20260101120000-0123456789abcdef0123456789abcdef","index":0,"parents":{".":[1,9007199254740993]},"phase":"forward","source":"/fixed"}'
+  const digest = createHash('sha256').update(payload).digest('hex')
+  const raw = `{"checksum":"${digest}",${payload.slice(1)}`
+  await writeFile(file, raw)
+  assert.match((await setup.check()).message, /--migrate/)
+  await writeFile(file, raw.replace('9007199254740993', '9007199254740992'))
+  assert.match((await setup.check()).message, /damaged/i)
 })

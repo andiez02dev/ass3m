@@ -246,26 +246,51 @@ doctor() {
 }
 
 cmd=${1:-help}; (( $# )) && shift
+case $cmd in help|-h|--help) usage; exit 0 ;; esac
 journal="$HOME/.ass3m-install/migration.json"
 [[ ! -e ${journal:r}.intent && ! -L ${journal:r}.intent ]] || journal="${journal:r}.intent"
-if [[ -L ${journal:h} || -L $journal ]]; then
+if [[ -L ${journal:h} || -L $journal || ( -e $journal && ! -f $journal ) ]]; then
   die "unsafe migration path $journal"
 elif [[ -e $journal ]]; then
   python3 -I - "$journal" <<'END'
 import hashlib, json, sys
 path = sys.argv[1]
-with open(path) as f:
-    tx = json.load(f)
-expected = tx.pop('checksum', '')
-if hashlib.sha256(json.dumps(tx, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest() != expected:
-    sys.exit(f"Damaged migration journal {path}. Inspect it before continuing.")
+try:
+    with open(path, encoding='utf-8') as f:
+        tx = json.load(f)
+    if (not isinstance(tx, dict) or tx.get('phase') not in ('forward', 'reverse', 'committed', 'rolled-back')
+            or not isinstance(tx.get('id'), str) or not isinstance(tx.get('source'), str)
+            or path.endswith('.intent') and (tx['phase'] != 'forward' or tx.get('index') != 0)):
+        raise ValueError
+    expected = tx.pop('checksum', '')
+    if hashlib.sha256(json.dumps(tx, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest() != expected:
+        raise ValueError
+except (OSError, ValueError, RecursionError):
+    sys.exit(f"Damaged migration record {path}. Preserve all files and recover a verified record before retrying.")
 if tx['phase'] not in ('committed', 'rolled-back'):
     command = '--migrate' if tx['phase'] == 'forward' else '--rollback-migration ' + tx['id']
     sys.exit(f"Migration {tx['phase']} pending {tx['id']} at {path}. From {tx['source']} run ./install.sh {command}")
 END
 fi
+for endpoint in .local/bin/mergecraft .orca/mergecraft .agents/mergecraft; do
+  [[ ! -e $HOME/$endpoint && ! -L $HOME/$endpoint ]] || die 'Legacy installation. Run ./install.sh --migrate'
+done
 if [[ -e $HOME/.mergecraft-install || -L $HOME/.mergecraft-install ]]; then
-  die "legacy installation. Finish pending work with its original installer, then run ./install.sh --migrate"
+  python3 -I - "$HOME/.mergecraft-install/state.json" <<'END'
+import json, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+try:
+    if path.parent.is_symlink() or path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise ValueError
+    data = json.loads(path.read_bytes())
+    if (not isinstance(data, dict) or data.get('version') != 3 or data.get('owned') != {}
+            or data.get('pending', False) is not None or not isinstance(data.get('backups'), dict)
+            or not isinstance(data.get('restored'), dict)):
+        raise ValueError
+except (OSError, ValueError):
+    sys.exit(f"Inspect legacy state {path}. Finish pending work before ./install.sh --migrate")
+END
 fi
 case $cmd in
   new)
@@ -450,6 +475,5 @@ $dirty"
   status)
     [[ $standalone == 0 && -x ${SRC:h:h}/install.sh ]] || die "install.sh not found next to $SRC (copy install?); run it from the repo"
     exec "${SRC:h:h}/install.sh" --status ;;
-  help|-h|--help) usage ;;
   *) usage >&2; exit 1 ;;
 esac

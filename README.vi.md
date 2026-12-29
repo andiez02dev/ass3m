@@ -94,7 +94,9 @@ Cần có Git, zsh, Python 3, Orca với lệnh `orca` có trong PATH, các CLI 
 
 ### Nâng cấp từ Mergecraft
 
-Giữ nguyên checkout cũ và các liên kết của nó. Dùng một thư mục riêng chứa mã nguồn bản mới đã xác minh. Giữ cả hai phiên bản đến hết thời hạn quay lui. Hỗ trợ bản cài v3 hoàn tất từ v0.1.0 và v0.6.0, kể cả bản sao do Setup tạo khi có. v0.2.0 đã được kiểm tra cơ bản. Bản chuẩn bị 0.7.0 chỉ dùng để diễn tập cho đến khi xác minh bản phát hành.
+Giữ nguyên checkout cũ và các liên kết của nó. Dùng một thư mục riêng chứa mã nguồn bản mới đã xác minh. Giữ cả hai phiên bản đến hết thời hạn quay lui. Hỗ trợ bản cài v3 hoàn tất từ v0.1.0, v0.6.0 và v0.7.0, kể cả bản sao do Setup tạo khi có. v0.2.0 đã được kiểm tra cơ bản. Nếu đã gỡ hoàn toàn bản v3, hãy cài như bình thường hoặc dùng Setup. Biên nhận và lịch sử sao lưu cũ vẫn được giữ nguyên.
+
+Nếu các tệp của bản sao v3 cho phép nhóm ghi do `umask 002`, hãy sao lưu cấu hình và tệp cá nhân trước. Chạy `./install.sh --status` bằng trình cài đặt cũ. Chỉ khi bản sao còn nguyên vẹn, hãy giải nén đúng bản phát hành cũ đã xác minh vào thư mục mới với `umask 022`, chạy `./install.sh --copy` ở đó, lưu ID sao lưu và kiểm tra lại trạng thái trước khi chuyển. Với bản liên kết hoặc bản sao đã chỉnh sửa, hãy dừng và đối chiếu thủ công. Đổi quyền trực tiếp sẽ làm sai thông tin sở hữu.
 
 1. Dừng các phiên Console, thao tác ghi cấu hình và mở layout. Kiểm tra worktree, tab, pane, yêu cầu còn dở, tài khoản và tác vụ tự động. Chỉ tạm dừng tác vụ đã thống nhất. Nếu có thao tác v3 chưa xong, hoàn tất bằng đúng nguồn, trình cài đặt và tham số ban đầu.
 2. Sao lưu riêng từng tệp gốc. Trong từng worktree chạy `git config --show-origin --show-scope --includes --get-regexp '^(mergecraft|ass3m)\.'`. Chép khóa vai trò sang `ass3m.<role>` tại cùng nguồn và phạm vi, giữ thứ tự, include có điều kiện và khóa cũ. Thêm `ASS3M_<ROLE>` bên cạnh `MERGECRAFT_<ROLE>` tại nơi gọi. Xử lý xung đột trước khi chuyển. Không bật worktreeConfig để di chuyển. So sánh `ass3m model <role>` trước và sau. Console chỉ xóa giá trị trực tiếp, nên giá trị từ include vẫn có thể có hiệu lực.
