@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { Element, descendants, byClass } from './dom.fixture.mjs'
 import { taskModel } from './task.mjs'
 import { stageFor } from './stages.mjs'
@@ -300,7 +304,12 @@ async function mount(t, initial, tasks = {}) {
       }
     }
   }
-  await import('./view.js?' + t.name.split(':')[0])
+  // A fresh path isolates view state even when the plugin test loader reads imports as filenames.
+  const copy = await mkdtemp(join(tmpdir(), 'tracker-view-'))
+  t.after(() => rm(copy, { recursive: true, force: true }))
+  await cp(new URL('.', import.meta.url), copy, { recursive: true })
+  await writeFile(join(copy, 'package.json'), '{"type":"module"}')
+  await import(pathToFileURL(join(copy, 'view.js')))
   await settle()
   return { root: controls.get('#tracker'), calls, scrolls, async refresh(task) {
     if (task) snapshot.task = task
