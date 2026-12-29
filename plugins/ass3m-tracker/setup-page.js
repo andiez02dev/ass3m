@@ -128,7 +128,7 @@ export function renderSetupCard(state, actions) {
 
   if (['legacy', 'migration-pending'].includes(setup.state)) {
     return element('section', 'setup-card',
-      element('h2', 'setup-title', setup.state === 'legacy' ? 'Migrate ASS3M in Terminal' : 'Finish migration in Terminal'),
+      element('h2', 'setup-title', setup.state === 'legacy' ? 'Check the previous installation in Terminal' : 'Finish migration in Terminal'),
       element('p', '', setup.message),
       button('Check again', () => actions.checkSetup(), { key: 'setup-check' }))
   }

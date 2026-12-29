@@ -721,7 +721,8 @@ test('Legacy installs stay read-only and direct Setup users to terminal migratio
   await mkdir(join(home, '.mergecraft-install'))
   const legacy = await setup.check()
   assert.equal(legacy.state, 'legacy')
-  assert.match(legacy.message, /install\.sh --migrate/)
+  assert.match(legacy.message, /\.mergecraft-install\/state\.json/)
+  assert.doesNotMatch(legacy.message, /--migrate/)
   assert.equal((await setup.handle({ action: 'install', previewId: before.previewId })).stale, true)
   for (const action of ['install', 'resume', 'remove']) {
     assert.equal((await setup.handle({ action, previewId: legacy.previewId,
@@ -757,3 +758,48 @@ test('Setup verifies migration records without rounding large inode numbers', as
   await writeFile(file, raw.replace('9007199254740993', '9007199254740992'))
   assert.match((await setup.check()).message, /damaged/i)
 })
+
+if (process.env.ASS3M_TEST_V070) {
+  test('v0.7.0 Setup Remove preserves personal entries through native Setup and rollback history', async t => {
+    const release = process.env.ASS3M_TEST_V070
+    const legacy = await import(pathToFileURL(join(release, 'plugins/mergecraft-tracker/setup.mjs')))
+    const { createSetup } = await import('../plugins/ass3m-tracker/setup.mjs')
+    const { migrationNotice } = await import('../ass3m/ui/config.mjs')
+    for (const [terminal, rollback, edit] of [[true, false, false], [false, true, false], [true, true, true]]) {
+      const home = await makeTempHome(t)
+      const env = cleanEnv(home, ['/usr/bin', '/bin'])
+      const opts = { home, platform: 'darwin', env }
+      const old = legacy.createSetup(opts)
+      const current = createSetup(opts)
+      async function apply(setup, action) {
+        const { previewId } = await setup.check()
+        const result = await setup.handle({ action, previewId, ...(action === 'remove' && { confirmed: true }) })
+        assert.equal(result.ok, true, result.message)
+      }
+      if (terminal) await execFileAsync(join(release, 'install.sh'), ['--copy'], { env })
+      else await apply(old, 'install')
+      assert.match((await current.check()).message, /--migrate/)
+      if (rollback) {
+        const file = join(REPO_ROOT, 'install.sh')
+        const { stdout } = await execFileAsync(file, ['--migrate'], { env })
+        await execFileAsync(file, ['--rollback-migration', stdout.split(' ')[1]], { env })
+      }
+      const skill = join(home, '.claude/skills/tdd/SKILL.md')
+      if (edit) await writeFile(skill, 'my edit')
+      await apply(old, 'remove')
+      const path = join(home, '.mergecraft-install/state.json')
+      const before = await readFile(path, 'utf8')
+      const journal = join(home, '.ass3m-install/migration.json')
+      const history = rollback && await readFile(journal, 'utf8')
+      assert.equal(await migrationNotice(home), null)
+      assert.equal((await current.check()).state, 'missing')
+      await apply(current, 'install')
+      assert.equal((await current.check()).state, 'ready')
+      assert.equal(await readFile(path, 'utf8'), before)
+      if (rollback) assert.equal(await readFile(journal, 'utf8'), history)
+      if (edit) assert.equal(await readFile(skill, 'utf8'), 'my edit')
+      const native = JSON.parse(await readFile(join(home, '.ass3m-install/state.json'), 'utf8'))
+      for (const name of Object.keys(JSON.parse(before).owned)) assert.equal(native.owned[name], undefined)
+    }
+  })
+}

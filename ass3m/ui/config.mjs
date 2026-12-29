@@ -21,30 +21,7 @@ const ROLE_NAME_GIT_RE = /^[a-z][a-z0-9]*$/
 const ROLE_NAME_CONF_RE = /^[a-z][a-z0-9_]*$/
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,255}$/
 
-async function legacyInstalled(home) {
-  for (const name of ['.local/bin/mergecraft', '.orca/mergecraft', '.agents/mergecraft']) {
-    if (await lstat(join(home, name)).then(() => true, error => error.code !== 'ENOENT')) return true
-  }
-  const root = join(home, '.mergecraft-install')
-  try {
-    if (!(await lstat(root)).isDirectory()) return true
-  } catch (error) {
-    return error.code !== 'ENOENT'
-  }
-  try {
-    const file = join(root, 'state.json')
-    const info = await lstat(file)
-    if (!info.isFile() || info.nlink !== 1) return true
-    const state = JSON.parse(await readFile(file, 'utf8'))
-    return state.version !== 3 || state.pending !== null ||
-      [state.owned, state.restored, state.backups].some(v => !v || typeof v !== 'object' || Array.isArray(v)) ||
-      Object.keys(state.owned).length !== 0
-  } catch {
-    return true
-  }
-}
-
-export async function migrationNotice(home = homedir()) {
+export async function migrationNotice(home = homedir(), { checkLegacy = true } = {}) {
   const root = join(home, '.ass3m-install')
   let file = join(root, 'migration.json')
   try {
@@ -69,8 +46,15 @@ export async function migrationNotice(home = homedir()) {
   } catch (error) {
     if (error.code !== 'ENOENT') return { state: 'migration-pending', message: `Inspect damaged migration record ${file}. Preserve all files and recover a verified record before retrying.` }
   }
-  if (await legacyInstalled(home)) {
-    return { state: 'legacy', message: 'Legacy installation. Finish pending work with the original installer. From the pinned new release run ./install.sh --migrate in a terminal.' }
+  if (!checkLegacy) return null
+  for (const path of ['.mergecraft-install', '.local/bin/mergecraft', '.orca/mergecraft', '.agents/mergecraft']) {
+    if (!await lstat(join(home, path)).then(() => true, error => error.code !== 'ENOENT')) continue
+    try {
+      await run('python3', ['-I', join(UI_DIR, '../receipts.py'), home], { timeout: 5000 })
+    } catch (error) {
+      return { state: 'legacy', message: error.stderr?.trim() || `Cannot verify ${join(home, path)}. Check Python 3 and the original installer.` }
+    }
+    break
   }
   return null
 }

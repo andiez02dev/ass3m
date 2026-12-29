@@ -140,6 +140,120 @@ with tempfile.TemporaryDirectory(prefix='ass3m-check-') as tmp:
         release = Path(env['ASS3M_TEST_V070'])
         for mode in [(), ('--copy',), ('--copy', '--plugin')]:
             h = fresh_install_home()
+            assert run_install(h, *mode, checkout=release).returncode == 0
+            key = run_install(h, '--migrate').stdout.split()[1]
+            assert run_install(h, '--rollback-migration', key).returncode == 0
+            remove = ['--uninstall'] + (['--plugin'] if '--plugin' in mode else [])
+            assert run_install(h, *remove, checkout=release).returncode == 0
+            private = h / '.ass3m-install'
+            history = private / 'migration.json'
+            original = history.read_bytes()
+            archive = h / '.ass3m-backups' / ('migration-' + key) / 'models.conf'
+            saved = archive.read_bytes()
+            stray = private / 'other'
+            stray.write_text('personal')
+            assert run_install(h, *mode).returncode != 0 and stray.read_text() == 'personal'
+            stray.unlink()
+            history.write_bytes(original[:-1])
+            assert run_install(h, *mode).returncode != 0 and history.read_bytes() == original[:-1]
+            history.write_bytes(original)
+            status = run_install(h, '--status')
+            assert 'missing model settings' in status.stderr and 'unrecognized' not in status.stderr, status
+            preview = run_install(h, '--copy', '--plugin', '--dry-run')
+            assert preview.returncode == 0 and json.loads(preview.stdout.splitlines()[-1])['state'] == 'missing', preview
+            result = run_install(h, *mode)
+            assert result.returncode == 0 and run_install(h, '--status').returncode == 0, result
+            assert history.read_bytes() == original and archive.read_bytes() == saved
+            print('PASS: native reinstall after rollback and old removal', mode)
+        h = fresh_install_home()
+        (h / '.ass3m-install').mkdir()
+        assert run_install(h, '--copy').returncode == 0
+        print('PASS: empty private directory allows terminal install')
+
+        for setup_remove, edit in [(True, False), (False, True), (True, True)]:
+            h = fresh_install_home()
+            assert run_install(h, '--copy', checkout=release).returncode == 0
+            skill = h / '.claude/skills/tdd'
+            if edit:
+                (skill / 'SKILL.md').write_text('personal edit')
+            removed = run_install(h, '--uninstall', *(['--plugin'] if setup_remove else []), checkout=release)
+            assert removed.returncode == int(edit), removed
+            receipt = h / '.mergecraft-install/state.json'
+            before = receipt.read_bytes()
+            retained = {h / name for name in json.loads(before)['owned']}
+            assert (skill in retained) == edit and ((h / '.agents/AGENTS.md') in retained) == setup_remove
+            original = {p: p.lstat().st_ino for p in retained}
+            preview = run_install(h, '--copy', '--plugin', '--dry-run')
+            assert preview.returncode == 0 and json.loads(preview.stdout.splitlines()[-1])['state'] == 'missing', preview
+            assert not any(Path(change['path']) in retained for change in json.loads(preview.stdout.splitlines()[-1])['changes'])
+            assert 'removed' in run_install(h, '--migrate').stderr
+            for mode in [('--copy',), (), ('--copy', '--plugin')]:
+                result = run_install(h, *mode)
+                assert result.returncode == 0 and run_install(h, '--status').returncode == 0, result
+                assert receipt.read_bytes() == before and {p: p.lstat().st_ino for p in retained} == original
+                assert not retained.intersection(h / name for name in json.loads((h / '.ass3m-install/state.json').read_bytes())['owned'])
+                if edit:
+                    assert (skill / 'SKILL.md').read_text() == 'personal edit'
+                assert subprocess.check_output([h / '.local/bin/ass3m', 'model', 'builder'], cwd=h, env=dict(env, HOME=str(h)))
+                run_install(h, '--uninstall')
+            launcher = h / '.local/bin/ass3m'
+            launcher.write_text('foreign')
+            refused = subprocess.run([REPO / 'bin/ass3m', 'model', 'builder'], cwd=h,
+                                     env=dict(env, HOME=str(h)), capture_output=True, text=True)
+            assert refused.returncode and str(launcher) in refused.stderr, refused
+            assert run_install(h, '--copy').returncode and launcher.read_text() == 'foreign'
+            print('PASS: native reinstall preserves retained v3 instructions and edited skills', setup_remove, edit)
+
+        h = fresh_install_home()
+        assert run_install(h, '--copy', checkout=release).returncode == 0
+        receipt = h / '.mergecraft-install/state.json'
+        active = receipt.read_bytes()
+        skill = h / '.claude/skills/tdd'
+        (skill / 'SKILL.md').write_text('private')
+        assert run_install(h, '--uninstall', checkout=release).returncode == 1
+        before = receipt.read_bytes()
+        def reject_reinstall():
+            saved = receipt.read_bytes()
+            for result in (run_install(h, '--status'), run_install(h, '--copy'),
+                           subprocess.run([ROOT / 'layout.sh', h], cwd=h, env=dict(env, HOME=str(h), PATH='/usr/bin:/bin'),
+                                          capture_output=True, text=True),
+                           subprocess.run([REPO / 'bin/ass3m', 'model', 'builder'], cwd=h,
+                                          env=dict(env, HOME=str(h)), capture_output=True, text=True)):
+                assert result.returncode and str(receipt) in result.stderr and '--migrate' not in result.stderr, result
+            preview = run_install(h, '--copy', '--plugin', '--dry-run')
+            assert 'legacy' == json.loads(preview.stdout)['state'] and '--migrate' not in preview.stdout, preview
+            assert not (h / '.ass3m-install').exists() and receipt.read_bytes() == saved
+        for bad in (active, b'{"version":', json.dumps(dict(json.loads(before), pending={'args': ['--uninstall']})).encode()):
+            receipt.write_bytes(bad)
+            reject_reinstall()
+        receipt.write_bytes(before)
+        moved = h / 'personal-skill'
+        skill.rename(moved)
+        reject_reinstall()
+        shutil.copytree(moved, skill)
+        reject_reinstall()
+        shutil.rmtree(skill)
+        moved.rename(skill)
+        (skill / 'unsafe').symlink_to(h / '.orca/ass3m')
+        reject_reinstall()
+        (skill / 'unsafe').unlink()
+        (h / '.local/bin/ass3m').symlink_to(h / '.local/bin/mergecraft')
+        reject_reinstall()
+        assert (skill / 'SKILL.md').read_text() == 'private'
+        print('PASS: stale, damaged, pending and unsafe v3 leftovers block native writes')
+
+        h = fresh_install_home()
+        assert run_install(h, '--copy', checkout=release).returncode == 0
+        loose = sandbox / 'group-write'
+        shutil.copytree(REPO, loose, ignore=shutil.ignore_patterns('.git', '.flow'))
+        (loose / 'skills/tdd').chmod(0o775)
+        result = run_install(h, '--migrate', checkout=loose)
+        assert result.returncode and 'new release' in result.stderr and 'umask 022' in result.stderr, result
+        assert '--copy' not in result.stderr and not (h / '.ass3m-install').exists()
+        print('PASS: group-writable new release names its own recovery step')
+
+        for mode in [(), ('--copy',), ('--copy', '--plugin')]:
+            h = fresh_install_home()
             old = h / '.agents/mergecraft'
             old.mkdir(parents=True)
             (old / 'personal').write_text('original')
@@ -152,7 +266,7 @@ with tempfile.TemporaryDirectory(prefix='ass3m-check-') as tmp:
             key, = json.loads(saved)['backups']
             backup = h / '.mergecraft-backups' / key / '.agents/mergecraft/personal'
             preview = run_install(h, '--copy', '--plugin', '--dry-run')
-            assert json.loads(preview.stdout)['state'] == 'missing', preview
+            assert json.loads(preview.stdout.splitlines()[-1])['state'] == 'missing', preview
             result = run_install(h, *mode)
             assert result.returncode == 0, result
             assert receipt.read_bytes() == saved and backup.read_text() == 'original'
@@ -2411,7 +2525,7 @@ assert set(re.findall(r'ass3m/([\w.-]+\.md)', agents)) == {'commit-policy.md'}, 
 docs = [REPO / 'README.md', REPO / 'README.vi.md', *sorted((REPO / 'agents').rglob('*.md'))]
 texts = {d.relative_to(REPO).as_posix(): d.read_text() for d in docs}
 installed = {'~/.agents/ass3m/': REPO / 'agents/ass3m', '~/.orca/ass3m/runtime/': ROOT}
-stray = sorted(p.name for p in ROOT.iterdir() if p.suffix != '.sh' and p.name not in ('models.conf', 'ui', 'VERSION'))
+stray = sorted(p.name for p in ROOT.iterdir() if p.suffix != '.sh' and p.name not in ('models.conf', 'receipts.py', 'ui', 'VERSION'))
 assert not stray, ('ass3m/ is installed whole: only runtime files belong there', stray)
 manifest_version = json.loads((REPO / 'orca-plugin.json').read_text())['version']
 assert (ROOT / 'VERSION').read_text().strip() == manifest_version, 'ass3m/VERSION must match orca-plugin.json version'
@@ -2617,6 +2731,7 @@ assert 'ass3m.${upd.role}' in preview
 # Models: only models.conf names a role's model or effort; every agent the Lead starts takes the helper's flags.
 code = {p.relative_to(REPO).as_posix(): p.read_text() for p in [
     REPO / 'bin/ass3m',
+    ROOT / 'receipts.py',
     *sorted(ROOT.glob('*.sh')),
     *sorted(p for p in ui_dir.rglob('*') if p.is_file()),
 ]}

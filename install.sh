@@ -19,13 +19,17 @@ import uuid
 import unicodedata
 
 repo = Path(sys.argv[1])
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(repo / 'ass3m'))
+from receipts import (aliases, canonical, common, guides, instructions, legacy_status, models, old_backups,
+                      old_bin, old_guides, old_names, old_runtime, old_state, read_receipt, require,
+                      run_pattern, runtime, valid_name, valid_record)
+sys.path.pop(0)
 args = sys.argv[2:]
 usage = 'Usage: install.sh [[--copy] [--replace-instructions] | --copy --plugin [--dry-run] | --migrate | --rollback-migration <id> | --status | --uninstall [--plugin [--dry-run]] | --restore <backup-id> | -h | --help]'
 if args in (['-h'], ['--help']):
     print(usage)
     sys.exit()
-run_pattern = r'[0-9]{14}-[0-9a-f]{32}'
-legacy_pattern = r'[0-9]{14}-[A-Za-z0-9]{6}'
 if len(args) == 2 and args[0] == '--restore' and re.fullmatch(run_pattern, args[1]):
     action = 'restore'
 elif args == ['--migrate']:
@@ -44,13 +48,6 @@ plugin = '--plugin' in args
 dry_run = '--dry-run' in args
 
 home = Path(os.environ['HOME']).resolve(strict=True)
-common = '.agents/AGENTS.md'
-aliases = ('.claude/CLAUDE.md', '.codex/AGENTS.md')
-instructions = (common, *aliases)
-runtime = '.orca/ass3m/runtime'
-models = '.orca/ass3m/models.conf'
-guides = '.agents/ass3m'
-canonical = '.local/bin/ass3m'
 sources = {runtime: repo / 'ass3m', models: repo / 'ass3m/models.conf',
            common: repo / 'agents/AGENTS.md', guides: repo / 'agents/ass3m'}
 for skill in sorted((repo / 'skills').iterdir()):
@@ -62,7 +59,7 @@ sources[canonical] = repo / 'bin/ass3m'
 dependencies = {
     models: [('.', os.R_OK)],
     runtime: [('models.conf', os.R_OK), ('layout.sh', os.X_OK), ('track.sh', os.X_OK),
-              ('review.sh', os.R_OK), ('ui/server.mjs', os.R_OK)],
+              ('review.sh', os.R_OK), ('receipts.py', os.R_OK), ('ui/server.mjs', os.R_OK)],
     guides: [('lead.md', os.R_OK), ('builder.md', os.R_OK), ('reviewer.md', os.R_OK),
              ('tester.md', os.R_OK), ('e2e/versions.conf', os.R_OK)],
 }
@@ -72,11 +69,6 @@ backups = home / '.ass3m-backups'
 run = datetime.datetime.now().strftime('%Y%m%d%H%M%S-') + uuid.uuid4().hex
 state = {'version': 4, 'owned': {}, 'backups': {}, 'restored': {}, 'pending': None}
 problems = []
-
-
-def require(condition, message):
-    if not condition:
-        raise ValueError(message)
 
 
 def conflict(name, reason):
@@ -101,10 +93,6 @@ def safe_path(path):
     dst, checkout = (Path(path_key(p)) for p in (path, repo))
     require(dst != checkout and checkout not in dst.parents and dst not in checkout.parents,
             f'{path} overlaps checkout {repo}')
-
-
-def valid_name(name):
-    return isinstance(name, str) and (name in sources or re.fullmatch(r'\.(?:claude|agents)/skills/[^./][^/]*', name))
 
 
 if sys.platform == 'darwin':
@@ -210,49 +198,23 @@ def identity(path):
     return [info.st_dev, info.st_ino, image(path)]
 
 
-def valid_record(record):
-    if not isinstance(record, list) or len(record) != 4:
-        return False
-    run_id, dev, inode, digest = record
-    return (isinstance(run_id, str) and re.fullmatch(run_pattern, run_id)
-            and type(dev) is int and type(inode) is int and isinstance(digest, str) and re.fullmatch('[a-f0-9]{64}', digest))
-
-
 def load_state():
     if not lexists(private):
         return
-    if plugin and private.is_dir() and not private.is_symlink() and all(p.name.startswith('tmp') for p in private.iterdir()):
+    require(private.is_dir() and not private.is_symlink(), f'unsafe installer state: {private}')
+    if not lexists(receipt):
+        entries = set(private.iterdir())
+        if not entries:
+            return
+        if entries == {journal}:
+            tx = read_transaction()
+            require(tx and tx['phase'] == 'rolled-back' and tx.get('index') == 0,
+                    f'missing native receipt {receipt}. Preserve and inspect {journal} before continuing.')
+            return
+        require(plugin and all(p.name.startswith('tmp') and not p.is_symlink() and p.is_dir()
+                               and not any(p.iterdir()) for p in entries), f'unrecognized installer state: {private}')
         return
-    require(private.is_dir() and not private.is_symlink() and receipt.is_file() and not receipt.is_symlink(),
-            f'unrecognized installer state: {private}')
     state.update(read_receipt(receipt, 4))
-
-
-def read_receipt(receipt, version):
-    require(receipt.is_file() and not receipt.is_symlink() and receipt.stat().st_nlink == 1, f'unsafe or missing {receipt}')
-    def allowed(name):
-        if version == 3:
-            return name in (*old_names, *instructions) or re.fullmatch(r'\.(?:claude|agents)/skills/[^./][^/]*', name)
-        return valid_name(name) and name != models
-    def unique(pairs):
-        require(len(dict(pairs)) == len(pairs), f'duplicate key in {receipt}')
-        return dict(pairs)
-    data = json.loads(receipt.read_text(), object_pairs_hook=unique)
-    require(isinstance(data, dict) and data.keys() == state.keys() and data['version'] == version
-            and all(isinstance(data[k], dict) for k in ('owned', 'backups', 'restored')), f'unsupported or invalid ownership state; retained {receipt}')
-    for name, record in data['owned'].items():
-        require(allowed(name) and valid_record(record), f'invalid ownership entry: {name}')
-    for name, record in data['restored'].items():
-        require(allowed(name) and isinstance(record, list) and len(record) == 4 and isinstance(record[0], str)
-                and re.fullmatch(run_pattern + '|' + legacy_pattern, record[0]) and valid_record([run, *record[1:]]),
-                f'invalid restored entry: {name}')
-    for key, entries in data['backups'].items():
-        require(re.fullmatch(run_pattern, key) and isinstance(entries, dict), f'invalid backup ID: {key}')
-        for name, entry in entries.items():
-            require(allowed(name) and isinstance(entry, list) and len(entry) == 2
-                    and isinstance(entry[0], str) and re.fullmatch('[a-f0-9]{64}', entry[0])
-                    and (entry[1] is None or valid_record(entry[1])), f'invalid backup entry: {key}/{name}')
-    return data
 
 
 def save():
@@ -472,12 +434,6 @@ def settle(pending):
         work.rmdir()
 
 
-old_runtime = '.orca/mergecraft'
-old_guides = '.agents/mergecraft'
-old_bin = '.local/bin/mergecraft'
-old_state = '.mergecraft-install'
-old_backups = '.mergecraft-backups'
-old_names = (old_runtime, old_guides, old_bin, canonical)
 journal = private / 'migration.json'
 intent = private / 'migration.intent'
 
@@ -505,7 +461,10 @@ def supported_metadata(path):
             and all(sys.platform == 'darwin' and name == b'com.apple.provenance' for name, _ in attributes(path)))
 
 
-def shipped(path):
+def shipped(path, *, candidate=False):
+    recovery = ('For a group-writable new release, extract it again with umask 022 in a fresh directory.'
+                if candidate else 'For a clean group-writable v3 copy, back up settings and rerun --copy '
+                'from the same verified old release extracted with umask 022. See README.')
     digest = hashlib.sha256()
     for node in [path, *sorted(path.rglob('*'))]:
         if path.name == 'mergecraft' and node == path / 'models.conf':
@@ -516,8 +475,7 @@ def shipped(path):
         executable = bool(info.st_mode & 0o111)
         require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == (0o755 if directory or executable else 0o644)
                 and supported_metadata(node),
-                f'unsupported package metadata: {node}. For a clean group-writable v3 copy, back up settings '
-                'and rerun --copy from the same verified old release extracted with umask 022. See README.')
+                f'unsupported package metadata: {node}. {recovery}')
         digest.update(os.fsencode(node.relative_to(path)) + b'\0')
         digest.update(b'd' if directory else (b'x' if executable else b'f') + hashlib.sha256(node.read_bytes()).digest())
     return digest.hexdigest()
@@ -691,7 +649,7 @@ def prepare():
             if path.is_symlink():
                 require(linked and os.readlink(path) == str(old_repo / sources[name].relative_to(repo)), f'unknown source {path}')
                 pin(Path(os.readlink(path)))
-            expected = '770034c5b6825946b76dcb7cf6c3250f4bee8d606d03ab654db90a6bb382ca8d' if name == common else shipped(sources[name])
+            expected = '770034c5b6825946b76dcb7cf6c3250f4bee8d606d03ab654db90a6bb382ca8d' if name == common else shipped(sources[name], candidate=True)
             require(shipped(path.resolve(strict=True)) == expected, f'changed shipped payload {path}')
             if linked or name == common:
                 replace[name] = sources[name]
@@ -828,6 +786,9 @@ def migrate(tx):
         print('Already migrated', tx['id'])
         return
     elif not tx or tx['phase'] == 'rolled-back':
+        if not any(lexists(home / name) for name in old_names[:3]):
+            reason, _ = legacy_status(home)
+            raise ValueError(reason or f'Legacy install absent or removed. Use ./install.sh or Setup. Keep {home / old_state}.')
         tx = prepare()
     else:
         require(tx['phase'] == 'forward', f'resume ./install.sh --rollback-migration {tx["id"]}')
@@ -861,18 +822,6 @@ def migrate(tx):
     print('Rolled back' if reverse else 'Migrated', tx['id'], tx['producer'], tx['mode'])
 
 
-def legacy_installed():
-    if any(lexists(home / name) for name in (old_runtime, old_bin, old_guides)):
-        return True
-    root = home / old_state
-    if not lexists(root):
-        return False
-    if root.is_symlink() or not root.is_dir():
-        return True
-    data = read_receipt(root / 'state.json', 3)
-    return bool(data['owned']) or data['pending'] is not None
-
-
 def migration_gate():
     safe_path(journal)
     tx = read_transaction()
@@ -892,21 +841,20 @@ def migration_gate():
                 raise ValueError(f'{error}. Recovery required for {pending["phase"]} {pending["id"]} at {record}. '
                                  f'Reconcile paths, then use {pending["source"]}/install.sh {command}') from error
             raise
-        return True
+        return
     if tx and tx['phase'] in ('forward', 'reverse'):
         command = '--migrate' if tx['phase'] == 'forward' else '--rollback-migration ' + tx['id']
         record = intent if lexists(intent) else journal
         message = f'Migration {tx["phase"]} pending {tx["id"]} at {record}. From {tx["source"]} run ./install.sh {command}'
         phase = 'migration-pending'
-    elif legacy_installed():
-        message = 'Legacy installation. From the pinned new release run ./install.sh --migrate in a terminal.'
-        phase = 'legacy'
     else:
-        return False
+        message, personal = legacy_status(home)
+        if not message:
+            return personal
+        phase = 'legacy'
     if not dry_run:
         raise ValueError(message)
     print(json.dumps(dict(state=phase, message=message)))
-    return True
 
 
 def main():
@@ -918,9 +866,11 @@ def main():
         fcntl.flock(fd, (fcntl.LOCK_SH if action == 'status' or dry_run else fcntl.LOCK_EX) | fcntl.LOCK_NB)
     except BlockingIOError:
         raise ValueError(f'another installer is active in {home}')
-    if migration_gate():
+    retained = migration_gate()
+    if retained is None:
         return
     load_state()
+    require(retained.isdisjoint(state['owned']), f'conflicting ownership in {receipt} and {home / old_state}')
     if dry_run and state['pending'] is not None:
         print(json.dumps({'state': 'interrupted', 'pendingArgs': state['pending'].get('args')}))
         return
@@ -934,7 +884,7 @@ def main():
         require(not links, f'{links and links[0]} is linked to {links and os.readlink(links[0])}; use install.sh in that checkout')
     entries = restore_entries() if action == 'restore' else {}
     legacy_warnings = len(problems)
-    names = dict.fromkeys([*sources, *state['owned'], *entries])
+    names = dict.fromkeys([*sources, *state['owned'], *entries, *sorted(retained)])
     for name in names:
         require(valid_name(name), f'unsafe destination: {name}')
         safe_path(home / name)
@@ -1015,6 +965,11 @@ def main():
             elif exists or record:
                 conflict(path, 'unowned or changed; retained' if exists else 'managed entry already absent')
         elif src:
+            if name in retained:
+                print('preserved personal entry', path)
+                if name not in instructions:
+                    kept.append(str(path))
+                continue
             if plugin and name in instructions:
                 continue
             if plugin and '/skills/' in name and exists and not managed and not matches_install(path, src, False):
@@ -1086,8 +1041,9 @@ def main():
         return
     if action == 'restore' and len(problems) > legacy_warnings:
         return
-    if changes and not private.exists():
-        private.mkdir(mode=0o700)
+    if changes and not lexists(receipt):
+        if not lexists(private):
+            private.mkdir(mode=0o700)
         save()
     if plugin and action == 'uninstall' and runtime in changes and lexists(home / models):
         data = (home / models).read_bytes()

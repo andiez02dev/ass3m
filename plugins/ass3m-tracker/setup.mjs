@@ -193,7 +193,8 @@ export function createSetup({
   async function runCheck() {
     const installed = await lstat(join(home, '.local/bin/ass3m')).then(() => true, () => false)
     const packageVersion = (await readOptionalText(packagedVersionPath)) || 'unknown'
-    const notice = await migrationNotice(home)
+    // On macOS the dry run checks v3 ownership after the command line tools probe.
+    const notice = await migrationNotice(home, { checkLegacy: platform !== 'darwin' })
     if (notice) return { ...notice, platform, installed, packageVersion, previewId: makePreviewId(packageVersion, notice) }
     const installedVersion = await readOptionalText(liveVersionPath)
 

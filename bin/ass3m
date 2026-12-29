@@ -272,26 +272,14 @@ if tx['phase'] not in ('committed', 'rolled-back'):
     sys.exit(f"Migration {tx['phase']} pending {tx['id']} at {path}. From {tx['source']} run ./install.sh {command}")
 END
 fi
-for endpoint in .local/bin/mergecraft .orca/mergecraft .agents/mergecraft; do
-  [[ ! -e $HOME/$endpoint && ! -L $HOME/$endpoint ]] || die 'Legacy installation. Run ./install.sh --migrate'
+for endpoint in .mergecraft-install .local/bin/mergecraft .orca/mergecraft .agents/mergecraft; do
+  if [[ -e $HOME/$endpoint || -L $HOME/$endpoint ]]; then
+    reader="${SRC:h:h}/ass3m/receipts.py"
+    (( ! standalone )) || reader="$FLOW/receipts.py"
+    python3 -I "$reader" "$HOME"
+    break
+  fi
 done
-if [[ -e $HOME/.mergecraft-install || -L $HOME/.mergecraft-install ]]; then
-  python3 -I - "$HOME/.mergecraft-install/state.json" <<'END'
-import json, sys
-from pathlib import Path
-path = Path(sys.argv[1])
-try:
-    if path.parent.is_symlink() or path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
-        raise ValueError
-    data = json.loads(path.read_bytes())
-    if (not isinstance(data, dict) or data.get('version') != 3 or data.get('owned') != {}
-            or data.get('pending', False) is not None or not isinstance(data.get('backups'), dict)
-            or not isinstance(data.get('restored'), dict)):
-        raise ValueError
-except (OSError, ValueError):
-    sys.exit(f"Inspect legacy state {path}. Finish pending work before ./install.sh --migrate")
-END
-fi
 case $cmd in
   new)
     (( $# )) || die "usage: ass3m new <name> [-r repo] [-b base]"

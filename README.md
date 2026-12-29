@@ -130,7 +130,13 @@ Both install modes preserve existing personal instructions at `~/.agents/AGENTS.
 
 ### Upgrade from Mergecraft
 
-**Keep the old checkout in place.** Use a separate, verified release directory for the new installer. Never update a checkout in place while old links point into it. Keep both sources and both plugin versions through the rollback window. The migration supports settled v3 link and copy installs from v0.1.0, v0.6.0 and v0.7.0, including Setup copies where available. v0.2.0 has smoke coverage. After a complete v3 uninstall, install normally or use Setup. The old receipt and backup history stay in place.
+**Keep the old checkout in place.** Use a separate, verified release directory for the new installer. Never update a checkout in place while old links point into it. Keep both sources and both plugin versions through the rollback window. The migration supports settled v3 link and copy installs from v0.1.0, v0.6.0 and v0.7.0, including Setup copies where available. v0.2.0 has smoke coverage.
+
+**Already removed v3?** If the old runtime, guides and launchers are gone and removal has finished, run `./install.sh`, `./install.sh --copy` or Setup directly. Skip `--migrate`. This also works after rollback. Keep `~/.ass3m-install/migration.json`, the archives, `~/.mergecraft-install/state.json` and old backup IDs. Before installation, `--status` reports missing native files. Check it again after installation.
+
+Setup Remove can keep the common instructions from a terminal copy. Removal can also keep an edited skill. These files stay personal, even when listed in the old receipt. Review any old role paths in them. If the installer reports a missing or replaced entry, unsafe link or damaged receipt, save the files and the receipt separately. Inspect the named path and the original release’s `./install.sh --status`. Finish a pending operation with its original source and arguments. Recover verified state before retrying. Do not delete or edit receipts to force installation.
+
+Extract the **new release** with `umask 022`. If its package files are group-writable, extract it again in a fresh directory before starting migration. Leave the old installation in place.
 
 If a v3 copy has group-writable package files from `umask 002`, save your settings and personal files first. Check `./install.sh --status` with the old installer. Only for a clean copy, extract the same verified old release into a fresh directory with `umask 022`, run its `./install.sh --copy` and recheck status before migrating. Keep the backup ID. For links or edited copies, stop and reconcile manually. Changing permissions in place breaks ownership checks.
 

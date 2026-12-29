@@ -94,7 +94,13 @@ Cần có Git, zsh, Python 3, Orca với lệnh `orca` có trong PATH, các CLI 
 
 ### Nâng cấp từ Mergecraft
 
-Giữ nguyên checkout cũ và các liên kết của nó. Dùng một thư mục riêng chứa mã nguồn bản mới đã xác minh. Giữ cả hai phiên bản đến hết thời hạn quay lui. Hỗ trợ bản cài v3 hoàn tất từ v0.1.0, v0.6.0 và v0.7.0, kể cả bản sao do Setup tạo khi có. v0.2.0 đã được kiểm tra cơ bản. Nếu đã gỡ hoàn toàn bản v3, hãy cài như bình thường hoặc dùng Setup. Biên nhận và lịch sử sao lưu cũ vẫn được giữ nguyên.
+Giữ nguyên checkout cũ và các liên kết của nó. Dùng một thư mục riêng chứa mã nguồn bản mới đã xác minh. Giữ cả hai phiên bản đến hết thời hạn quay lui. Hỗ trợ bản cài v3 hoàn tất từ v0.1.0, v0.6.0 và v0.7.0, kể cả bản sao do Setup tạo khi có. v0.2.0 đã được kiểm tra cơ bản.
+
+**Đã gỡ v3?** Khi đã gỡ xong runtime, tài liệu hướng dẫn và các lệnh khởi chạy cũ, hãy chạy trực tiếp `./install.sh`, `./install.sh --copy` hoặc dùng Setup. Bỏ qua `--migrate`. Cách này cũng áp dụng sau khi quay lui. Giữ nguyên `~/.ass3m-install/migration.json`, các bản lưu, `~/.mergecraft-install/state.json` và ID sao lưu cũ. Trước khi cài, `--status` báo thiếu các tệp của bản mới. Hãy kiểm tra lại sau khi cài.
+
+Khi gỡ bản sao cài từ terminal, Setup có thể giữ lại chỉ dẫn chung. Trình gỡ cũng có thể giữ lại skill đã chỉnh sửa. Các tệp này vẫn là tệp cá nhân dù còn tên trong biên nhận cũ. Hãy kiểm tra đường dẫn vai trò cũ trong đó. Nếu tệp bị mất hoặc thay thế, liên kết không an toàn hoặc biên nhận hỏng, hãy sao lưu riêng các tệp và biên nhận. Kiểm tra đường dẫn được báo và chạy `./install.sh --status` từ bản cũ. Hoàn tất thao tác đang dở bằng đúng nguồn và tham số ban đầu. Khôi phục trạng thái đã xác minh trước khi thử lại. Không xóa hay sửa biên nhận để ép cài đặt.
+
+Giải nén **bản mới** với `umask 022`. Nếu các tệp của bản mới cho phép nhóm ghi, hãy giải nén lại vào thư mục mới trước khi chuyển. Giữ nguyên bản cài cũ.
 
 Nếu các tệp của bản sao v3 cho phép nhóm ghi do `umask 002`, hãy sao lưu cấu hình và tệp cá nhân trước. Chạy `./install.sh --status` bằng trình cài đặt cũ. Chỉ khi bản sao còn nguyên vẹn, hãy giải nén đúng bản phát hành cũ đã xác minh vào thư mục mới với `umask 022`, chạy `./install.sh --copy` ở đó, lưu ID sao lưu và kiểm tra lại trạng thái trước khi chuyển. Với bản liên kết hoặc bản sao đã chỉnh sửa, hãy dừng và đối chiếu thủ công. Đổi quyền trực tiếp sẽ làm sai thông tin sở hữu.
 

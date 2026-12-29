@@ -67,7 +67,7 @@ jobs:
         run: node --test tests/agents.test.mjs
 
       - name: Test Tracker setup
-        run: node --test tests/setup.test.mjs
+        run: ASS3M_TEST_V070="$RUNNER_TEMP/v0.7.0" node --test tests/setup.test.mjs
 
       - name: Test Web UI
         run: node --test tests/ui.test.mjs
