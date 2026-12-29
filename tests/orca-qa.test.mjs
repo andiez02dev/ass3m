@@ -1,0 +1,577 @@
+import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
+import { lstat, mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import test from 'node:test'
+
+const exec = promisify(execFile)
+const cli = fileURLToPath(new URL('./orca-qa/qa.zsh', import.meta.url))
+const hash = 'a'.repeat(64)
+
+async function fixture(t) {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-qa-test-')))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, GIT_CONFIG_NOSYSTEM: '1' }
+  const git = (...args) => exec('git', args, { cwd: dir, env })
+  await git('init', '-q')
+  await git('config', 'user.name', 'Fixture')
+  await git('config', 'user.email', 'fixture@example.invalid')
+  await git('commit', '--allow-empty', '-qm', 'Fixture')
+  await mkdir(join(dir, '.flow/test/evidence'), { recursive: true })
+  await git('config', 'core.excludesFile', '/dev/null')
+  await writeFile(join(dir, '.git/info/exclude'), '.flow/\n')
+  const sha = (await git('rev-parse', 'HEAD')).stdout.trim()
+  const call = (...args) => exec('zsh', ['-f', '-c', `
+    source "$1"; shift
+    desktop_preflight() { return 0; }
+    live_record() { return 42; }
+    qa_main "$@"
+  `, 'qa-test', cli, ...args], { cwd: dir, env, timeout: 10000 })
+  return { dir, call, sha }
+}
+
+async function readyFixture(dir, sha) {
+  const evidence = join(dir, '.flow/test/evidence/trial')
+  await mkdir(evidence)
+  const files = {
+    state: 'ready\n', 'owner.lock': '', 'case.lock': '', 'action.lock': '',
+    'app-identity': '123 fake\n', 'runtime-id': 'fixture\n', deadlines: '999999999\n0\n', 'runner-sha': `${sha}\n`,
+  }
+  await Promise.all(Object.entries(files).map(([name, contents]) => writeFile(join(evidence, name), contents)))
+  return evidence
+}
+
+test('S1: only one prepare acquires an ID and a later refusal leaves its evidence intact', async t => {
+  const { call, dir, sha } = await fixture(t)
+  const prepare = () => call('prepare', 'trial', '--candidate', sha, '--hash', hash)
+  const results = await Promise.allSettled([prepare(), prepare()])
+  const acquired = results.filter(({ reason }) => reason?.stdout === 'acquired trial\n')
+  assert.equal(acquired.length, 1)
+  assert.equal(acquired[0].reason.code, 42)
+  const state = join(dir, '.flow/test/evidence/trial/state')
+  const previous = await readFile(state, 'utf8')
+  await assert.rejects(prepare(), error => error.code === 2 && !error.stdout)
+  assert.equal(await readFile(state, 'utf8'), previous)
+})
+
+test('S1: report measures actual delivery from handoff and blocks an empty run', async t => {
+  const { call, dir, sha } = await fixture(t)
+  await readyFixture(dir, sha)
+  await call('mark', 'trial', 'handoff', '--at', '2026-12-29T16:58:50+07:00')
+  assert.match((await call('report', 'trial')).stdout, /elapsed so far/)
+  await call('mark', 'trial', 'report-sent', '--at', '2026-12-29T17:12:12+07:00')
+  const { stdout, stderr } = await call('report', 'trial')
+  assert.equal(stderr, '')
+  assert.match(stdout, /Total \(AND-38: 802 s\): 802 s/)
+  assert.match(stdout, /Result: BLOCKED/)
+})
+
+test('S1: rejects invalid pins, missing approval, long limits and symlinked evidence', async t => {
+  const { call, dir, sha } = await fixture(t)
+  const evidence = await readyFixture(dir, sha)
+  await symlink(evidence, join(evidence, '..', 'alias'))
+  const folder = join(dir, '.flow/package')
+  await mkdir(folder)
+  await symlink(evidence, join(folder, 'escape'))
+  for (const args of [
+    ['prepare', 'new', '--candidate', sha, '--hash', 'bad'],
+    ['prepare', 'new', '--candidate', sha.slice(0, 12), '--hash', hash],
+    ['prepare', 'new', '--candidate', folder, '--hash', hash],
+    ['start', 'trial'],
+    ['start', 'trial', '--approval', 'fixture', '--total-max', '1501'],
+    ['report', 'alias'],
+  ]) {
+    await assert.rejects(call(...args), error => error.code === 2 && !error.stdout)
+  }
+  await assert.rejects(lstat(join(evidence, '..', 'new')), { code: 'ENOENT' })
+  await writeFile(join(evidence, 'selection'), 'isolation\n')
+  await writeFile(join(evidence, 'isolation.result'), 'PASS\n\n')
+  await writeFile(join(evidence, 'isolation.evidence'), 'fixture\n')
+  await writeFile(join(evidence, 'live-matched'), '')
+  await writeFile(join(evidence, 'state'), 'unresolved\n')
+  const { stdout, stderr } = await call('report', 'trial')
+  assert.equal(stderr, '')
+  assert.ok(stdout.includes(`\`${join(evidence, 'isolation.evidence')}\``))
+  assert.match(stdout, /Result: BLOCKED/)
+})
+
+test('S1: an acquired prepare keeps the original failure if cleanup cannot prove absence', async t => {
+  const { dir, sha } = await fixture(t)
+  const command = `
+    source "$1"; shift
+    desktop_preflight() { return 0; }
+    live_record() { return 0; }
+    mktemp() { command mktemp -d "$PWD/.flow/private.XXXXXX"; }
+    root_identity() { print 'fixture-identity'; }
+    verify_root() { [[ $root == "$PWD/.flow/private."?????? && -d $root && ! -L $root ]]; }
+    fetch_orca() { return 74; }
+    ps() { return 1; }
+    qa_main "$@"
+  `
+  await assert.rejects(exec('zsh', ['-f', '-c', command, 'qa-test', cli, 'prepare', 'trial', '--candidate', sha, '--hash', hash],
+    { cwd: dir }), error => error.code === 74 && error.stdout === 'acquired trial\n')
+  const evidence = join(dir, '.flow/test/evidence/trial')
+  assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'unresolved\n')
+  const [root] = (await readFile(join(evidence, 'root'), 'utf8')).split('\n')
+  assert.ok((await lstat(root)).isDirectory())
+  assert.match(await readFile(join(evidence, 'cleanup.txt'), 'utf8'), /Unresolved preparation cleanup/)
+})
+
+test('S2: hidden upgrade records blocked setup and prerequisite without a retry', async t => {
+  const { dir, sha } = await fixture(t)
+  const evidence = await readyFixture(dir, sha)
+  await assert.rejects(exec('zsh', ['-f', '-c', `
+    source "$1"; shift
+    desktop_preflight() { return 0; }
+    read_root() { root=$PWD; }
+    private_cli() { print '{"ok":true}'; }
+    check_runtime() { return 0; }
+    qa_main "$@"
+  `, 'qa-test', cli, 'run', 'trial', 'upgrade'], { cwd: dir }), error => error.code === 3)
+  assert.match(await readFile(join(evidence, 'setup.result'), 'utf8'), /^BLOCKED\n.*window/i)
+  assert.match(await readFile(join(evidence, 'upgrade.result'), 'utf8'), /^BLOCKED\nneeds setup/)
+})
+
+test('S2: waits for Settings, sends one Off click and reads back the changed value', async t => {
+  const { dir, sha } = await fixture(t)
+  const evidence = await readyFixture(dir, sha)
+  await writeFile(join(evidence, 'visible.time'), '1\n')
+  const command = `
+    source "$1"; shift
+    desktop_preflight() { return 0; }
+    read_root() { root=$PWD; }
+    verify_root() { return 0; }
+    process_match() { return 0; }
+    private_cli() { print '{"ok":true,"result":{"app":{"running":true,"pid":123},"runtime":{"reachable":true,"state":"ready","appVersion":"1.4.324","runtimeId":"fixture"}}}'; }
+    screen_cli() {
+      local tree='App=com.stablyai.orca (pid 123)'
+      case $1 in
+        list-windows) print '{"ok":true,"result":{"app":{"pid":123},"windows":[{"id":7,"isMinimized":false,"isOffscreen":false}]}}' ;;
+        get-app-state)
+          if [[ -e $E/settings-hotkey.json && -s $E/settings-hotkey.json ]]; then
+            if [[ -e $E/settings-rendered ]]; then
+              tree+=$'\n1 radio group Update behavior\n2 radio button (settable) Off, Value: '
+              if [[ -s $E/delivered ]]; then tree+=1; else tree+=0; fi
+            else
+              : > "$E/settings-rendered"
+            fi
+          fi
+          jq -cn --arg txt "$tree" '{ok:true,result:{snapshot:{treeText:$txt}}}' ;;
+        click)
+          [[ $3 == 2 && -e $E/settings-rendered ]] || return 2
+          print sent >> "$E/delivered"
+          print '{"ok":true,"result":{"action":{"delivery":"background"}}}' ;;
+        hotkey) print '{"ok":true,"result":{"action":{"delivery":"background"}}}' ;;
+      esac
+    }
+    qa_main "$@"
+  `
+  await exec('zsh', ['-f', '-c', command, 'qa-test', cli, 'run', 'trial', 'isolation'], { cwd: dir, timeout: 10000 })
+  assert.equal(await readFile(join(evidence, 'delivered'), 'utf8'), 'sent\n')
+  assert.match(await readFile(join(evidence, 'updates-off.json'), 'utf8'), /Off, Value: 1/)
+  assert.match(await readFile(join(evidence, 'isolation.result'), 'utf8'), /^PASS\n/)
+  await assert.rejects(exec('zsh', ['-f', '-c', command, 'qa-test', cli, 'run', 'trial', 'isolation'], { cwd: dir }))
+  assert.equal(await readFile(join(evidence, 'delivered'), 'utf8'), 'sent\n')
+})
+
+for (const outcome of ['rollback', 'duplicate Setup', 'wrong hash', 'wrong source', 'wrong panel']) {
+test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t => {
+  const { dir, sha } = await fixture(t)
+  const evidence = await readyFixture(dir, sha)
+  const fake = {
+    'old/mergecraft/VERSION': '0.6.0', 'new/mergecraft/VERSION': '0.7.0',
+    'old/orca-plugin.json': '{"id":"ass3m","version":"0.6.0"}', 'new/orca-plugin.json': '{"id":"ass3m","version":"0.7.0"}',
+    'home/.agents/skills/tdd/SKILL.md': 'personal skill', 'home/.agents/AGENTS.md': 'personal rules',
+    'home/.claude/CLAUDE.md': 'personal instructions', 'home/.mergecraft-backups/20200101000000-abcdef/note': 'old backup',
+    'demo-t1/.flow/plan.md': 'demo', 'home/.local/state/mergecraft/ASS3M/ASS3M Tracker': '',
+    'home/.local/state/mergecraft/ASS3M/.gitignore': '*',
+    'home/.orca/mergecraft/models.conf': 'LEAD_EFFORT=low\nBUILDER_EFFORT=low\nTESTER_EFFORT=low\nREVIEWER_EFFORT=low\n',
+    'home/.local/bin/ass3m': '#!/bin/sh\nprintf "%s\\n" "lead fixture"\n', 'profile/.fixture': '',
+  }
+  for (const [name, contents] of Object.entries(fake)) {
+    const file = join(dir, '.flow/root', name)
+    await mkdir(join(file, '..'), { recursive: true })
+    await writeFile(file, contents, { mode: name.endsWith('/ass3m') ? 0o700 : 0o600 })
+  }
+  await writeFile(join(evidence, 'visible.time'), '1\n')
+  await writeFile(join(evidence, 'package'), `${sha}\n0.7.0\n${hash}\n`)
+  const command = `
+    source "$1"; shift
+    fixture_outcome=$1; shift
+    desktop_preflight() { return 0; }
+    read_root() { root=$PWD/.flow/root; }
+    verify_root() { return 0; }
+    process_match() { return 0; }
+    process_list() { print -rl '123 1 501 Tue Dec 29 10:01:36 2026 app' '124 1 501 Tue Dec 29 10:01:36 2026 service' '125 124 501 Tue Dec 29 10:01:36 2026 terminal'; }
+    service_names() { print fixture; }
+    service_info() { print -rl 'pid = 124' "HOME => $root/home" 'ORCA_DISABLE_MACOS_LOGIN_SHELL => 1'; }
+    port_gate() { return 0; }
+    host_command() {
+      if [[ $1 == /usr/sbin/lsof ]]; then print -rl p123 ar "n$root/profile/.fixture"; else "$@"; fi
+    }
+    private_cli() {
+      local v h verb=$2 preview_path grant
+      case "$1:$verb" in
+        status:*) print '{"ok":true,"result":{"app":{"running":true,"pid":123},"runtime":{"reachable":true,"state":"ready","appVersion":"1.4.324","runtimeId":"fixture"}}}' ;;
+        terminal:create) mkdir -p "$root/tmp"; print "HOME=$root/home PID=125" > "$root/tmp/home-worktree"; print '{"ok":true}' ;;
+        terminal:list) print '{"ok":true,"result":{"terminals":[{"writable":true,"ptyId":"fresh"}]}}' ;;
+        plugin:inspect)
+          v=$(<"$3/mergecraft/VERSION")
+          h=$OLD_HASH; [[ $v == 0.6.0 ]] || h='${hash}'
+          jq -cn --arg v "$v" --arg h "$h" '{ok:true,result:{contentHash:$h,plugin:{pluginKey:"local.ass3m",version:$v}}}' ;;
+        plugin:install|plugin:update)
+          v=$(<"$root/plugin/mergecraft/VERSION")
+          h=$OLD_HASH; [[ $v == 0.6.0 ]] || h='${hash}'
+          if [[ $5 == --approve ]]; then
+            print -rl "$v" "$h" > "$root/running"
+            print '{"ok":true}'
+          else
+            preview_path=$root/plugin grant=ASS3M
+            if [[ $v == 0.7.0 ]]; then
+              case $fixture_outcome in
+                'wrong hash') h=$OLD_HASH ;;
+                'wrong source') preview_path=$root/old ;;
+                'wrong panel') grant=Foreign ;;
+              esac
+            fi
+            jq -cn --arg v "$v" --arg h "$h" --arg p "$preview_path" --arg verb "$verb" --arg grant "$grant" '{ok:false,error:{code:"approval_required",data:{action:$verb,pluginKey:"local.ass3m",version:$v,contentIdentity:$h,source:{kind:"local-path",path:$p},update:{fromVersion:"0.6.0"},grants:{contributions:[{kind:"panels",name:$grant}]},approvalFingerprint:"ap1-abcd"}}}'
+            return 1
+          fi ;;
+        plugin:list)
+          { read -r v; read -r h; } < "$root/running"
+          jq -cn --arg v "$v" --arg h "$h" --arg p "$root/plugin" '{ok:true,result:{plugins:[{pluginKey:"local.ass3m",version:$v,status:"running",source:{kind:"local-path",reference:$p,contentHash:$h},needsReconsent:false}]}}' ;;
+        plugin:shot)
+          while [[ $1 != --out && $# -gt 0 ]]; do shift; done
+          print fixture-image > "$2"; print '{"ok":true,"result":{"errors":[]}}' ;;
+        *) print '{"ok":true}' ;;
+      esac
+    }
+    screen_cli() {
+      local tree='App=com.stablyai.orca (pid 123)'
+      case $1 in
+        list-windows) print '{"ok":true,"result":{"app":{"pid":123},"windows":[{"id":7,"isMinimized":false,"isOffscreen":false}]}}' ;;
+        get-app-state)
+          if [[ ! -s $E/setup-open.json ]]; then
+            tree+=$'\n1 radio group Update behavior\n2 radio button (settable) Off, Value: 1'
+          elif [[ ! -e $E/setup-ready ]]; then
+            tree+=$'\n4 button Set up ASS3M (disabled)'; : > "$E/setup-ready"
+          elif [[ ! -s $E/setup-click.json ]]; then
+            tree+=$'\n4 button Set up ASS3M'
+            [[ $fixture_outcome != 'duplicate Setup' ]] || tree+=$'\n14 button Set up ASS3M'
+          elif [[ ! -s $E/upgrade-open.json ]]; then
+            tree+=$'\n9 ASS3M 0.6.0\n6 button Task demo · Guest checkout demo T1\n7 heading Stages\n8 heading Roles\n10 heading Task · guest-checkout-demo-t1'
+          elif [[ ! -s $E/upgrade-click.json || ! -e $E/stale-update-seen ]]; then
+            tree+=$'\n9 ASS3M 0.6.0\n5 button Update ASS3M'
+            [[ ! -s $E/upgrade-click.json ]] || : > "$E/stale-update-seen"
+          else
+            tree+=$'\n9 ASS3M 0.7.0\n6 button Task demo · Guest checkout demo T1\n7 navigation Workflow Intake Plan Build Verify Review Ship\n8 Select a worktree to see its task\n10 heading Task · guest-checkout-demo-t1'
+          fi
+          jq -cn --arg txt "$tree" '{ok:true,result:{snapshot:{treeText:$txt}}}' ;;
+        click)
+          case $3 in
+            4|5)
+              [[ -e $E/setup-ready ]] || return 96
+              print -r -- "$3" >> "$E/installer-clicks"
+              head -n 1 "$root/running" > "$root/home/.orca/mergecraft/VERSION"
+              mkdir -p "$root/home/.mergecraft-install"
+              print '{"pending":null}' > "$root/home/.mergecraft-install/state.json" ;;
+          esac
+          print '{"ok":true,"result":{"action":{"delivery":"background"}}}' ;;
+        hotkey|wait) print '{"ok":true,"result":{"action":{"delivery":"background"}}}' ;;
+      esac
+    }
+    root=$PWD/.flow/root
+    seed_hashes > "$PWD/.flow/test/evidence/trial/seeds.sha256" || exit
+    qa_main "$@"
+  `
+  const result = exec('zsh', ['-f', '-c', command, 'qa-test', cli, outcome, 'run', 'trial', 'rollback'], { cwd: dir, timeout: 20000 })
+  if (outcome === 'rollback') {
+    await result
+    assert.equal(await readFile(join(evidence, 'installer-clicks'), 'utf8'), '4\n5\n')
+    assert.equal(await readFile(join(evidence, 'stale-update-seen'), 'utf8'), '')
+    assert.match(await readFile(join(evidence, 'upgrade.result'), 'utf8'), /^PASS\n/)
+    assert.match(await readFile(join(evidence, 'rollback.result'), 'utf8'), /^PASS\n/)
+    assert.equal(await readFile(join(evidence, 'after.files'), 'utf8'), await readFile(join(evidence, 'rollback.files'), 'utf8'))
+  } else if (outcome === 'duplicate Setup') {
+    await assert.rejects(result, error => error.code === 3 && !error.killed)
+    await assert.rejects(readFile(join(evidence, 'installer-clicks')), { code: 'ENOENT' })
+    assert.match(await readFile(join(evidence, 'setup.result'), 'utf8'), /^BLOCKED\n/)
+    assert.match(await readFile(join(evidence, 'upgrade.result'), 'utf8'), /^BLOCKED\nneeds setup/)
+  } else {
+    await assert.rejects(result, error => error.code === 1 && !error.killed)
+    assert.equal(await readFile(join(evidence, 'installer-clicks'), 'utf8'), '4\n')
+    await assert.rejects(readFile(join(evidence, 'upgrade-approved.json')), { code: 'ENOENT' })
+    assert.match(await readFile(join(evidence, 'upgrade.result'), 'utf8'), /^FAIL\n/)
+    assert.match(await readFile(join(evidence, 'rollback.result'), 'utf8'), /^BLOCKED\nneeds upgrade/)
+  }
+})
+}
+
+for (const [mode, exitCode, cleanup] of [
+  ['busy', 124, 'unresolved'], ['released case', 124, 'clean'], ['startup', 73, 'clean'], ['INT', 130, 'clean'],
+  ['TERM', 143, 'clean'], ['HUP', 143, 'clean'], ['restored terminal', 3, 'clean'],
+  ['hide-failure', 125, 'clean'], ['hide-unreadable', 125, 'unresolved'],
+]) {
+test(`S3: ${mode} preserves the exit code and records stand-in cleanup`, { skip: process.platform !== 'darwin' }, async t => {
+  const { dir, sha } = await fixture(t)
+  const evidence = join(dir, '.flow/test/evidence/trial')
+  await mkdir(evidence)
+  for (const name of ['owner.lock', 'case.lock', 'action.lock']) await writeFile(join(evidence, name), '')
+  await writeFile(join(evidence, 'state'), 'prepared\n')
+  await writeFile(join(evidence, 'runner-sha'), `${sha}\n`)
+  await writeFile(join(evidence, 'live-before.txt'), '{"pid":2,"runtime":"live"}\n')
+  await writeFile(join(evidence, 'osascript'), '#!/bin/sh\nprintf "hide refused\\n" > "$FIXTURE_EVIDENCE/hide-attempt"\nexit 1\n', { mode: 0o700 })
+  const command = `
+    source "$1"; shift
+    fixture_mode=$1
+    desktop_preflight() { return 0; }
+    read_root() { root=$PWD/.flow; }
+    verify_root() { return 0; }
+    stopped_status() { return 0; }
+    stopped_scans() { return 0; }
+    bundle_version() { print 1.4.324; }
+    live_gate() { return 0; }
+    live_record() { cp "$E/live-before.txt" "$E/live-after.txt"; }
+    port_gate() { return 0; }
+    launch_private() {
+      (exec /bin/zsh -fc 'zmodload zsh/zselect
+        if [[ $1 == hide-* ]]; then trap "" TERM; else trap "exit 0" TERM; fi
+        while (( SECONDS < 7 )); do zselect -t 10 || :; done' stand-in "$fixture_mode") &
+      launcher=$!
+      expected_command=fixture-app
+    }
+    ps() {
+      [[ $fixture_mode != hide-unreadable || ! -e $E/hide-attempt ]] || return 1
+      print '1 0 0 Tue Dec 29 10:01:36 2026 init'
+      if [[ $fixture_mode == 'restored terminal' ]]; then
+        awk 'BEGIN{for(i=100000;i<104000;i++) print i, "1 501 Tue Dec 29 10:01:36 2026 foreign"}'
+      fi
+      print "$supervisor_pid 1 $UID Tue Dec 29 10:01:36 2026 fixture-supervisor"
+      if [[ -n $launcher ]] && kill -0 "$launcher" 2>/dev/null; then
+        print "$launcher $supervisor_pid $UID Tue Dec 29 10:01:36 2026 fixture-app"
+      elif [[ -n $launcher && ! -e $E/app-exit-observed ]]; then
+        clock_now > "$E/app-exit-observed"
+      fi
+      return 0
+    }
+    host_command() { "$@"; }
+    private_cli() {
+      case "$1:$2" in
+        status:*) printf '{"ok":true,"result":{"app":{"running":true,"pid":%s},"runtime":{"reachable":true,"state":"ready","appVersion":"1.4.324","runtimeId":"fixture"}}}\n' "$launcher" ;;
+        terminal:create)
+          mkdir -p "$root/tmp"
+          print "HOME=$root/home PID=61234" > "$root/tmp/home-startup"
+          print '{"ok":true}' ;;
+        *) print '{"ok":true}' ;;
+      esac
+    }
+    functions[fixture_startup_gate]=$functions[startup_gate]
+    startup_gate() {
+      if [[ $fixture_mode == 'restored terminal' ]]; then fixture_startup_gate; return; fi
+      app_identity=$(row_identity "$(row_for "$(process_list)" "$launcher")")
+      runtime_id=fixture
+      case $fixture_mode in
+        startup) return 73 ;;
+        INT|TERM|HUP) process_match "$(<"$E/supervisor")" && kill "-$fixture_mode" "$supervisor_pid" ;;
+      esac
+    }
+    service_names() {
+      [[ $fixture_mode != 'restored terminal' || ! -s $E/terminal-create-startup.json || -e $E/stopping.time ]] || print fixture
+    }
+    service_info() { print -rl 'pid = 61234' "HOME => $root/home" 'ORCA_DISABLE_MACOS_LOGIN_SHELL => 1'; }
+    stop_services() { return 0; }
+    clear_registrations() { return 0; }
+    remove_root() { print removed > "$E/removed"; }
+    APP_RESERVE=2 EXIT_RESERVE=0.5 LOCK_RESERVE=0.5 CLEANUP_MAX=1
+    zmodload zsh/system zsh/zselect
+    E=$PWD/.flow/test/evidence/trial
+    if [[ $fixture_mode == busy ]]; then
+      lock case 0 case_fd && lock action 0 action_fd || exit 91
+    fi
+    if [[ $fixture_mode == 'released case' ]]; then
+      (
+        lock case 0 case_fd || exit 91
+        : > "$E/held-case"
+        until [[ -e $E/app-exit.time ]]; do (( SECONDS < 5 )) || exit 91; tick; done
+        : > "$E/released-case"
+      ) &
+      holder=$!
+      until [[ -e $E/held-case ]]; do (( SECONDS < 2 )) || exit 91; tick; done
+      qa_main start trial --approval fixture --hidden --total-max 4
+      first=$?
+      wait "$holder" || exit 91
+      exit "$first"
+    elif [[ $fixture_mode == hide-* ]]; then
+      APP_RESERVE=3 WINDOW_RESERVE=2 EXIT_RESERVE=1 LOCK_RESERVE=0.2
+      qa_main start trial --approval fixture --visible-max 4 --total-max 7
+    elif [[ $fixture_mode == TERM ]]; then
+      qa_main start trial --approval fixture --hidden --total-max 4
+      first=$?
+      qa_main stop trial || exit 91
+      exit "$first"
+    else
+      qa_main start trial --approval fixture --hidden --total-max 4
+    fi
+  `
+  await assert.rejects(exec('zsh', ['-f', '-c', command, 'qa-test', cli, mode],
+  { cwd: dir, env: { ...process.env, PATH: `${evidence}:${process.env.PATH}`, FIXTURE_EVIDENCE: evidence }, timeout: 10000 }),
+  error => error.code === exitCode && !error.killed)
+  assert.equal(await readFile(join(evidence, 'state'), 'utf8'), `${cleanup}\n`)
+  const record = await readFile(join(evidence, 'cleanup.txt'), 'utf8')
+  if (mode === 'hide-unreadable') {
+    assert.match(record, /limit exceeded: app ownership or exit unverified/)
+    assert.doesNotMatch(record, /signal (TERM|KILL) to /)
+  } else {
+    assert.match(record, /App exit confirmed/)
+  }
+  if (mode === 'restored terminal') {
+    assert.ok((await lstat(join(evidence, 'terminal-create-startup.json'))).size)
+    await assert.rejects(lstat(join(evidence, 'terminal-home-startup.txt')), { code: 'ENOENT' })
+  }
+  if (mode === 'released case') assert.ok(await lstat(join(evidence, 'released-case')))
+  if (mode === 'TERM') {
+    assert.equal((record.match(/signal TERM to /g) ?? []).length, 1)
+    assert.match(await readFile(join(evidence, 'live-comparison'), 'utf8'), /Matched scoped live observations/)
+    await assert.rejects(readFile(join(evidence, 'stop-request')))
+  }
+  if (mode === 'hide-failure') {
+    const deadlines = (await readFile(join(evidence, 'deadlines'), 'utf8')).trim().split('\n').map(Number)
+    const exitObserved = Number(await readFile(join(evidence, 'app-exit-observed'), 'utf8'))
+    assert.equal(await readFile(join(evidence, 'hide-attempt'), 'utf8'), 'hide refused\n')
+    assert.match(record, /signal TERM to [\s\S]+signal KILL to [\s\S]+App exit confirmed/)
+    assert.equal((record.match(/signal KILL to /g) ?? []).length, 1)
+    assert.ok(exitObserved <= deadlines[1], `exit observed at ${exitObserved}, after window deadline ${deadlines[1]}`)
+  }
+  if (cleanup === 'clean') assert.equal(await readFile(join(evidence, 'removed'), 'utf8'), 'removed\n')
+  else await assert.rejects(readFile(join(evidence, 'removed')))
+})
+}
+
+for (const mode of ['killed supervisor', 'reused supervisor PID', 'reused app PID', 'unreadable scan', 'replaced root']) {
+  test(`S3: discard after ${mode} checks recorded ownership`, { skip: process.platform !== 'darwin' }, async t => {
+    const { dir, sha } = await fixture(t)
+    const evidence = await readyFixture(dir, sha)
+    const root = await mkdtemp('/private/tmp/ass3m-qa.')
+    const id = await lstat(root, { bigint: true })
+    t.after(async () => {
+      const current = await lstat(root, { bigint: true }).catch(error => {
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (current?.ino === id.ino && current.dev === id.dev && current.uid === id.uid) {
+        await rm(root, { recursive: true })
+      }
+    })
+    const inode = mode === 'replaced root' ? id.ino + 1n : id.ino
+    await writeFile(join(evidence, 'root'), `${root}\n${id.dev}:${inode}:${id.uid}:700\n`)
+    await writeFile(join(evidence, 'approval'), 'fixture\n')
+    await writeFile(join(evidence, 'launch.time'), '1\n')
+    await writeFile(join(evidence, 'supervisor'), '41234 501 Tue Dec 29 10:01:36 2026 fixture-supervisor\n')
+    await writeFile(join(evidence, 'app-identity'), `51234 501 Tue Dec 29 10:01:37 2026 ${root}/fixture-app\n`)
+    await writeFile(join(evidence, 'live-before.txt'), '{"pid":2,"runtime":"live"}\n2 501 Tue Dec 29 10:01:36 2026 live\n')
+    await writeFile(join(evidence, 'live-before.ports'), '{"live":[[4,"0.0.0.0",6768]],"private":[]}')
+    const command = `
+      source "$1"; shift
+      fixture_mode=$1; shift
+      desktop_preflight() { return 0; }
+      bundle_version() { print 1.4.324; }
+      live_record() { cp "$E/live-before.txt" "$E/live-after.txt"; }
+      host_command() { "$@"; }
+      launchctl() { [[ $1 == list ]] && print 'PID Status Label'; }
+      lsof() { print -rl p2 u501 f1 tIPv4 'n*:6768'; }
+      fixture_register() { [[ $1 == -dump ]] && print 'path: /Applications/Unrelated.app (0x1)'; }
+      LSREGISTER=fixture_register
+      ps() {
+        [[ $fixture_mode != 'unreadable scan' ]] || return 1
+        print '1 0 0 Tue Dec 29 10:01:36 2026 init'
+        print '2 1 501 Tue Dec 29 10:01:36 2026 live'
+        print '61234 1 501 Tue Dec 29 10:01:38 2026 foreign'
+        [[ $fixture_mode != 'reused supervisor PID' ]] || print '41234 1 501 Tue Dec 29 10:01:38 2026 foreign-supervisor'
+        if [[ ! -e $E/signal-delivered ]]; then
+          if [[ $fixture_mode == 'reused app PID' ]]; then
+            print '51234 1 501 Tue Dec 29 10:01:39 2026 foreign-app'
+          else
+            print "51234 1 501 Tue Dec 29 10:01:37 2026 $root/fixture-app"
+          fi
+        fi
+      }
+      kill() {
+        print -r -- "$*" >> "$E/signal-attempts"
+        [[ $1 == -TERM && $2 == 51234 && $fixture_mode == 'killed supervisor' ]] || return 98
+        : > "$E/signal-delivered"
+      }
+      qa_main "$@"
+    `
+    const result = exec('zsh', ['-f', '-c', command, 'qa-test', cli, mode, 'discard', 'trial'], { cwd: dir, timeout: 10000 })
+    if (mode === 'killed supervisor') {
+      await result
+      assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'clean\n')
+      assert.equal(await readFile(join(evidence, 'signal-attempts'), 'utf8'), '-TERM 51234\n')
+      assert.match(await readFile(join(evidence, 'cleanup.txt'), 'utf8'), /App exit confirmed/)
+      await assert.rejects(lstat(root), { code: 'ENOENT' })
+    } else {
+      await assert.rejects(result, error => error.code === 3 && !error.killed)
+      assert.equal((await lstat(root, { bigint: true })).ino, id.ino)
+      await assert.rejects(readFile(join(evidence, 'signal-attempts')), { code: 'ENOENT' })
+    }
+  })
+}
+
+for (const [mode, exitCode] of [['closed', 0], ['wildcard', 3], ['partial', 3]]) {
+  test(`S3: app-free discard with a ${mode} listener snapshot`, { skip: process.platform !== 'darwin' }, async t => {
+    const { dir, sha } = await fixture(t)
+    const evidence = await readyFixture(dir, sha)
+    const root = join(dir, 'owned')
+    const bundle = join(root, 'Orca.app/Contents/Frameworks/Orca Helper.app')
+    await mkdir(bundle, { recursive: true })
+    await writeFile(join(evidence, 'state'), 'prepared\n')
+    await writeFile(join(evidence, 'live-before.txt'), '{"pid":2,"runtime":"live"}\n2 501 Tue Dec 29 10:01:36 2026 live\n')
+    await writeFile(join(evidence, 'live-before.ports'), '{"live":[[4,"0.0.0.0",6768],[4,"127.0.0.1",41001]],"private":[]}')
+    const command = `
+      source "$1"; shift
+      fixture_mode=$1; shift
+      desktop_preflight() { return 0; }
+      read_root() { root=$PWD/owned; }
+      verify_root() { [[ $root == "$PWD/owned" && -d $root && ! -L $root ]]; }
+      ps() {
+        print '1 0 0 Tue Dec 29 10:01:36 2026 init'
+        print '2 1 501 Tue Dec 29 10:01:36 2026 live'
+        print '3 1 501 Tue Dec 29 10:01:36 2026 foreign'
+      }
+      lsof() {
+        print -rl p2 u501 f1 tIPv4 'n*:6768'
+        if [[ $fixture_mode == wildcard ]]; then print -rl p3 u501 f2 tIPv6 'n*:41001'; fi
+        [[ $fixture_mode != partial ]]
+      }
+      launchctl() {
+        [[ $1 == list ]] || return 98
+        print 'PID Status Label'
+      }
+      fake_register() {
+        case $1 in
+          -dump)
+            print 'path: /Applications/Unrelated.app (0x1)'
+            [[ -e $E/unregistered ]] || print -r -- "path: $root/Orca.app/Contents/Frameworks/Orca Helper.app (0x2)" ;;
+          -u) print -r -- "$2" > "$E/unregistered" ;;
+          *) return 97 ;;
+        esac
+      }
+      LSREGISTER=fake_register
+      live_record() { cp "$E/live-before.txt" "$E/live-after.txt"; }
+      qa_main "$@"
+    `
+    const result = exec('zsh', ['-f', '-c', command, 'qa-test', cli, mode, 'discard', 'trial'], { cwd: dir, timeout: 10000 })
+    if (exitCode) {
+      await assert.rejects(result, error => error.code === exitCode)
+      assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'unresolved\n')
+      await assert.rejects(readFile(join(evidence, 'unregistered')))
+    } else {
+      await result
+      assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'clean\n')
+      assert.equal(await readFile(join(evidence, 'unregistered'), 'utf8'), `${bundle}\n`)
+      assert.match(await readFile(join(evidence, 'listeners.log'), 'utf8'), /loopback endpoint absent at scan/)
+    }
+  })
+}

@@ -271,18 +271,21 @@ To use an existing `mergecraft-builder` Codex profile in the Builder pane, link 
 Run these commands from the repository root.
 
 ```sh
-for f in install.sh bin/ass3m bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw; do zsh -n "$f" || exit 1; done
+for f in install.sh bin/ass3m bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw tests/orca-qa/*.zsh; do zsh -n "$f" || exit 1; done
 python3 tests/verify_mergecraft.py
 node --test tests/tracker.test.mjs
 node --test tests/agents.test.mjs
 node --test tests/setup.test.mjs
 node --test tests/ui.test.mjs
 node --test tests/e2e-harness.test.mjs
+node --test tests/orca-qa.test.mjs
 orca plugin validate .
 orca plugin check .
 orca plugin inspect . --json
 orca plugin test plugins/mergecraft-tracker --json
 ```
+
+Use the [Orca QA runner](tests/orca-qa/README.md) to reproduce the local ASS3M upgrade on a separately approved private desktop.
 
 The Python suite uses Git and zsh in temporary repositories with stub Orca and agent commands. The Tracker worker, agent and Web UI tests use Node's built-in test runner, with temporary Git repositories for the worker and Web UI suites. Manifest validation and plugin checks use the Orca CLI and can run without opening the app. A live build and review round exercises the IDE, account and orchestration integration separately.
 
