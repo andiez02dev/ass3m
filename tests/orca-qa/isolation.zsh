@@ -765,14 +765,28 @@ stop_run() {
   fi
   state_is clean && checkout_matches && compare_live
 }
+discard_refused() {
+  print -ru2 -- "orca-qa: discard refused: $*"
+  return 3
+}
 discard_run() (
   local owner_fd case_fd
-  lock owner 0 owner_fd && lock case 0 case_fd && read_root || return 3
+  lock owner 0 owner_fd || { discard_refused 'cannot acquire owner lock'; return; }
+  lock case 0 case_fd || { discard_refused 'cannot acquire case lock'; return; }
+  read_root || { discard_refused 'private root identity could not be verified'; return; }
   if [[ -f $E/launch.time ]]; then
-    [[ -s $E/supervisor && -s $E/app-identity && -s $E/approval ]] || return 3
+    [[ -s $E/supervisor && -s $E/app-identity && -s $E/approval ]] || {
+      discard_refused 'required launch evidence is missing (supervisor, app-identity or approval)'; return
+    }
     local rc=0 app_identity=$(<"$E/app-identity") launcher=''
     process_match "$(<"$E/supervisor")" || rc=$?
-    (( rc == 1 )) || return 3
+    case $rc in
+      1) ;;
+      0) discard_refused 'recorded supervisor is still active'; return ;;
+      2) discard_refused 'recorded supervisor PID identity changed'; return ;;
+      4) discard_refused 'recorded supervisor exit is awaiting reap'; return ;;
+      *) discard_refused 'cannot verify supervisor absence from a complete process scan'; return ;;
+    esac
     write_state stopping && unlock "$case_fd" && cleanup_started "$(( $(clock_now) + APP_RESERVE ))" || { write_state unresolved; return 3; }
   else
     if [[ -x $root/Orca.app/Contents/Resources/bin/orca ]] && state_is prepared; then

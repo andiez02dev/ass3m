@@ -536,7 +536,11 @@ for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused P
   })
 }
 
-for (const mode of ['killed supervisor', 'reused supervisor PID', 'reused app PID', 'unreadable scan', 'replaced root']) {
+for (const mode of [
+  'killed supervisor', 'inactive historical run', 'reused supervisor PID', 'reused app PID',
+  'active supervisor', 'unreaped supervisor', 'unreadable scan', 'partial scan',
+  'replaced root', 'missing identity', 'held owner lock', 'held case lock',
+]) {
   test(`S3: discard after ${mode} checks recorded ownership`, { skip: process.platform !== 'darwin' }, async t => {
     const { dir, sha } = await fixture(t)
     const evidence = await readyFixture(dir, sha)
@@ -558,6 +562,12 @@ for (const mode of ['killed supervisor', 'reused supervisor PID', 'reused app PI
     await writeFile(join(evidence, 'app-identity'), `51234 501 Tue Dec 29 10:01:37 2026 ${root}/fixture-app\n`)
     await writeFile(join(evidence, 'live-before.txt'), '{"pid":2,"runtime":"live"}\n2 501 Tue Dec 29 10:01:36 2026 live\n')
     await writeFile(join(evidence, 'live-before.ports'), '{"live":[[4,"0.0.0.0",6768]],"private":[]}')
+    await writeFile(join(evidence, 'state'), 'unresolved\n')
+    await writeFile(join(evidence, 'runner-sha'), '5c7c08541e1a368501f10d389b874b7664bb5d03\n')
+    await writeFile(join(evidence, 'supervisor-exit'), '3\n')
+    await writeFile(join(evidence, 'stopping.time'), '1\n')
+    await writeFile(join(evidence, 'cleanup.txt'), 'Initial shutdown was unresolved.\n')
+    if (mode === 'missing identity') await writeFile(join(evidence, 'app-identity'), '')
     const command = `
       source "$1"; shift
       fixture_mode=$1; shift
@@ -577,7 +587,12 @@ for (const mode of ['killed supervisor', 'reused supervisor PID', 'reused app PI
         print "\${state}2 1 501 Tue Dec 29 10:01:36 2026 live"
         print "\${state}61234 1 501 Tue Dec 29 10:01:38 2026 foreign"
         [[ $fixture_mode != 'reused supervisor PID' ]] || print "\${state}41234 1 501 Tue Dec 29 10:01:38 2026 foreign-supervisor"
-        if [[ ! -e $E/signal-delivered ]]; then
+        case $fixture_mode in
+          'active supervisor') print "\${state}41234 1 501 Tue Dec 29 10:01:36 2026 fixture-supervisor" ;;
+          'unreaped supervisor') print 'Z 41234 1 501 Tue Dec 29 10:01:36 2026 (fixture-supervisor)' ;;
+          'partial scan') print "\${state}41234 1 501" ;;
+        esac
+        if [[ ! -e $E/signal-delivered && $fixture_mode != 'inactive historical run' ]]; then
           if [[ $fixture_mode == 'reused app PID' ]]; then
             print "\${state}51234 1 501 Tue Dec 29 10:01:39 2026 foreign-app"
           else
@@ -590,6 +605,13 @@ for (const mode of ['killed supervisor', 'reused supervisor PID', 'reused app PI
         [[ $1 == -TERM && $2 == 51234 && $fixture_mode == 'killed supervisor' ]] || return 98
         : > "$E/signal-delivered"
       }
+      case $fixture_mode in
+        'held owner lock'|'held case lock')
+          zmodload zsh/system
+          lock_file=owner.lock
+          [[ $fixture_mode != 'held case lock' ]] || lock_file=case.lock
+          zsystem flock -t 0 -f holder "$PWD/.flow/test/evidence/trial/$lock_file" || exit 90 ;;
+      esac
       qa_main "$@"
     `
     const result = exec('zsh', ['-f', '-c', command, 'qa-test', cli, mode, 'discard', 'trial'], { cwd: dir, timeout: 10000 })
@@ -599,10 +621,36 @@ for (const mode of ['killed supervisor', 'reused supervisor PID', 'reused app PI
       assert.equal(await readFile(join(evidence, 'signal-attempts'), 'utf8'), '-TERM 51234\n')
       assert.match(await readFile(join(evidence, 'cleanup.txt'), 'utf8'), /App exit confirmed/)
       await assert.rejects(lstat(root), { code: 'ENOENT' })
+    } else if (mode === 'inactive historical run') {
+      await result
+      assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'clean\n')
+      await assert.rejects(readFile(join(evidence, 'signal-attempts')), { code: 'ENOENT' })
+      await assert.rejects(lstat(root), { code: 'ENOENT' })
     } else {
-      await assert.rejects(result, error => error.code === 3 && !error.killed)
+      const diagnostic = {
+        'reused supervisor PID': /supervisor PID identity changed/,
+        'active supervisor': /supervisor is still active/,
+        'unreaped supervisor': /supervisor exit is awaiting reap/,
+        'unreadable scan': /cannot verify supervisor absence/,
+        'partial scan': /cannot verify supervisor absence/,
+        'replaced root': /private root identity could not be verified/,
+        'missing identity': /required launch evidence is missing/,
+        'held owner lock': /cannot acquire owner lock/,
+        'held case lock': /cannot acquire case lock/,
+      }[mode]
+      await assert.rejects(result, asyncError => {
+        assert.equal(asyncError.code, 3)
+        assert.equal(asyncError.stdout, '')
+        assert.ok(!asyncError.killed)
+        if (diagnostic) assert.match(asyncError.stderr, diagnostic)
+        return true
+      })
       assert.equal((await lstat(root, { bigint: true })).ino, id.ino)
       await assert.rejects(readFile(join(evidence, 'signal-attempts')), { code: 'ENOENT' })
+      if (diagnostic) {
+        assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'unresolved\n')
+        assert.equal(await readFile(join(evidence, 'cleanup.txt'), 'utf8'), 'Initial shutdown was unresolved.\n')
+      }
     }
   })
 }
