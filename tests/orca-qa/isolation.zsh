@@ -520,15 +520,17 @@ home_open_files() {
     { home_proof_failed "$label" open-file-service-identity 3; return; }
   scope=$(tree_rows "$rows" "$app_pid $daemon_pid" | sort -n) || return
   stable="$app_pid $daemon_pid $shell_pid"
-  local pids fields scan_summary missing vanished pid info scan_rc parse_rc attempt
+  local pids fields scan_summary missing vanished pid info scan_rc parse_rc nul attempt
   for attempt in 1 2; do
     (( $(clock_now) < command_limit )) && [[ ! -e ${abort_file:-} ]] ||
       { home_proof_failed "$label" open-file-deadline-or-abort 3; return; }
     pids=$(print -r -- "$scope" | awk 'NF {printf "%s%s", sep,$1; sep=","}') || return
     [[ $pids =~ '^[1-9][0-9]*(,[1-9][0-9]*)*$' ]] || { home_proof_failed "$label" open-file-scope 3; return; }
-    scan_rc=0 parse_rc=0
+    scan_rc=0 parse_rc=0 nul=0
     fields=$(host_command /usr/sbin/lsof -a -p "$pids" -Fpatn 2>&1) || scan_rc=$?
-    scan_summary=$(print -r -- "$fields" | awk -v pids="$pids" -v x="$root/profile/" -v y="${root#/private}/profile/" -v h="$home/" '
+    # BSD awk drops the rest of a line at a NUL. Preserve its control-character class.
+    if [[ $fields == *$'\0'* ]]; then nul=1; fields=${fields//$'\0'/$'\001'}; fi
+    scan_summary=$(print -r -- "$fields" | awk -v pids="$pids" -v x="$root/profile/" -v y="${root#/private}/profile/" -v h="$home/" -v nul="$nul" '
       function malformed(reason) {if(!bad) bad=reason}
       function descriptor_kind(value) {
         if(value ~ /^[0-9]+$/) return "numeric"
@@ -537,13 +539,24 @@ home_open_files() {
         if(value=="mem" || value=="mmap") return "mapping"
         return "other"
       }
-      function type_label(value) {
+      function type_label(value,    size, token, lead, trail, suffix) {
         if(value=="") return "missing"
-        if(value ~ /^(ATALK|BLK|CHAN|CHR|DIR|FIFO|FSEVENTS|IPv4|IPv6|KQUEUE|LINK|NEXUS|PIPE|PSXSEM|PSXSHM|REG|ndrv|rte|sock|systm|unix|vsock|vsockp)$/) return value
-        # The installed formatter uses %4d or *%03d for an unrecognized numeric type.
-        if(length(value)<=4 && value ~ /^ *[0-9]+$/) return "numeric-" (value+0)
-        if(value ~ /^\*[0-9][0-9][0-9]$/) return "numeric-suffix-" substr(value,2)
-        return "other"
+        size=length(value)
+        if(size>16) return "redacted-long"
+        suffix="@len" size
+        if(value ~ /[\/\\\\]/) return "redacted-path" suffix
+        if(value ~ /[[:cntrl:]]/) return "redacted-control" suffix
+        if(value ~ /^ *[0123456789]+ *$/) {
+          token=value
+          sub(/^ +/,"",token); lead=size-length(token)
+          sub(/ +$/,"",token); trail=size-lead-length(token)
+          if(lead || trail) suffix=suffix "@lead" lead "@trail" trail
+          return token suffix
+        }
+        if(value ~ /^[ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+-]+$/ ||
+           value ~ /^\*[0123456789][0123456789][0123456789]$/ ||
+           value ~ /^\?\?\?$/ || value=="x.25") return value suffix
+        return "redacted-format" suffix
       }
       function note_unnamed(shape) {
         if(!file || noted || !selected[pid]) return
@@ -639,6 +652,7 @@ home_open_files() {
         }
         if(violation) exit 4
         if(diagnostic) exit 6
+        if(nul) malformed("unexpected-nul")
         if(bad) {
           printf ":%s",bad
           if(name_detail) printf "%s,%s,%s",name_detail,after1,after2
