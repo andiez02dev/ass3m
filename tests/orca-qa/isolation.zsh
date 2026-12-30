@@ -873,11 +873,13 @@ startup_gate() {
 
 hide_private() {
   local action_fd
-  local -F left=$(( window_deadline - WINDOW_RESERVE - $(clock_now) ))
+  local -F command_limit=$(( window_deadline - WINDOW_RESERVE )) left
+  (( command_limit <= app_deadline - APP_RESERVE )) || command_limit=$(( app_deadline - APP_RESERVE ))
+  left=$(( command_limit - $(clock_now) ))
   (( left > 0 )) && lock action "$left" action_fd || return 3
   local rc=0
-  if verify_root && process_match "$app_identity"; then
-    bounded "$(( window_deadline - WINDOW_RESERVE - $(clock_now) ))" osascript -l JavaScript -e '
+  if (( $(clock_now) < command_limit )) && verify_root && process_match "$app_identity"; then
+    host_command osascript -l JavaScript -e '
       ObjC.import("AppKit")
       function run([pid, executable]) {
         const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(pid))
@@ -1142,6 +1144,7 @@ start_run() (
     (( now < app_deadline - APP_RESERVE )) || return 124
     if (( ! hidden && now >= window_deadline - WINDOW_RESERVE - 4*LOCK_RESERVE )) && [[ ! -e $E/hidden.time ]]; then
       hide_private || return 125
+      continue
     fi
     tick
   done

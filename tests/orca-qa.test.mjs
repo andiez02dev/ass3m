@@ -567,6 +567,101 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
 })
 }
 
+for (const [mode, total, exitCode, stopping, commandBudget] of [
+  ['overlap', 91, 125, 66, 1],
+  ['non-overlap', 110, 124, 85, 20],
+  ['slow ownership', 91, 125, 66, null],
+  ['contended lock', 91, 125, 66, null],
+]) {
+  test(`S3: visible hide deadline with ${mode}`, { skip: process.platform !== 'darwin' }, async t => {
+    const { dir, sha } = await fixture(t)
+    const evidence = await readyFixture(dir, sha)
+    await writeFile(join(evidence, 'state'), 'prepared\n')
+    await writeFile(join(evidence, 'live-before.txt'), '{"runtime":"live"}\n')
+    const command = `
+      source "$1"
+      mode=$2
+      desktop_preflight() { :; }
+      read_root() { root=$PWD/.flow; }
+      verify_root() { :; }
+      bundle_version() { print "$ORCA_VERSION"; }
+      stopped_status() { :; }
+      stopped_scans() { :; }
+      live_gate() { :; }
+      launch_private() { launcher=51234; }
+      find_app() { print -r -- "51234 $UID Tue Dec 29 10:01:36 2026 fixture-app"; }
+      check_runtime() { :; }
+      prove_home() { :; }
+      port_gate() { :; }
+      cleanup_started() { :; }
+      private_cli() {
+        if [[ $1 == status ]]; then
+          print '{"ok":true,"result":{"app":{"pid":51234},"runtime":{"reachable":true,"state":"ready","appVersion":"1.4.324","runtimeId":"fixture"}}}'
+        else
+          print '{"ok":true}'
+        fi
+      }
+      clock_now() { if [[ -s $E/clock ]]; then cat "$E/clock"; else print 1000; fi; }
+      stamp() { clock_now > "$E/$1.time"; }
+      tick() {
+        if [[ -e $E/hidden.time ]] && (( $(clock_now) < app_deadline - APP_RESERVE )); then
+          printf '%.0f\\n' "$(( app_deadline - APP_RESERVE ))" > "$E/clock"
+        elif (( $(clock_now) < 1065 )); then
+          print 1065 > "$E/clock"
+        fi
+      }
+      lock() {
+        if [[ $1 == action && ! -e $E/hide-lock-budget ]]; then
+          printf '%.0f\\n' "$2" > "$E/hide-lock-budget"
+          if [[ $mode == 'contended lock' ]]; then
+            printf '%.0f\\n' "$(( $(clock_now) + $2 ))" > "$E/clock"
+            return 1
+          fi
+        fi
+      }
+      unlock() { :; }
+      process_list() {
+        if [[ $1 == state ]]; then
+          if [[ $mode == 'slow ownership' ]]; then
+            local left=5
+            [[ -z $command_limit ]] || left=$(( command_limit - $(clock_now) ))
+            if (( left < 5 )); then
+              printf '%.0f\\n' "$(( $(clock_now) + left ))" > "$E/clock"
+              return 124
+            fi
+            printf '%.0f\\n' "$(( $(clock_now) + 5 ))" > "$E/clock"
+          fi
+          print -r -- "S 51234 $supervisor_pid $UID Tue Dec 29 10:01:36 2026 fixture-app"
+        else
+          print -r -- "$supervisor_pid 1 $UID Tue Dec 29 10:01:36 2026 fixture-supervisor"
+        fi
+      }
+      bounded() {
+        [[ $2 == osascript ]] || return 91
+        printf '%.0f\\n' "$1" > "$E/hide-command-budget"
+        if (( $1 < 5 )); then
+          printf '%.0f\\n' "$(( $(clock_now) + $1 ))" > "$E/clock"
+          return 124
+        fi
+        printf '%.0f\\n' "$(( $(clock_now) + 5 ))" > "$E/clock"
+      }
+      qa_main start trial --approval fixture --visible-max 100 --total-max "$3"
+    `
+    const outcome = await exec('/bin/zsh', ['-f', '-c', command, 'qa-test', cli, mode, String(total)],
+      { cwd: dir, timeout: 5000 }).then(() => ({ code: 0 }), error => error)
+    const stoppedAt = Number(await readFile(join(evidence, 'stopping.time'), 'utf8')) - 1000
+    assert.equal(stoppedAt, stopping, `Shutdown started at ${stoppedAt}s (exit ${outcome.code})`)
+    assert.equal(outcome.code, exitCode)
+    assert.equal(Number(await readFile(join(evidence, 'hide-lock-budget'), 'utf8')), mode === 'non-overlap' ? 20 : 1)
+    if (commandBudget === null) {
+      await assert.rejects(lstat(join(evidence, 'hide-command-budget')), { code: 'ENOENT' })
+    } else {
+      assert.equal(Number(await readFile(join(evidence, 'hide-command-budget'), 'utf8')), commandBudget)
+    }
+    assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'clean\n')
+  })
+}
+
 for (const [mode, exitCode, cleanup] of [
   ['busy', 124, 'unresolved'], ['released case', 124, 'clean'], ['startup', 73, 'clean'], ['INT', 130, 'clean'],
   ['TERM', 143, 'clean'], ['HUP', 143, 'clean'], ['restored terminal', 3, 'clean'],
