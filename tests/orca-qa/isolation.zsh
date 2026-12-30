@@ -507,43 +507,75 @@ port_gate() {
   live_gate && port_snapshot "$live_pid" "$(pid_of "$app_identity") ${daemon_pid:-}" "$E/live-before.ports" \
     > "$E/ports-$1.json" 2>> "$E/listeners.log"
 }
+home_proof_failed() {
+  print -r -- "$2 exit=$3" > "$E/terminal-home-$1.failure"
+  return "$3"
+}
 prove_home() {
-  local demo=$1 label=$2 cli=$3 file="$root/tmp/home-$2" job info rows tree shell_pid wanted contents
-  [[ ! -e $file && ! -L $file ]] || return 3
-  "$cli" terminal create --worktree "path:$demo" --command "print -r -- \"HOME=\$HOME PID=\$\$\" > $file" --json |
-    jq -e .ok > "$E/terminal-create-$label.json" || return
+  local demo=$1 label=$2 cli=$3 file="$root/tmp/home-$2" job info rows tree shell_pid wanted contents created
+  [[ ! -e $file && ! -L $file ]] || { home_proof_failed "$label" proof-path-already-exists 3; return; }
+  created=$("$cli" terminal create --worktree "path:$demo" --command "print -r -- \"HOME=\$HOME PID=\$\$\" > $file" --json) ||
+    { home_proof_failed "$label" terminal-create-command "$?"; return; }
+  print -r -- "$created" | jq -e .ok > "$E/terminal-create-$label.json" ||
+    { home_proof_failed "$label" terminal-create-result "$?"; return; }
   local -F until=$(( $(clock_now) + 20 ))
   if [[ -n ${command_limit:-} ]] && (( command_limit < until )); then until=$command_limit; fi
+  # Keep readiness fields only. The response can contain terminal output and private command text.
+  print -r -- "$created" | jq -c --arg target "$demo" '
+    (.result.terminal // .result // {}) | objects |
+    {handlePresent: ((.handle | strings | length > 0) // false),
+     ptyPresent: (if has("ptyId") then .ptyId != null else null end),
+     writable: (if (.writable | type) == "boolean" then .writable else null end),
+     connected: (if (.connected | type) == "boolean" then .connected else null end),
+     worktreeMatches: (if (.worktreePath | type) == "string" then .worktreePath == $target else null end)}
+  ' > "$E/terminal-create-$label-summary.json" 2>/dev/null || :
   until [[ -s $file ]]; do
-    (( $(clock_now) < until )) && [[ ! -e ${abort_file:-} ]] || return 124
+    [[ ! -e ${abort_file:-} ]] || { home_proof_failed "$label" isolation-aborted 124; return; }
+    (( $(clock_now) < until )) || { home_proof_failed "$label" shell-proof-timeout 124; return; }
     tick
   done
-  [[ -f $file && ! -L $file ]] || return 3
+  [[ -f $file && ! -L $file ]] || { home_proof_failed "$label" unsafe-shell-proof-file 3; return; }
   contents=$(<"$file") shell_pid=${contents##* PID=}
-  [[ $contents == "HOME=$root/home PID=$shell_pid" && $shell_pid == <1-> ]] || return 3
-  job=$(service_names) && [[ -n $job && $job != *$'\n'* ]] && info=$(service_info "$job") || return
+  [[ $shell_pid == <1-> && $contents == HOME=*' PID='"$shell_pid" ]] ||
+    { home_proof_failed "$label" malformed-shell-proof 3; return; }
+  [[ $contents == "HOME=$root/home PID=$shell_pid" ]] || { home_proof_failed "$label" shell-home-mismatch 3; return; }
+  job=$(service_names) || { home_proof_failed "$label" terminal-service-scan "$?"; return; }
+  [[ -n $job && $job != *$'\n'* ]] || { home_proof_failed "$label" terminal-service-not-unique 3; return; }
+  info=$(service_info "$job") || { home_proof_failed "$label" private-terminal-service-identity "$?"; return; }
   daemon_pid=$(service_pid "$info")
-  [[ $daemon_pid == <1-> && $daemon_pid != "$shell_pid" ]] || return 3
+  [[ $daemon_pid == <1-> && $daemon_pid != "$shell_pid" ]] || { home_proof_failed "$label" terminal-service-pid 3; return; }
   print -r -- "$info" | awk -v h="$root/home" '
     $1=="HOME" && $2=="=>" && $3==h {home=1}
     $1=="ORCA_DISABLE_MACOS_LOGIN_SHELL" && $2=="=>" && $3=="1" {direct=1}
-    END {exit !(home&&direct)}' || return 3
-  rows=$(process_list) && tree=$(tree_rows "$rows" "$daemon_pid") || return
-  [[ -n $(row_for "$tree" "$shell_pid") && $tree != *'/usr/bin/login'* && $tree != *'orca-tcc-login'* ]] || return 3
+    END {exit !(home&&direct)}' || { home_proof_failed "$label" terminal-service-environment 3; return; }
+  rows=$(process_list) && tree=$(tree_rows "$rows" "$daemon_pid") || { home_proof_failed "$label" process-tree-scan "$?"; return; }
+  [[ -n $(row_for "$tree" "$shell_pid") ]] || { home_proof_failed "$label" shell-not-under-private-service 3; return; }
+  [[ $tree != *'/usr/bin/login'* && $tree != *'orca-tcc-login'* ]] || { home_proof_failed "$label" login-in-private-service-tree 3; return; }
   wanted=$(<"$E/app-identity")
   local -F command_limit=$until
   local pids home
   pids=$(tree_rows "$rows" "$(pid_of "$wanted") $daemon_pid" | awk 'NR==1{printf "%s",$1;next}{printf ",%s",$1}') &&
-    home=$(real_home) || return
-  [[ -n $pids ]] || return 3
+    home=$(real_home) || { home_proof_failed "$label" open-file-scope "$?"; return; }
+  [[ -n $pids ]] || { home_proof_failed "$label" open-file-scope-empty 3; return; }
   host_command /usr/sbin/lsof -a -p "$pids" -Fpan | awk -v x="$root/profile/" -v y="${root#/private}/profile/" -v h="$home/" '
     /^a/ {access=substr($0,2)}
     /^n/ {name=substr($0,2); if(index(name,x)==1 || index(name,y)==1) profile=1;
           if(index(name,h)==1 && (access=="w" || access=="u")) violation=1}
-    END {exit (violation || !profile)}' || return 3
-  "$cli" terminal list --json > "$E/terminal-list-$label.json" &&
-    jq -e '.ok and all(.result.terminals[]; .writable != true or .ptyId != null)' "$E/terminal-list-$label.json" >/dev/null &&
-    print -r -- "$contents (private service PID $daemon_pid)" > "$E/terminal-home-$label.txt"
+    END {if (violation) exit 4; if (!profile) exit 5}'
+  local -a scan_status=("${pipestatus[@]}")
+  if (( scan_status[1] )); then
+    home_proof_failed "$label" "open-file-scan lsof=$scan_status[1]" 3; return
+  fi
+  case $scan_status[2] in
+    0) ;;
+    4) home_proof_failed "$label" real-home-writable-file 3; return ;;
+    5) home_proof_failed "$label" private-profile-not-open 3; return ;;
+    *) home_proof_failed "$label" "open-file-parser awk=$scan_status[2]" 3; return ;;
+  esac
+  "$cli" terminal list --json > "$E/terminal-list-$label.json" || { home_proof_failed "$label" terminal-list-command "$?"; return; }
+  jq -e '.ok and all(.result.terminals[]; .writable != true or .ptyId != null)' "$E/terminal-list-$label.json" >/dev/null ||
+    { home_proof_failed "$label" terminal-list-result "$?"; return; }
+  print -r -- "$contents (private service PID $daemon_pid)" > "$E/terminal-home-$label.txt"
 }
 
 launch_private() {

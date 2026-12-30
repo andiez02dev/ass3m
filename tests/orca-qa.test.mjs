@@ -177,7 +177,10 @@ test('S2: waits for Settings, sends one Off click and reads back the changed val
   assert.equal(await readFile(join(evidence, 'delivered'), 'utf8'), 'sent\n')
 })
 
-for (const outcome of ['rollback', 'duplicate Setup', 'wrong hash', 'wrong source', 'wrong panel']) {
+for (const outcome of [
+  'rollback', 'duplicate Setup', 'wrong hash', 'wrong source', 'wrong panel',
+  'wrong HOME', 'shell outside service', 'profile not open', 'writable tab without PTY',
+]) {
 test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t => {
   const { dir, sha } = await fixture(t)
   const evidence = await readyFixture(dir, sha)
@@ -205,19 +208,41 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
     read_root() { root=$PWD/.flow/root; }
     verify_root() { return 0; }
     process_match() { return 0; }
-    process_list() { print -rl '123 1 501 Tue Dec 29 10:01:36 2026 app' '124 1 501 Tue Dec 29 10:01:36 2026 service' '125 124 501 Tue Dec 29 10:01:36 2026 terminal'; }
+    process_list() {
+      local parent=124
+      [[ $fixture_outcome != 'shell outside service' ]] || parent=1
+      print -rl '123 1 501 Tue Dec 29 10:01:36 2026 app' '124 1 501 Tue Dec 29 10:01:36 2026 service' "125 $parent 501 Tue Dec 29 10:01:36 2026 terminal"
+    }
     service_names() { print fixture; }
     service_info() { print -rl 'pid = 124' "HOME => $root/home" 'ORCA_DISABLE_MACOS_LOGIN_SHELL => 1'; }
     port_gate() { return 0; }
     host_command() {
-      if [[ $1 == /usr/sbin/lsof ]]; then print -rl p123 ar "n$root/profile/.fixture"; else "$@"; fi
+      if [[ $1 == /usr/sbin/lsof ]]; then
+        local path_to_file=$root/profile/.fixture
+        [[ $fixture_outcome != 'profile not open' ]] || path_to_file=$root/demo/README.md
+        print -rl p123 ar "n$path_to_file"
+      else
+        "$@"
+      fi
     }
     private_cli() {
       local v h verb=$2 preview_path grant
+      [[ $1 != plugin ]] || : > "$E/plugin-touched"
       case "$1:$verb" in
         status:*) print '{"ok":true,"result":{"app":{"running":true,"pid":123},"runtime":{"reachable":true,"state":"ready","appVersion":"1.4.324","runtimeId":"fixture"}}}' ;;
-        terminal:create) mkdir -p "$root/tmp"; print "HOME=$root/home PID=125" > "$root/tmp/home-worktree"; print '{"ok":true}' ;;
-        terminal:list) print '{"ok":true,"result":{"terminals":[{"writable":true,"ptyId":"fresh"}]}}' ;;
+        terminal:create)
+          [[ $3 == --worktree && $4 == "path:$root/demo-t1" && $5 == --command ]] || return 97
+          local shell_home=$root/home
+          [[ $fixture_outcome != 'wrong HOME' ]] || shell_home=$root/unexpected-home
+          mkdir -p "$root/tmp"
+          print "HOME=$shell_home PID=125" > "$root/tmp/home-worktree"
+          print '{"ok":true,"result":{"terminal":{"handle":"term_fixture","ptyId":null,"writable":false,"connected":false,"preview":"private-output-must-not-be-saved"}}}' ;;
+        terminal:list)
+          if [[ $fixture_outcome == 'writable tab without PTY' ]]; then
+            print '{"ok":true,"result":{"terminals":[{"handle":"term_fixture","writable":true,"ptyId":null}]}}'
+          else
+            print '{"ok":true,"result":{"terminals":[{"writable":true,"ptyId":"fresh"}]}}'
+          fi ;;
         plugin:inspect)
           v=$(<"$3/mergecraft/VERSION")
           h=$OLD_HASH; [[ $v == 0.6.0 ]] || h='${hash}'
@@ -295,6 +320,25 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
     assert.match(await readFile(join(evidence, 'upgrade.result'), 'utf8'), /^PASS\n/)
     assert.match(await readFile(join(evidence, 'rollback.result'), 'utf8'), /^PASS\n/)
     assert.equal(await readFile(join(evidence, 'after.files'), 'utf8'), await readFile(join(evidence, 'rollback.files'), 'utf8'))
+  } else if (['wrong HOME', 'shell outside service', 'profile not open', 'writable tab without PTY'].includes(outcome)) {
+    await assert.rejects(result, error => error.code === 3 && !error.killed)
+    assert.equal(await readFile(join(evidence, 'terminal-create-worktree.json'), 'utf8'), 'true\n')
+    assert.deepEqual(JSON.parse(await readFile(join(evidence, 'terminal-create-worktree-summary.json'), 'utf8')),
+      { handlePresent: true, ptyPresent: false, writable: false, connected: false, worktreeMatches: null })
+    const failure = await readFile(join(evidence, 'terminal-home-worktree.failure'), 'utf8')
+    assert.match(failure, {
+      'wrong HOME': /^shell-home-mismatch exit=3$/m,
+      'shell outside service': /^shell-not-under-private-service exit=3$/m,
+      'profile not open': /^private-profile-not-open exit=3$/m,
+      'writable tab without PTY': /^terminal-list-result exit=1$/m,
+    }[outcome])
+    for (const name of ['terminal-home-worktree.txt', 'plugin-touched']) {
+      await assert.rejects(lstat(join(evidence, name)), { code: 'ENOENT' })
+    }
+    if (outcome !== 'writable tab without PTY') {
+      await assert.rejects(lstat(join(evidence, 'terminal-list-worktree.json')), { code: 'ENOENT' })
+    }
+    assert.match(await readFile(join(evidence, 'setup.result'), 'utf8'), /^BLOCKED\n/)
   } else if (outcome === 'duplicate Setup') {
     await assert.rejects(result, error => error.code === 3 && !error.killed)
     await assert.rejects(readFile(join(evidence, 'installer-clicks')), { code: 'ENOENT' })
