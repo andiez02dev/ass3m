@@ -527,7 +527,7 @@ home_open_files() {
     pids=$(print -r -- "$scope" | awk 'NF {printf "%s%s", sep,$1; sep=","}') || return
     [[ $pids =~ '^[1-9][0-9]*(,[1-9][0-9]*)*$' ]] || { home_proof_failed "$label" open-file-scope 3; return; }
     scan_rc=0 parse_rc=0
-    fields=$(host_command /usr/sbin/lsof -a -p "$pids" -Fpan 2>&1) || scan_rc=$?
+    fields=$(host_command /usr/sbin/lsof -a -p "$pids" -Fpatn 2>&1) || scan_rc=$?
     scan_summary=$(print -r -- "$fields" | awk -v pids="$pids" -v x="$root/profile/" -v y="${root#/private}/profile/" -v h="$home/" '
       function malformed(reason) {if(!bad) bad=reason}
       function descriptor_kind(value) {
@@ -545,7 +545,7 @@ home_open_files() {
       {
         before=prior; prior=tag
         tag=substr($0,1,1)
-        if(tag !~ /^[pfan]$/) tag=NF ? "other" : "blank"
+        if(tag !~ /^[pfatn]$/) tag=NF ? "other" : "blank"
         if(name_detail && NR==rejected+1) after1=tag
         if(name_detail && NR==rejected+2) after2=tag
       }
@@ -554,13 +554,20 @@ home_open_files() {
         pid=substr($0,2)
         if(!selected[pid]) malformed("unselected-pid")
         else if(seen[pid]++) malformed("duplicate-pid")
-        file=name=0; descriptor="none"; next
+        file=name=0; descriptor="none"; type=""; next
       }
       /^f./ && !/^fNOFD$/ && pid {
         if(file && !name) malformed("missing-file-name")
-        file=1; name=0; access=""; descriptor=descriptor_kind(substr($0,2)); next
+        file=1; name=0; access=type=""; descriptor=descriptor_kind(substr($0,2)); next
       }
       /^a[rwu ]$/ && file && !name && access=="" {access=substr($0,2); next}
+      /^t[[:alnum:]_+-]+$/ && file && !name && access!="" && type=="" {type=substr($0,2); next}
+      /^t/ {malformed("type-field-out-of-order-or-repeated"); next}
+      # macOS can emit a tag-only name for an anonymous pipe during descriptor churn.
+      /^n$/ && file && !name && descriptor=="numeric" && access==" " && type=="PIPE" {
+        name=1
+        next
+      }
       /^n./ && file && !name && access!="" {
         name=1; covered[pid]=1; path=substr($0,2)
         if(index(path,x)==1 || index(path,y)==1) profile=1
@@ -584,9 +591,10 @@ home_open_files() {
           predicate=!file ? "no-descriptor" : name ? "name-already-set" : access=="" ? "no-access" : "empty-name"
           size_class=!size ? "zero" : size<=8 ? "short" : size<=64 ? "medium" : "long"
           shape=!size ? "empty" : payload ~ /^[[:space:]]+$/ ? "whitespace" : substr(payload,1,1)=="/" ? "absolute" : "other"
-          name_detail=sprintf(" predicate=%s name-length=%s name-shape=%s control=%s process=%s descriptor=%s access=%s name-set=%d tags=%s,%s,n",
+          type_note=type=="" ? "missing" : type ~ /^(PIPE|REG|DIR|CHR|BLK|FIFO|KQUEUE|PSXSEM|PSXSHM|unix|IPv[46]|rte|systm)$/ ? type : "other"
+          name_detail=sprintf(" predicate=%s name-length=%s name-shape=%s control=%s process=%s descriptor=%s access=%s name-set=%d type=%s tags=%s,%s,n",
             predicate,size_class,shape,payload ~ /[[:cntrl:]]/ ? "yes" : "no",
-            !pid ? "none" : selected[pid] ? "selected" : "unselected",file ? descriptor : "none",modes[access],name,before,prior)
+            !pid ? "none" : selected[pid] ? "selected" : "unselected",file ? descriptor : "none",modes[access],name,type_note,before,prior)
           rejected=NR
         }
         if(file && !name && access=="") malformed("name-without-access")

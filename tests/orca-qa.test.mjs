@@ -184,6 +184,8 @@ for (const outcome of [
   'lsof partial row', 'lsof missed lead', 'lsof forbidden write', 'lsof incomplete retry', 'lsof deadline',
   'lsof replaced after retry',
   'lsof empty name', 'lsof name before descriptor', 'lsof repeated name',
+  'lsof pipe', 'lsof pipe only', 'lsof pipe duplicate type', 'lsof pipe missing type', 'lsof pipe stale type', 'lsof pipe wrong access',
+  'lsof empty regular file', 'lsof empty unknown type',
 ]) {
 test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t => {
   const { dir, sha } = await fixture(t)
@@ -254,8 +256,25 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
           [[ $fixture_outcome != 'lsof diagnostic' ]] || print -ru2 -- 'lsof: resource error with private filename'
           [[ $fixture_outcome != 'lsof partial row' ]] || { print -rl p123 f3 ar "n$path_to_file" p124 f3; return 1; }
           if [[ $fixture_outcome == 'lsof forbidden write' ]]; then
-            print -rl p123 f3 au "n$root/outside-home/private-name"
+            print -rl p123 f3 au tREG "n$root/outside-home/private-name"
             return 1
+          fi
+          if [[ $fixture_outcome == ('lsof pipe'*|'lsof empty regular file'|'lsof empty unknown type') ]]; then
+            print -rl p123 f3 ar tREG "n$path_to_file" p124
+            [[ $fixture_outcome != 'lsof pipe stale type' ]] || print -rl f3 'a ' tPIPE nfixture
+            print f4
+            if [[ $fixture_outcome == 'lsof pipe wrong access' ]]; then print au; else print 'a '; fi
+            case $fixture_outcome in
+              'lsof pipe missing type'|'lsof pipe stale type') ;;
+              'lsof empty regular file') print tREG ;;
+              'lsof empty unknown type') print tPrivateTypeMarker ;;
+              'lsof pipe duplicate type') print -rl tREG tPIPE ;;
+              *) print tPIPE ;;
+            esac
+            print n
+            [[ $fixture_outcome == 'lsof pipe only' ]] || print -rl f5 ar tREG nfixture
+            print -rl p125 f5 ar tREG nfixture p126 f6 ar tREG nfixture
+            return 0
           fi
           if [[ $fixture_outcome == 'lsof '*name* ]]; then
             print -rl p123 f3 ar "n$path_to_file" p124
@@ -367,7 +386,7 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
     qa_main "$@"
   `
   const result = exec('zsh', ['-f', '-c', command, 'qa-test', cli, outcome, 'run', 'trial', 'rollback'], { cwd: dir, timeout: 20000 })
-  if (outcome === 'rollback' || outcome === 'lsof transient') {
+  if (['rollback', 'lsof transient', 'lsof pipe'].includes(outcome)) {
     await result
     assert.equal(await readFile(join(evidence, 'installer-clicks'), 'utf8'), '4\n5\n')
     assert.equal(await readFile(join(evidence, 'stale-update-seen'), 'utf8'), '')
@@ -397,11 +416,19 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
       'lsof incomplete retry': /open-file-scan-incomplete/,
       'lsof deadline': /open-file-deadline-or-abort/,
       'lsof replaced after retry': /open-file-retry-scope-changed/,
-      'lsof empty name': /predicate=empty-name name-length=zero name-shape=empty control=no process=selected descriptor=cwd access=unknown name-set=0 tags=f,a,n,f,a/,
-      'lsof name before descriptor': /predicate=no-descriptor name-length=medium name-shape=other control=no process=selected descriptor=none access=read name-set=0 tags=n,p,n,f,a/,
-      'lsof repeated name': /predicate=name-already-set name-length=medium name-shape=other control=no process=selected descriptor=numeric access=read name-set=1 tags=a,n,n,f,a/,
+      'lsof empty name': /predicate=empty-name name-length=zero name-shape=empty control=no process=selected descriptor=cwd access=unknown name-set=0 type=missing tags=f,a,n,f,a/,
+      'lsof name before descriptor': /predicate=no-descriptor name-length=medium name-shape=other control=no process=selected descriptor=none access=read name-set=0 type=missing tags=n,p,n,f,a/,
+      'lsof repeated name': /predicate=name-already-set name-length=medium name-shape=other control=no process=selected descriptor=numeric access=read name-set=1 type=missing tags=a,n,n,f,a/,
+      'lsof pipe only': /reason=pid-without-complete-file/,
+      'lsof pipe duplicate type': /reason=type-field-out-of-order-or-repeated/,
+      'lsof pipe missing type': /predicate=empty-name .*descriptor=numeric access=unknown .*type=missing/,
+      'lsof pipe stale type': /predicate=empty-name .*descriptor=numeric access=unknown .*type=missing/,
+      'lsof pipe wrong access': /predicate=empty-name .*descriptor=numeric access=read-write .*type=PIPE/,
+      'lsof empty regular file': /predicate=empty-name .*descriptor=numeric access=unknown .*type=REG/,
+      'lsof empty unknown type': /predicate=empty-name .*descriptor=numeric access=unknown .*type=other/,
     }[outcome]
     assert.match(failure, problem)
+    assert.doesNotMatch(failure, /PrivateTypeMarker/)
     if (outcome.includes('name')) {
       assert.doesNotMatch(failure, /private-file-name|nfixture/)
       assert.match(await readFile(join(evidence, 'terminal-open-files-worktree.txt'), 'utf8'),
@@ -445,7 +472,7 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
 for (const [mode, exitCode, cleanup] of [
   ['busy', 124, 'unresolved'], ['released case', 124, 'clean'], ['startup', 73, 'clean'], ['INT', 130, 'clean'],
   ['TERM', 143, 'clean'], ['HUP', 143, 'clean'], ['restored terminal', 3, 'clean'],
-  ['malformed open-file scan', 3, 'clean'],
+  ['malformed open-file scan', 3, 'clean'], ['anonymous pipe open-file scan', 73, 'clean'],
   ['hide-failure', 125, 'clean'], ['hide-unreadable', 125, 'unresolved'],
   ['private window', 3, 'clean'], ['window during terminal wait', 3, 'clean'], ['window check failure', 3, 'clean'], ['window check unavailable', 3, 'clean'],
 ]) {
@@ -485,7 +512,10 @@ exit 1
     bundle_version() { print 1.4.324; }
     live_gate() { return 0; }
     live_record() { cp "$E/live-before.txt" "$E/live-after.txt"; }
-    port_gate() { return 0; }
+    port_gate() {
+      [[ $fixture_mode != 'anonymous pipe open-file scan' ]] || return 73
+      return 0
+    }
     launch_private() {
       (exec /bin/zsh -fc 'zmodload zsh/zselect
         if [[ $1 == hide-* ]]; then trap "" TERM; else trap "exit 0" TERM; fi
@@ -505,7 +535,7 @@ exit 1
       print "$state$supervisor_pid 1 $UID Tue Dec 29 10:01:36 2026 fixture-supervisor"
       if [[ -n $launcher ]] && kill -0 "$launcher" 2>/dev/null; then
         print "$state$launcher $supervisor_pid $UID Tue Dec 29 10:01:36 2026 fixture-app"
-        if [[ $fixture_mode == 'malformed open-file scan' ]]; then
+        if [[ $fixture_mode == *' open-file scan' ]]; then
           print "$state""61233 $launcher $UID Tue Dec 29 10:01:36 2026 fixture-service"
           print "$state""61234 61233 $UID Tue Dec 29 10:01:36 2026 fixture-shell"
         fi
@@ -515,8 +545,13 @@ exit 1
       return 0
     }
     host_command() {
-      if [[ $fixture_mode == 'malformed open-file scan' && $1 == /usr/sbin/lsof ]]; then
-        print -rl "p$launcher" f3 ar "n$root/profile/proof" p61233 f4 ar 'nfixture' p61234 f5 ar 'nfixture' fcwd 'nprivate-file-name'
+      if [[ $fixture_mode == *' open-file scan' && $1 == /usr/sbin/lsof ]]; then
+        print -rl "p$launcher" f3 ar "n$root/profile/proof" p61233 f4 ar 'nfixture' p61234 f5 ar 'nfixture'
+        if [[ $fixture_mode == 'malformed open-file scan' ]]; then
+          print -rl fcwd 'nprivate-file-name'
+        else
+          print -rl f6 'a ' tPIPE n
+        fi
       else
         "$@"
       fi
@@ -529,12 +564,13 @@ exit 1
           mkdir -p "$root/tmp"
           print "HOME=$root/home PID=61234" > "$root/tmp/home-startup"
           print '{"ok":true}' ;;
+        terminal:list) print '{"ok":true,"result":{"terminals":[]}}' ;;
         *) print '{"ok":true}' ;;
       esac
     }
     functions[fixture_startup_gate]=$functions[startup_gate]
     startup_gate() {
-      if [[ $fixture_mode == ('restored terminal'|'window during terminal wait'|'malformed open-file scan') ]]; then fixture_startup_gate; return; fi
+      if [[ $fixture_mode == ('restored terminal'|'window during terminal wait'|*' open-file scan') ]]; then fixture_startup_gate; return; fi
       app_identity=$(row_identity "$(row_for "$(process_list)" "$launcher")")
       runtime_id=fixture
       case $fixture_mode in
@@ -548,7 +584,7 @@ exit 1
       esac
     }
     service_names() {
-      if [[ $fixture_mode == 'malformed open-file scan' && ! -e $E/stopping.time ]]; then print fixture; return; fi
+      if [[ $fixture_mode == *' open-file scan' && ! -e $E/stopping.time ]]; then print fixture; return; fi
       [[ $fixture_mode != 'restored terminal' || ! -s $E/terminal-create-startup.json || -e $E/stopping.time ]] || print fixture
     }
     service_info() { print -rl 'pid = 61233' "HOME => $root/home" 'ORCA_DISABLE_MACOS_LOGIN_SHELL => 1'; }
@@ -628,10 +664,15 @@ exit 1
   }
   if (mode === 'malformed open-file scan') {
     assert.match(await readFile(join(evidence, 'terminal-home-startup.failure'), 'utf8'),
-      /^open-file-scan-malformed reason=name-without-access predicate=no-access name-length=medium name-shape=other control=no process=selected descriptor=cwd access=unset name-set=0 tags=n,f,n,end,end exit=3$/m)
+      /^open-file-scan-malformed reason=name-without-access predicate=no-access name-length=medium name-shape=other control=no process=selected descriptor=cwd access=unset name-set=0 type=missing tags=n,f,n,end,end exit=3$/m)
     const scan = await readFile(join(evidence, 'terminal-open-files-startup.txt'), 'utf8')
     assert.match(scan, /^attempt=1 lsof=0 parser=7 selected=\d+(?:,\d+){2} missing=none\n$/)
     await assert.rejects(lstat(join(evidence, 'terminal-list-startup.json')), { code: 'ENOENT' })
+  }
+  if (mode === 'anonymous pipe open-file scan') {
+    assert.match(await readFile(join(evidence, 'terminal-home-startup.txt'), 'utf8'), /private service PID 61233/)
+    assert.match(await readFile(join(evidence, 'terminal-open-files-startup.txt'), 'utf8'),
+      /^attempt=1 lsof=0 parser=0 selected=\d+(?:,\d+){2} missing=none\n$/)
   }
   if (mode === 'released case') assert.ok(await lstat(join(evidence, 'released-case')))
   if (mode === 'TERM') {
