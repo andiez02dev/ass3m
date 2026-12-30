@@ -379,7 +379,7 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
       'lsof replaced': /open-file-uninspected-pid pid=126/,
       'lsof diagnostic': /open-file-scan-diagnostic/,
       'lsof empty': /open-file-scan lsof=1/,
-      'lsof partial row': /open-file-scan-malformed/,
+      'lsof partial row': /^open-file-scan-malformed reason=missing-file-name exit=3$/m,
       'lsof missed lead': /open-file-uninspected-pid pid=123/,
       'lsof forbidden write': /real-home-writable-file/,
       'lsof incomplete retry': /open-file-scan-incomplete/,
@@ -425,6 +425,7 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
 for (const [mode, exitCode, cleanup] of [
   ['busy', 124, 'unresolved'], ['released case', 124, 'clean'], ['startup', 73, 'clean'], ['INT', 130, 'clean'],
   ['TERM', 143, 'clean'], ['HUP', 143, 'clean'], ['restored terminal', 3, 'clean'],
+  ['malformed open-file scan', 3, 'clean'],
   ['hide-failure', 125, 'clean'], ['hide-unreadable', 125, 'unresolved'],
   ['private window', 3, 'clean'], ['window during terminal wait', 3, 'clean'], ['window check failure', 3, 'clean'], ['window check unavailable', 3, 'clean'],
 ]) {
@@ -484,12 +485,22 @@ exit 1
       print "$state$supervisor_pid 1 $UID Tue Dec 29 10:01:36 2026 fixture-supervisor"
       if [[ -n $launcher ]] && kill -0 "$launcher" 2>/dev/null; then
         print "$state$launcher $supervisor_pid $UID Tue Dec 29 10:01:36 2026 fixture-app"
+        if [[ $fixture_mode == 'malformed open-file scan' ]]; then
+          print "$state""61233 $launcher $UID Tue Dec 29 10:01:36 2026 fixture-service"
+          print "$state""61234 61233 $UID Tue Dec 29 10:01:36 2026 fixture-shell"
+        fi
       elif [[ -n $launcher && ! -e $E/app-exit-observed ]]; then
         clock_now > "$E/app-exit-observed"
       fi
       return 0
     }
-    host_command() { "$@"; }
+    host_command() {
+      if [[ $fixture_mode == 'malformed open-file scan' && $1 == /usr/sbin/lsof ]]; then
+        print -rl "p$launcher" f3 ar "n$root/profile/proof" p61233 f4 ar 'nfixture' p61234 f5 ar 'nfixture' fcwd 'nprivate-file-name'
+      else
+        "$@"
+      fi
+    }
     private_cli() {
       case "$1:$2" in
         status:*) printf '{"ok":true,"result":{"app":{"running":true,"pid":%s},"runtime":{"reachable":true,"state":"ready","appVersion":"1.4.324","runtimeId":"fixture"}}}\n' "$launcher" ;;
@@ -503,7 +514,7 @@ exit 1
     }
     functions[fixture_startup_gate]=$functions[startup_gate]
     startup_gate() {
-      if [[ $fixture_mode == ('restored terminal'|'window during terminal wait') ]]; then fixture_startup_gate; return; fi
+      if [[ $fixture_mode == ('restored terminal'|'window during terminal wait'|'malformed open-file scan') ]]; then fixture_startup_gate; return; fi
       app_identity=$(row_identity "$(row_for "$(process_list)" "$launcher")")
       runtime_id=fixture
       case $fixture_mode in
@@ -517,9 +528,10 @@ exit 1
       esac
     }
     service_names() {
+      if [[ $fixture_mode == 'malformed open-file scan' && ! -e $E/stopping.time ]]; then print fixture; return; fi
       [[ $fixture_mode != 'restored terminal' || ! -s $E/terminal-create-startup.json || -e $E/stopping.time ]] || print fixture
     }
-    service_info() { print -rl 'pid = 61234' "HOME => $root/home" 'ORCA_DISABLE_MACOS_LOGIN_SHELL => 1'; }
+    service_info() { print -rl 'pid = 61233' "HOME => $root/home" 'ORCA_DISABLE_MACOS_LOGIN_SHELL => 1'; }
     stop_services() { return 0; }
     clear_registrations() { return 0; }
     remove_root() { print removed > "$E/removed"; }
@@ -593,6 +605,13 @@ exit 1
   if (mode === 'restored terminal') {
     assert.ok((await lstat(join(evidence, 'terminal-create-startup.json'))).size)
     await assert.rejects(lstat(join(evidence, 'terminal-home-startup.txt')), { code: 'ENOENT' })
+  }
+  if (mode === 'malformed open-file scan') {
+    assert.match(await readFile(join(evidence, 'terminal-home-startup.failure'), 'utf8'),
+      /^open-file-scan-malformed reason=name-without-access exit=3$/m)
+    const scan = await readFile(join(evidence, 'terminal-open-files-startup.txt'), 'utf8')
+    assert.match(scan, /^attempt=1 lsof=0 parser=7 selected=\d+(?:,\d+){2} missing=none\n$/)
+    await assert.rejects(lstat(join(evidence, 'terminal-list-startup.json')), { code: 'ENOENT' })
   }
   if (mode === 'released case') assert.ok(await lstat(join(evidence, 'released-case')))
   if (mode === 'TERM') {

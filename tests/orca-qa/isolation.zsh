@@ -520,7 +520,7 @@ home_open_files() {
     { home_proof_failed "$label" open-file-service-identity 3; return; }
   scope=$(tree_rows "$rows" "$app_pid $daemon_pid" | sort -n) || return
   stable="$app_pid $daemon_pid $shell_pid"
-  local pids fields missing vanished pid info scan_rc parse_rc attempt
+  local pids fields scan_summary missing vanished pid info scan_rc parse_rc attempt
   for attempt in 1 2; do
     (( $(clock_now) < command_limit )) && [[ ! -e ${abort_file:-} ]] ||
       { home_proof_failed "$label" open-file-deadline-or-abort 3; return; }
@@ -528,15 +528,18 @@ home_open_files() {
     [[ $pids =~ '^[1-9][0-9]*(,[1-9][0-9]*)*$' ]] || { home_proof_failed "$label" open-file-scope 3; return; }
     scan_rc=0 parse_rc=0
     fields=$(host_command /usr/sbin/lsof -a -p "$pids" -Fpan 2>&1) || scan_rc=$?
-    missing=$(print -r -- "$fields" | awk -v pids="$pids" -v x="$root/profile/" -v y="${root#/private}/profile/" -v h="$home/" '
+    scan_summary=$(print -r -- "$fields" | awk -v pids="$pids" -v x="$root/profile/" -v y="${root#/private}/profile/" -v h="$home/" '
+      function malformed(reason) {if(!bad) bad=reason}
       BEGIN {count=split(pids, requested, ","); for(i=1;i<=count;i++) selected[requested[i]]=1}
       /^p[0-9]+$/ {
-        if(file && !name) bad=1
-        pid=substr($0,2); if(!selected[pid] || seen[pid]++) bad=1
+        if(file && !name) malformed("missing-file-name")
+        pid=substr($0,2)
+        if(!selected[pid]) malformed("unselected-pid")
+        else if(seen[pid]++) malformed("duplicate-pid")
         file=name=0; next
       }
       /^f./ && !/^fNOFD$/ && pid {
-        if(file && !name) bad=1
+        if(file && !name) malformed("missing-file-name")
         file=1; name=0; access=""; next
       }
       /^a[rwu ]$/ && file && !name && access=="" {access=substr($0,2); next}
@@ -547,22 +550,38 @@ home_open_files() {
         next
       }
       /^lsof:|^Traceback / {diagnostic=1; next}
-      NF {bad=1}
+      /^p/ {malformed("invalid-pid-field"); next}
+      /^fNOFD$/ {malformed("unavailable-descriptors"); next}
+      /^f/ {malformed("descriptor-field-out-of-order-or-empty"); next}
+      /^a/ {
+        if($0=="a-") malformed("access-mode-unknown-with-lock")
+        else if($0 !~ /^a[rwu ]$/) malformed("invalid-access-mode")
+        else malformed("access-field-out-of-order-or-repeated")
+        next
+      }
+      /^n/ {
+        if(file && !name && access=="") malformed("name-without-access")
+        else malformed("name-field-out-of-order-or-empty")
+        next
+      }
+      NF {malformed("unexpected-field")}
       END {
+        if(file && !name) malformed("missing-file-name")
         for(i=1;i<=count;i++) {
-          pid=requested[i]; if(seen[pid] && !covered[pid]) bad=1
+          pid=requested[i]; if(seen[pid] && !covered[pid]) malformed("pid-without-complete-file")
           if(!covered[pid]) {printf "%s%s", sep,pid; sep=","}
         }
         if(violation) exit 4
         if(diagnostic) exit 6
-        if(bad || (file && !name)) exit 7
+        if(bad) {printf ":%s",bad; exit 7}
         if(!profile) exit 5
       }') || parse_rc=$?
+    missing=${scan_summary%%:*}
     print -r -- "attempt=$attempt lsof=$scan_rc parser=$parse_rc selected=$pids missing=${missing:-none}" >> "$E/terminal-open-files-$label.txt" || return 3
     case $parse_rc in
       4) home_proof_failed "$label" real-home-writable-file 3; return ;;
       6) home_proof_failed "$label" open-file-scan-diagnostic 3; return ;;
-      7) home_proof_failed "$label" open-file-scan-malformed 3; return ;;
+      7) home_proof_failed "$label" "open-file-scan-malformed reason=${scan_summary#*:}" 3; return ;;
       5) if (( ! scan_rc )); then home_proof_failed "$label" private-profile-not-open 3; return; fi ;;
     esac
     if (( ! scan_rc && ! parse_rc )); then
