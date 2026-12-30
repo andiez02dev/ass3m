@@ -178,7 +178,8 @@ test('S2: waits for Settings, sends one Off click and reads back the changed val
 })
 
 for (const outcome of [
-  'rollback', 'duplicate Setup', 'wrong hash', 'wrong source', 'wrong panel',
+  'rollback', 'baseline task AX replay', 'task view still loading', 'candidate retains legacy heading',
+  'duplicate Setup', 'wrong hash', 'wrong source', 'wrong panel',
   'wrong HOME', 'shell outside service', 'profile not open', 'writable tab without PTY',
   'lsof transient', 'lsof persistent', 'lsof replaced', 'lsof diagnostic', 'lsof empty',
   'lsof partial row', 'lsof missed lead', 'lsof forbidden write', 'lsof incomplete retry', 'lsof deadline',
@@ -387,12 +388,34 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
             tree+=$'\n4 button Set up ASS3M'
             [[ $fixture_outcome != 'duplicate Setup' ]] || tree+=$'\n14 button Set up ASS3M'
           elif [[ ! -s $E/upgrade-open.json ]]; then
-            tree+=$'\n9 ASS3M 0.6.0\n6 button Task demo · Guest checkout demo T1\n7 heading Stages\n8 heading Roles\n10 heading Task · guest-checkout-demo-t1'
+            tree+=$'\n9 text ASS3M 0.6.0\n6 button Task demo · Guest checkout demo T1'
+            if [[ -s $E/before-task-click.json ]]; then
+              if [[ -n $ASS3M_TEST_BASELINE_AX && $fixture_outcome == 'baseline task AX replay' ]]; then
+                jq -e '.result.snapshot.treeText |= sub("^App=com[.]stablyai[.]orca [(]pid [0-9]+[)]"; "App=com.stablyai.orca (pid 123)")' "$ASS3M_TEST_BASELINE_AX"
+                return
+              fi
+              tree+=$'\n10 heading Task · guest-checkout-demo-t1\n595 heading Guest checkout demo T1'
+              if [[ $fixture_outcome != 'task view still loading' || -e $E/first-task-sample ]]; then
+                tree+=$'\n635 heading ROLES\n636 text Tech Lead\n638 text Builder\n640 text QA Tester\n642 text Code Reviewer'
+                tree+=$'\n645 heading STAGES\n656 toggle button Intake Past Plan present plan.md changed just now, Value: 0'
+                tree+=$'\n657 toggle button Plan Past No record yet, Value: 0\n658 toggle button Build Past 0 commits since base, Value: 0'
+                tree+=$'\n659 toggle button Verify Past No record yet, Value: 0\n660 toggle button Review Now No record yet, Value: 1'
+                tree+=$'\n661 toggle button Ship Not yet No record yet, Value: 0'
+              fi
+              : > "$E/first-task-sample"
+            fi
           elif [[ ! -s $E/upgrade-click.json || ! -e $E/stale-update-seen ]]; then
             tree+=$'\n9 ASS3M 0.6.0\n5 button Update ASS3M'
             [[ ! -s $E/upgrade-click.json ]] || : > "$E/stale-update-seen"
           else
-            tree+=$'\n9 ASS3M 0.7.0\n6 button Task demo · Guest checkout demo T1\n7 navigation Workflow Intake Plan Build Verify Review Ship\n8 Select a worktree to see its task\n10 heading Task · guest-checkout-demo-t1'
+            tree+=$'\n9 text ASS3M 0.7.0\n6 button Task demo · Guest checkout demo T1'
+            if [[ -s $E/after-task-click.json ]]; then
+              tree+=$'\n10 heading Task · guest-checkout-demo-t1\n11 heading Guest checkout demo T1\n12 container Workflow'
+              tree+=$'\n13 toggle button Intake Past, Value: 0\n14 toggle button Plan Past, Value: 0\n15 toggle button Build Past, Value: 0'
+              tree+=$'\n16 toggle button Verify Past, Value: 0\n17 toggle button Review Now, Value: 1\n18 toggle button Ship Not yet, Value: 0'
+              [[ $fixture_outcome != 'candidate retains legacy heading' ]] || tree+=$'\n19 heading STAGES'
+            fi
+            [[ ! -s $E/sidebar-open.json ]] || tree+=$'\n22 text Select a worktree to see its task'
           fi
           jq -cn --arg txt "$tree" '{ok:true,result:{snapshot:{treeText:$txt}}}' ;;
         click)
@@ -413,8 +436,9 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
     qa_main "$@"
   `
   const result = exec('zsh', ['-f', '-c', command, 'qa-test', cli, outcome, 'run', 'trial', 'rollback'], { cwd: dir, timeout: 20000 })
-  if (['rollback', 'lsof transient', 'lsof pipe', 'lsof npolicy'].includes(outcome)) {
+  if (['rollback', 'baseline task AX replay', 'task view still loading', 'lsof transient', 'lsof pipe', 'lsof npolicy'].includes(outcome)) {
     await result
+    assert.match(await readFile(join(evidence, 'setup.result'), 'utf8'), /^PASS\n/)
     assert.equal(await readFile(join(evidence, 'installer-clicks'), 'utf8'), '4\n5\n')
     assert.equal(await readFile(join(evidence, 'stale-update-seen'), 'utf8'), '')
     assert.match(await readFile(join(evidence, 'upgrade.result'), 'utf8'), /^PASS\n/)
@@ -426,6 +450,11 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
       assert.ok(scans[0].split(',').includes('126'))
       assert.ok(!scans[1].split(',').includes('126'))
     }
+  } else if (outcome === 'candidate retains legacy heading') {
+    await assert.rejects(result, error => error.code === 1 && !error.killed)
+    assert.match(await readFile(join(evidence, 'setup.result'), 'utf8'), /^PASS\n/)
+    assert.match(await readFile(join(evidence, 'upgrade.result'), 'utf8'), /^FAIL\n/)
+    await assert.rejects(lstat(join(evidence, 'T1-after.png')), { code: 'ENOENT' })
   } else if (outcome.startsWith('lsof ')) {
     await assert.rejects(result, error => error.code === 3 && !error.killed)
     await assert.rejects(lstat(join(evidence, 'plugin-touched')), { code: 'ENOENT' })

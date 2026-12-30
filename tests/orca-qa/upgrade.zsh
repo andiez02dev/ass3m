@@ -62,6 +62,40 @@ wait_text() {
   done
   return 3
 }
+wait_task_view() {
+  local view=$1 file=$2 contents rc
+  while (( $(clock_now) < effect_end )); do
+    contents=$(read_tree "$file") || return 3
+    rc=0
+    print -r -- "$contents" | awk -v view="$view" -v heading="$TASK_HEADING" -v title="heading $TASK_NAME" '
+      $1 ~ /^[0-9]+$/ {
+        sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "")
+        if($0==heading) header++
+        if($0==title) task++
+        if(tolower($0)=="heading stages") legacy_stages=1
+        if(tolower($0)=="heading roles") legacy_roles=1
+        if($0=="container Workflow" || $0=="navigation Workflow") workflow++
+        if($0 ~ /^(toggle )?button (Intake|Plan|Build|Verify|Review|Ship) (Past|Now|Not yet|Unknown|Waits for you)([ ,]|$)/) {
+          sub(/^(toggle )?button /, "")
+          if(!steps[$1]++) step_count++
+        }
+        if($0 ~ /^text (Tech Lead|Builder|QA Tester|Code Reviewer)$/ && !roles[$0]++) role_count++
+      }
+      END {
+        if(header!=1 || task!=1 || step_count!=6) exit 3
+        if(view=="baseline") exit !(legacy_stages && legacy_roles && role_count==4) * 3
+        if(workflow!=1) exit 3
+        if(legacy_stages || legacy_roles) exit 1
+      }' || rc=$?
+    case $rc in
+      0) return 0 ;;
+      1) reason='candidate task retains a legacy heading'; return 1 ;;
+    esac
+    tick
+  done
+  reason="complete $view task view unavailable"
+  return 3
+}
 disable_updates() {
   local -F effect_end=$(( $(clock_now) + WAIT_MAX ))
   local pid contents index off
@@ -206,9 +240,7 @@ case_setup() {
   set_efforts || return 3
   effect_end=$(( $(clock_now) + WAIT_MAX ))
   click_named "Task demo · $TASK_NAME" before-task || return 3
-  local contents
-  contents=$(wait_text "$TASK_HEADING" "$E/task-before-view.json") || return 3
-  tree_has "$contents" "$TASK_NAME" && tree_has "$contents" 'heading Stages' && tree_has "$contents" 'heading Roles' || return 3
+  wait_task_view baseline "$E/task-before-view.json" || return
   shot T1-before --editor "$tracker" && snapshot before || return 3
   print '0.6.0 runtime, seed check, settings, task and before image' > "$E/setup.evidence"
 }
@@ -220,11 +252,7 @@ case_upgrade() {
   wait_installer "$candidate_version" 'Update ASS3M' upgrade || return
   effect_end=$(( $(clock_now) + WAIT_MAX ))
   click_named "Task demo · $TASK_NAME" after-task || return 3
-  local contents stage
-  contents=$(wait_text 'Workflow' "$E/task-after-view.json") || return 3
-  tree_has "$contents" "$TASK_HEADING" && tree_has "$contents" "$TASK_NAME" || return 1
-  for stage in Intake Plan Build Verify Review Ship; do tree_has "$contents" "$stage" || return 1; done
-  if tree_has "$contents" 'heading Stages' || tree_has "$contents" 'heading Roles'; then return 1; fi
+  wait_task_view candidate "$E/task-after-view.json" || return
   shot T1-after --editor "$tracker" && qa_cli plugin open "$KEY" --panel sidebar --json > "$E/sidebar-open.json" &&
     assert_ok "$E/sidebar-open.json" || return 3
   wait_text 'Select a worktree to see its task' "$E/sidebar-view.json" >/dev/null &&
