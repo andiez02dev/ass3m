@@ -530,17 +530,35 @@ home_open_files() {
     fields=$(host_command /usr/sbin/lsof -a -p "$pids" -Fpan 2>&1) || scan_rc=$?
     scan_summary=$(print -r -- "$fields" | awk -v pids="$pids" -v x="$root/profile/" -v y="${root#/private}/profile/" -v h="$home/" '
       function malformed(reason) {if(!bad) bad=reason}
-      BEGIN {count=split(pids, requested, ","); for(i=1;i<=count;i++) selected[requested[i]]=1}
+      function descriptor_kind(value) {
+        if(value ~ /^[0-9]+$/) return "numeric"
+        if(value=="cwd" || value=="rtd") return value
+        if(value=="txt" || value=="ltx") return "text"
+        if(value=="mem" || value=="mmap") return "mapping"
+        return "other"
+      }
+      BEGIN {
+        count=split(pids, requested, ","); for(i=1;i<=count;i++) selected[requested[i]]=1
+        prior=tag="start"; after1=after2="end"
+        modes[""]="unset"; modes["r"]="read"; modes["w"]="write"; modes["u"]="read-write"; modes[" "]="unknown"
+      }
+      {
+        before=prior; prior=tag
+        tag=substr($0,1,1)
+        if(tag !~ /^[pfan]$/) tag=NF ? "other" : "blank"
+        if(name_detail && NR==rejected+1) after1=tag
+        if(name_detail && NR==rejected+2) after2=tag
+      }
       /^p[0-9]+$/ {
         if(file && !name) malformed("missing-file-name")
         pid=substr($0,2)
         if(!selected[pid]) malformed("unselected-pid")
         else if(seen[pid]++) malformed("duplicate-pid")
-        file=name=0; next
+        file=name=0; descriptor="none"; next
       }
       /^f./ && !/^fNOFD$/ && pid {
         if(file && !name) malformed("missing-file-name")
-        file=1; name=0; access=""; next
+        file=1; name=0; access=""; descriptor=descriptor_kind(substr($0,2)); next
       }
       /^a[rwu ]$/ && file && !name && access=="" {access=substr($0,2); next}
       /^n./ && file && !name && access!="" {
@@ -560,6 +578,17 @@ home_open_files() {
         next
       }
       /^n/ {
+        if(!bad) {
+          payload=substr($0,2)
+          size=length(payload)
+          predicate=!file ? "no-descriptor" : name ? "name-already-set" : access=="" ? "no-access" : "empty-name"
+          size_class=!size ? "zero" : size<=8 ? "short" : size<=64 ? "medium" : "long"
+          shape=!size ? "empty" : payload ~ /^[[:space:]]+$/ ? "whitespace" : substr(payload,1,1)=="/" ? "absolute" : "other"
+          name_detail=sprintf(" predicate=%s name-length=%s name-shape=%s control=%s process=%s descriptor=%s access=%s name-set=%d tags=%s,%s,n",
+            predicate,size_class,shape,payload ~ /[[:cntrl:]]/ ? "yes" : "no",
+            !pid ? "none" : selected[pid] ? "selected" : "unselected",file ? descriptor : "none",modes[access],name,before,prior)
+          rejected=NR
+        }
         if(file && !name && access=="") malformed("name-without-access")
         else malformed("name-field-out-of-order-or-empty")
         next
@@ -573,7 +602,11 @@ home_open_files() {
         }
         if(violation) exit 4
         if(diagnostic) exit 6
-        if(bad) {printf ":%s",bad; exit 7}
+        if(bad) {
+          printf ":%s",bad
+          if(name_detail) printf "%s,%s,%s",name_detail,after1,after2
+          exit 7
+        }
         if(!profile) exit 5
       }') || parse_rc=$?
     missing=${scan_summary%%:*}

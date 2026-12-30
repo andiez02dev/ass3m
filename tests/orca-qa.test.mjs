@@ -183,6 +183,7 @@ for (const outcome of [
   'lsof transient', 'lsof persistent', 'lsof replaced', 'lsof diagnostic', 'lsof empty',
   'lsof partial row', 'lsof missed lead', 'lsof forbidden write', 'lsof incomplete retry', 'lsof deadline',
   'lsof replaced after retry',
+  'lsof empty name', 'lsof name before descriptor', 'lsof repeated name',
 ]) {
 test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t => {
   const { dir, sha } = await fixture(t)
@@ -255,6 +256,17 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
           if [[ $fixture_outcome == 'lsof forbidden write' ]]; then
             print -rl p123 f3 au "n$root/outside-home/private-name"
             return 1
+          fi
+          if [[ $fixture_outcome == 'lsof '*name* ]]; then
+            print -rl p123 f3 ar "n$path_to_file" p124
+            [[ $fixture_outcome != 'lsof name before descriptor' ]] || print nprivate-file-name
+            if [[ $fixture_outcome == 'lsof empty name' ]]; then
+              print -rl fcwd 'a ' n
+            elif [[ $fixture_outcome == 'lsof repeated name' ]]; then
+              print -rl f3 ar nfixture nprivate-file-name
+            fi
+            print -rl f4 ar nfixture p125 f5 ar nfixture p126 f6 ar nfixture
+            return 0
           fi
           print -rl p123 f3 ar "n$path_to_file" p124 f3 ar "n$path_to_file" p125 f3 ar "n$path_to_file"
           return 1
@@ -385,8 +397,16 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
       'lsof incomplete retry': /open-file-scan-incomplete/,
       'lsof deadline': /open-file-deadline-or-abort/,
       'lsof replaced after retry': /open-file-retry-scope-changed/,
+      'lsof empty name': /predicate=empty-name name-length=zero name-shape=empty control=no process=selected descriptor=cwd access=unknown name-set=0 tags=f,a,n,f,a/,
+      'lsof name before descriptor': /predicate=no-descriptor name-length=medium name-shape=other control=no process=selected descriptor=none access=read name-set=0 tags=n,p,n,f,a/,
+      'lsof repeated name': /predicate=name-already-set name-length=medium name-shape=other control=no process=selected descriptor=numeric access=read name-set=1 tags=a,n,n,f,a/,
     }[outcome]
     assert.match(failure, problem)
+    if (outcome.includes('name')) {
+      assert.doesNotMatch(failure, /private-file-name|nfixture/)
+      assert.match(await readFile(join(evidence, 'terminal-open-files-worktree.txt'), 'utf8'),
+        /^attempt=1 lsof=0 parser=7 selected=123,124,125,126 missing=none\n$/)
+    }
     assert.doesNotMatch(await readFile(join(evidence, 'terminal-open-files-worktree.txt'), 'utf8'), /private.filename|private-name/)
   } else if (['wrong HOME', 'shell outside service', 'profile not open', 'writable tab without PTY'].includes(outcome)) {
     await assert.rejects(result, error => error.code === 3 && !error.killed)
@@ -608,7 +628,7 @@ exit 1
   }
   if (mode === 'malformed open-file scan') {
     assert.match(await readFile(join(evidence, 'terminal-home-startup.failure'), 'utf8'),
-      /^open-file-scan-malformed reason=name-without-access exit=3$/m)
+      /^open-file-scan-malformed reason=name-without-access predicate=no-access name-length=medium name-shape=other control=no process=selected descriptor=cwd access=unset name-set=0 tags=n,f,n,end,end exit=3$/m)
     const scan = await readFile(join(evidence, 'terminal-open-files-startup.txt'), 'utf8')
     assert.match(scan, /^attempt=1 lsof=0 parser=7 selected=\d+(?:,\d+){2} missing=none\n$/)
     await assert.rejects(lstat(join(evidence, 'terminal-list-startup.json')), { code: 'ENOENT' })
