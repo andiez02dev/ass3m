@@ -511,6 +511,97 @@ home_proof_failed() {
   print -r -- "$2 exit=$3" > "$E/terminal-home-$1.failure"
   return "$3"
 }
+home_open_files() {
+  local label=$1 job=$2 shell_pid=$3 daemon_pid=$4 rows=$5 wanted=$6 home scope surviving stable app_pid
+  home=$(real_home) && app_pid=$(pid_of "$wanted") || { home_proof_failed "$label" open-file-scope 3; return; }
+  [[ $app_pid == <1-> && $(row_identity "$(row_for "$rows" "$app_pid")") == "$wanted" ]] ||
+    { home_proof_failed "$label" open-file-app-identity 3; return; }
+  [[ -n $(row_for "$rows" "$daemon_pid") ]] ||
+    { home_proof_failed "$label" open-file-service-identity 3; return; }
+  scope=$(tree_rows "$rows" "$app_pid $daemon_pid" | sort -n) || return
+  stable="$app_pid $daemon_pid $shell_pid"
+  local pids fields missing vanished pid info scan_rc parse_rc attempt
+  for attempt in 1 2; do
+    (( $(clock_now) < command_limit )) && [[ ! -e ${abort_file:-} ]] ||
+      { home_proof_failed "$label" open-file-deadline-or-abort 3; return; }
+    pids=$(print -r -- "$scope" | awk 'NF {printf "%s%s", sep,$1; sep=","}') || return
+    [[ $pids =~ '^[1-9][0-9]*(,[1-9][0-9]*)*$' ]] || { home_proof_failed "$label" open-file-scope 3; return; }
+    scan_rc=0 parse_rc=0
+    fields=$(host_command /usr/sbin/lsof -a -p "$pids" -Fpan 2>&1) || scan_rc=$?
+    missing=$(print -r -- "$fields" | awk -v pids="$pids" -v x="$root/profile/" -v y="${root#/private}/profile/" -v h="$home/" '
+      BEGIN {count=split(pids, requested, ","); for(i=1;i<=count;i++) selected[requested[i]]=1}
+      /^p[0-9]+$/ {
+        if(file && !name) bad=1
+        pid=substr($0,2); if(!selected[pid] || seen[pid]++) bad=1
+        file=name=0; next
+      }
+      /^f./ && !/^fNOFD$/ && pid {
+        if(file && !name) bad=1
+        file=1; name=0; access=""; next
+      }
+      /^a[rwu ]$/ && file && !name && access=="" {access=substr($0,2); next}
+      /^n./ && file && !name && access!="" {
+        name=1; covered[pid]=1; path=substr($0,2)
+        if(index(path,x)==1 || index(path,y)==1) profile=1
+        if(index(path,h)==1 && (access=="w" || access=="u")) violation=1
+        next
+      }
+      /^lsof:|^Traceback / {diagnostic=1; next}
+      NF {bad=1}
+      END {
+        for(i=1;i<=count;i++) {
+          pid=requested[i]; if(seen[pid] && !covered[pid]) bad=1
+          if(!covered[pid]) {printf "%s%s", sep,pid; sep=","}
+        }
+        if(violation) exit 4
+        if(diagnostic) exit 6
+        if(bad || (file && !name)) exit 7
+        if(!profile) exit 5
+      }') || parse_rc=$?
+    print -r -- "attempt=$attempt lsof=$scan_rc parser=$parse_rc selected=$pids missing=${missing:-none}" >> "$E/terminal-open-files-$label.txt" || return 3
+    case $parse_rc in
+      4) home_proof_failed "$label" real-home-writable-file 3; return ;;
+      6) home_proof_failed "$label" open-file-scan-diagnostic 3; return ;;
+      7) home_proof_failed "$label" open-file-scan-malformed 3; return ;;
+      5) if (( ! scan_rc )); then home_proof_failed "$label" private-profile-not-open 3; return; fi ;;
+    esac
+    if (( ! scan_rc && ! parse_rc )); then
+      [[ -z $missing ]] || { home_proof_failed "$label" open-file-scan-incomplete 3; return; }
+      if (( attempt == 2 )); then
+        verify_root && [[ $(service_names) == "$job" ]] && info=$(service_info "$job") &&
+          [[ $(service_pid "$info") == "$daemon_pid" ]] && rows=$(process_list) &&
+          [[ $(tree_rows "$rows" "$app_pid $daemon_pid" | sort -n) == "$scope" ]] ||
+          { home_proof_failed "$label" open-file-retry-scope-changed 3; return; }
+        for pid in ${(s:,:)vanished}; do
+          [[ -z $(row_for "$rows" "$pid") ]] ||
+            { home_proof_failed "$label" open-file-retry-scope-changed 3; return; }
+        done
+      fi
+      (( $(clock_now) < command_limit )) && [[ ! -e ${abort_file:-} ]] ||
+        { home_proof_failed "$label" open-file-deadline-or-abort 3; return; }
+      return 0
+    fi
+
+    # A vanished child can give exit 1 with valid file rows for the rest of the selection.
+    if (( attempt != 1 || scan_rc != 1 || parse_rc )) || [[ -z $missing ]]; then
+      home_proof_failed "$label" "open-file-scan lsof=$scan_rc" 3; return
+    fi
+    (( $(clock_now) < command_limit )) && [[ ! -e ${abort_file:-} ]] ||
+      { home_proof_failed "$label" open-file-deadline-or-abort 3; return; }
+    verify_root && [[ $(service_names) == "$job" ]] && info=$(service_info "$job") &&
+      [[ $(service_pid "$info") == "$daemon_pid" ]] && rows=$(process_list) ||
+      { home_proof_failed "$label" open-file-retry-identity 3; return; }
+    for pid in ${(s:,:)missing}; do
+      if [[ " $stable " == *" $pid "* || -n $(row_for "$rows" "$pid") ]]; then
+        home_proof_failed "$label" "open-file-uninspected-pid pid=$pid" 3; return
+      fi
+    done
+    surviving=$(print -r -- "$scope" | awk -v absent=",$missing," 'index(absent, "," $1 ",")==0') || return
+    scope=$(tree_rows "$rows" "$app_pid $daemon_pid" | sort -n) || return
+    [[ $scope == "$surviving" ]] || { home_proof_failed "$label" open-file-retry-scope-changed 3; return; }
+    vanished=$missing
+  done
+}
 prove_home() {
   local demo=$1 label=$2 cli=$3 file="$root/tmp/home-$2" job info rows tree shell_pid wanted contents created
   [[ ! -e $file && ! -L $file ]] || { home_proof_failed "$label" proof-path-already-exists 3; return; }
@@ -553,25 +644,7 @@ prove_home() {
   [[ $tree != *'/usr/bin/login'* && $tree != *'orca-tcc-login'* ]] || { home_proof_failed "$label" login-in-private-service-tree 3; return; }
   wanted=$(<"$E/app-identity")
   local -F command_limit=$until
-  local pids home
-  pids=$(tree_rows "$rows" "$(pid_of "$wanted") $daemon_pid" | awk 'NR==1{printf "%s",$1;next}{printf ",%s",$1}') &&
-    home=$(real_home) || { home_proof_failed "$label" open-file-scope "$?"; return; }
-  [[ -n $pids ]] || { home_proof_failed "$label" open-file-scope-empty 3; return; }
-  host_command /usr/sbin/lsof -a -p "$pids" -Fpan | awk -v x="$root/profile/" -v y="${root#/private}/profile/" -v h="$home/" '
-    /^a/ {access=substr($0,2)}
-    /^n/ {name=substr($0,2); if(index(name,x)==1 || index(name,y)==1) profile=1;
-          if(index(name,h)==1 && (access=="w" || access=="u")) violation=1}
-    END {if (violation) exit 4; if (!profile) exit 5}'
-  local -a scan_status=("${pipestatus[@]}")
-  if (( scan_status[1] )); then
-    home_proof_failed "$label" "open-file-scan lsof=$scan_status[1]" 3; return
-  fi
-  case $scan_status[2] in
-    0) ;;
-    4) home_proof_failed "$label" real-home-writable-file 3; return ;;
-    5) home_proof_failed "$label" private-profile-not-open 3; return ;;
-    *) home_proof_failed "$label" "open-file-parser awk=$scan_status[2]" 3; return ;;
-  esac
+  home_open_files "$label" "$job" "$shell_pid" "$daemon_pid" "$rows" "$wanted" || return
   "$cli" terminal list --json > "$E/terminal-list-$label.json" || { home_proof_failed "$label" terminal-list-command "$?"; return; }
   jq -e '.ok and all(.result.terminals[]; .writable != true or .ptyId != null)' "$E/terminal-list-$label.json" >/dev/null ||
     { home_proof_failed "$label" terminal-list-result "$?"; return; }

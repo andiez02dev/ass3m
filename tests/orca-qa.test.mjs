@@ -180,6 +180,9 @@ test('S2: waits for Settings, sends one Off click and reads back the changed val
 for (const outcome of [
   'rollback', 'duplicate Setup', 'wrong hash', 'wrong source', 'wrong panel',
   'wrong HOME', 'shell outside service', 'profile not open', 'writable tab without PTY',
+  'lsof transient', 'lsof persistent', 'lsof replaced', 'lsof diagnostic', 'lsof empty',
+  'lsof partial row', 'lsof missed lead', 'lsof forbidden write', 'lsof incomplete retry', 'lsof deadline',
+  'lsof replaced after retry',
 ]) {
 test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t => {
   const { dir, sha } = await fixture(t)
@@ -201,6 +204,7 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
   }
   await writeFile(join(evidence, 'visible.time'), '1\n')
   await writeFile(join(evidence, 'package'), `${sha}\n0.7.0\n${hash}\n`)
+  await writeFile(join(evidence, 'app-identity'), '123 501 Tue Dec 29 10:01:36 2026 app\n')
   const command = `
     source "$1"; shift
     fixture_outcome=$1; shift
@@ -212,6 +216,25 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
       local parent=124
       [[ $fixture_outcome != 'shell outside service' ]] || parent=1
       print -rl '123 1 501 Tue Dec 29 10:01:36 2026 app' '124 1 501 Tue Dec 29 10:01:36 2026 service' "125 $parent 501 Tue Dec 29 10:01:36 2026 terminal"
+      if [[ $fixture_outcome == lsof* ]]; then
+        if [[ ! -e $E/lsof-attempts || $fixture_outcome == 'lsof persistent' ]]; then
+          print '126 124 501 Tue Dec 29 10:01:36 2026 child'
+        elif [[ $fixture_outcome == 'lsof replaced' ]]; then
+          print '126 1 501 Tue Dec 29 10:01:37 2026 foreign'
+        elif [[ $fixture_outcome == 'lsof replaced after retry' && $(wc -l < "$E/lsof-attempts") -eq 2 ]]; then
+          print '126 1 501 Tue Dec 29 10:01:37 2026 foreign'
+        fi
+      fi
+      return 0
+    }
+    real_home() { print -r -- "$root/outside-home"; }
+    functions[fixture_clock_now]=$functions[clock_now]
+    clock_now() {
+      if [[ $fixture_outcome == 'lsof deadline' && -e $E/lsof-attempts ]]; then
+        print 1000000000
+      else
+        fixture_clock_now
+      fi
     }
     service_names() { print fixture; }
     service_info() { print -rl 'pid = 124' "HOME => $root/home" 'ORCA_DISABLE_MACOS_LOGIN_SHELL => 1'; }
@@ -220,7 +243,26 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
       if [[ $1 == /usr/sbin/lsof ]]; then
         local path_to_file=$root/profile/.fixture
         [[ $fixture_outcome != 'profile not open' ]] || path_to_file=$root/demo/README.md
-        print -rl p123 ar "n$path_to_file"
+        local first=0
+        [[ -e $E/lsof-attempts ]] || first=1
+        print -r -- "$4" >> "$E/lsof-attempts"
+        if [[ $fixture_outcome == lsof* ]] && (( first )); then
+          [[ ,$4, == *,126,* ]] || return 98
+          [[ $fixture_outcome != 'lsof empty' ]] || return 1
+          [[ $fixture_outcome != 'lsof missed lead' ]] || { print -rl p124 f3 ar "n$path_to_file" p125 f3 ar "n$path_to_file"; return 1; }
+          [[ $fixture_outcome != 'lsof diagnostic' ]] || print -ru2 -- 'lsof: resource error with private filename'
+          [[ $fixture_outcome != 'lsof partial row' ]] || { print -rl p123 f3 ar "n$path_to_file" p124 f3; return 1; }
+          if [[ $fixture_outcome == 'lsof forbidden write' ]]; then
+            print -rl p123 f3 au "n$root/outside-home/private-name"
+            return 1
+          fi
+          print -rl p123 f3 ar "n$path_to_file" p124 f3 ar "n$path_to_file" p125 f3 ar "n$path_to_file"
+          return 1
+        fi
+        [[ ,$4, != *,126,* ]] || return 98
+        print -rl p123 f3 ar "n$path_to_file" p124 f3 ar "n$path_to_file"
+        [[ $fixture_outcome == 'lsof incomplete retry' ]] || print -rl p125 f3 ar "n$path_to_file"
+        return 0
       else
         "$@"
       fi
@@ -313,13 +355,39 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
     qa_main "$@"
   `
   const result = exec('zsh', ['-f', '-c', command, 'qa-test', cli, outcome, 'run', 'trial', 'rollback'], { cwd: dir, timeout: 20000 })
-  if (outcome === 'rollback') {
+  if (outcome === 'rollback' || outcome === 'lsof transient') {
     await result
     assert.equal(await readFile(join(evidence, 'installer-clicks'), 'utf8'), '4\n5\n')
     assert.equal(await readFile(join(evidence, 'stale-update-seen'), 'utf8'), '')
     assert.match(await readFile(join(evidence, 'upgrade.result'), 'utf8'), /^PASS\n/)
     assert.match(await readFile(join(evidence, 'rollback.result'), 'utf8'), /^PASS\n/)
     assert.equal(await readFile(join(evidence, 'after.files'), 'utf8'), await readFile(join(evidence, 'rollback.files'), 'utf8'))
+    if (outcome === 'lsof transient') {
+      const scans = (await readFile(join(evidence, 'lsof-attempts'), 'utf8')).trim().split('\n')
+      assert.equal(scans.length, 2)
+      assert.ok(scans[0].split(',').includes('126'))
+      assert.ok(!scans[1].split(',').includes('126'))
+    }
+  } else if (outcome.startsWith('lsof ')) {
+    await assert.rejects(result, error => error.code === 3 && !error.killed)
+    await assert.rejects(lstat(join(evidence, 'plugin-touched')), { code: 'ENOENT' })
+    const scans = (await readFile(join(evidence, 'lsof-attempts'), 'utf8')).trim().split('\n')
+    assert.equal(scans.length, ['lsof incomplete retry', 'lsof replaced after retry'].includes(outcome) ? 2 : 1)
+    const failure = await readFile(join(evidence, 'terminal-home-worktree.failure'), 'utf8')
+    const problem = {
+      'lsof persistent': /open-file-uninspected-pid pid=126/,
+      'lsof replaced': /open-file-uninspected-pid pid=126/,
+      'lsof diagnostic': /open-file-scan-diagnostic/,
+      'lsof empty': /open-file-scan lsof=1/,
+      'lsof partial row': /open-file-scan-malformed/,
+      'lsof missed lead': /open-file-uninspected-pid pid=123/,
+      'lsof forbidden write': /real-home-writable-file/,
+      'lsof incomplete retry': /open-file-scan-incomplete/,
+      'lsof deadline': /open-file-deadline-or-abort/,
+      'lsof replaced after retry': /open-file-retry-scope-changed/,
+    }[outcome]
+    assert.match(failure, problem)
+    assert.doesNotMatch(await readFile(join(evidence, 'terminal-open-files-worktree.txt'), 'utf8'), /private.filename|private-name/)
   } else if (['wrong HOME', 'shell outside service', 'profile not open', 'writable tab without PTY'].includes(outcome)) {
     await assert.rejects(result, error => error.code === 3 && !error.killed)
     assert.equal(await readFile(join(evidence, 'terminal-create-worktree.json'), 'utf8'), 'true\n')
