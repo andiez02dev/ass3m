@@ -199,18 +199,21 @@ Khi cần QA Tester, Tech Lead mở phiên bằng `ass3m start tester <request-p
 Từ thư mục gốc của repo:
 
 ```sh
-for f in install.sh bin/ass3m bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw; do zsh -n "$f" || exit 1; done
+for f in install.sh bin/ass3m bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw tests/orca-qa/*.zsh; do zsh -n "$f" || exit 1; done
 python3 tests/verify_mergecraft.py
 node --test tests/tracker.test.mjs
 node --test tests/agents.test.mjs
 node --test tests/setup.test.mjs
 node --test tests/ui.test.mjs
 node --test tests/e2e-harness.test.mjs
+node --test tests/orca-qa.test.mjs
 orca plugin validate .
 orca plugin check .
 orca plugin inspect . --json
 orca plugin test plugins/mergecraft-tracker --json
 ```
+
+Dùng [trình chạy QA cho Orca](tests/orca-qa/README.md) để tái hiện bản nâng cấp ASS3M cục bộ trên ứng dụng riêng đã được phê duyệt.
 
 Bộ kiểm tra Python dùng Git và zsh trong repo tạm, với lệnh giả lập Orca và các agent. Các bài kiểm tra worker, trạng thái agent của Tracker và giao diện Web (`ass3m ui`) dùng bộ chạy test tích hợp của Node (riêng bài kiểm tra worker và Web UI tạo thêm repo Git tạm). Các bước kiểm tra manifest và plugin dùng CLI Orca và có thể chạy mà không cần mở ứng dụng. Để kiểm tra tích hợp IDE, tài khoản và điều phối agent, cần chạy riêng một vòng build và review thực tế.
 

@@ -46,7 +46,7 @@ jobs:
 
       - name: Check zsh syntax
         run: |
-          for f in install.sh bin/ass3m bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw; do
+          for f in install.sh bin/ass3m bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw tests/orca-qa/*.zsh; do
             zsh -n "$f" || exit 1
           done
 
@@ -67,6 +67,9 @@ jobs:
 
       - name: Test E2E harness
         run: node --test tests/e2e-harness.test.mjs
+
+      - name: Test Orca QA runner
+        run: node --test tests/orca-qa.test.mjs
 
   verify-orca-plugin:
     name: Verify (Linux · Orca plugin)
