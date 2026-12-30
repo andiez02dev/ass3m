@@ -180,7 +180,7 @@ test('S2: waits for Settings, sends one Off click and reads back the changed val
 for (const outcome of [
   'rollback', 'baseline task AX replay', 'task view still loading', 'candidate retains legacy heading',
   'duplicate Setup', 'wrong hash', 'wrong source', 'wrong panel',
-  'wrong HOME', 'shell outside service', 'profile not open', 'writable tab without PTY',
+  'wrong HOME', 'shell outside service', 'profile not open', 'writable tab without PTY', 'worktree port failure',
   'lsof transient', 'lsof persistent', 'lsof replaced', 'lsof diagnostic', 'lsof empty',
   'lsof partial row', 'lsof missed lead', 'lsof forbidden write', 'lsof incomplete retry', 'lsof deadline',
   'lsof replaced after retry',
@@ -245,7 +245,7 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
     }
     service_names() { print fixture; }
     service_info() { print -rl 'pid = 124' "HOME => $root/home" 'ORCA_DISABLE_MACOS_LOGIN_SHELL => 1'; }
-    port_gate() { return 0; }
+    port_gate() { [[ $1 != worktree || $fixture_outcome != 'worktree port failure' ]]; }
     host_command() {
       if [[ $1 == /usr/sbin/lsof ]]; then
         local path_to_file=$root/profile/.fixture
@@ -527,6 +527,11 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
         /^attempt=1 lsof=0 parser=7 selected=123,124,125,126 missing=none\n$/)
     }
     assert.doesNotMatch(await readFile(join(evidence, 'terminal-open-files-worktree.txt'), 'utf8'), /private.filename|private-name/)
+  } else if (outcome === 'worktree port failure') {
+    await assert.rejects(result, error => error.code === 3 && !error.killed)
+    assert.equal(await readFile(join(evidence, 'isolation-lost'), 'utf8'), 'Linked-worktree listener proof failed\n')
+    assert.match(await readFile(join(evidence, 'setup.result'), 'utf8'), /^BLOCKED\nLinked-worktree listener proof failed\n$/)
+    await assert.rejects(lstat(join(evidence, 'plugin-touched')), { code: 'ENOENT' })
   } else if (['wrong HOME', 'shell outside service', 'profile not open', 'writable tab without PTY'].includes(outcome)) {
     await assert.rejects(result, error => error.code === 3 && !error.killed)
     assert.equal(await readFile(join(evidence, 'terminal-create-worktree.json'), 'utf8'), 'true\n')
@@ -546,6 +551,7 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
       await assert.rejects(lstat(join(evidence, 'terminal-list-worktree.json')), { code: 'ENOENT' })
     }
     assert.match(await readFile(join(evidence, 'setup.result'), 'utf8'), /^BLOCKED\n/)
+    assert.equal(await readFile(join(evidence, 'isolation-lost'), 'utf8'), 'Linked-worktree terminal HOME proof failed\n')
   } else if (outcome === 'duplicate Setup') {
     await assert.rejects(result, error => error.code === 3 && !error.killed)
     await assert.rejects(readFile(join(evidence, 'installer-clicks')), { code: 'ENOENT' })
@@ -565,6 +571,8 @@ for (const [mode, exitCode, cleanup] of [
   ['busy', 124, 'unresolved'], ['released case', 124, 'clean'], ['startup', 73, 'clean'], ['INT', 130, 'clean'],
   ['TERM', 143, 'clean'], ['HUP', 143, 'clean'], ['restored terminal', 3, 'clean'],
   ['malformed open-file scan', 3, 'clean'], ['anonymous pipe open-file scan', 73, 'clean'],
+  ['short visible identity', 3, 'clean'], ['short visible runtime', 3, 'clean'], ['short total runtime', 3, 'clean'],
+  ['linked HOME failure tears down', 3, 'clean'],
   ['npolicy open-file scan', 73, 'clean'],
   ['hide-failure', 125, 'clean'], ['hide-unreadable', 125, 'unresolved'],
   ['private window', 3, 'clean'], ['window during terminal wait', 3, 'clean'], ['window check failure', 3, 'clean'], ['window check unavailable', 3, 'clean'],
@@ -656,7 +664,15 @@ exit 1
     }
     private_cli() {
       case "$1:$2" in
-        status:*) printf '{"ok":true,"result":{"app":{"running":true,"pid":%s},"runtime":{"reachable":true,"state":"ready","appVersion":"1.4.324","runtimeId":"fixture"}}}\n' "$launcher" ;;
+        status:*)
+          if [[ -n $short_startup ]]; then
+            printf '%.0f\n' "$(( command_limit - born ))" >> "$E/startup-status-limits"
+            if [[ -e $E/startup-runtime-delayed ]]; then return 3; fi
+            : > "$E/startup-runtime-delayed"
+            print '{"ok":true,"result":{}}'
+          else
+            printf '{"ok":true,"result":{"app":{"running":true,"pid":%s},"runtime":{"reachable":true,"state":"ready","appVersion":"1.4.324","runtimeId":"fixture"}}}\n' "$launcher"
+          fi ;;
         terminal:create)
           if [[ $fixture_mode == 'window during terminal wait' ]]; then date +%s > "$E/window-shown"; print '{"ok":true}'; return; fi
           mkdir -p "$root/tmp"
@@ -666,12 +682,63 @@ exit 1
         *) print '{"ok":true}' ;;
       esac
     }
+    functions[real_clock_now]=$functions[clock_now]
+    clock_now() {
+      if [[ -n $short_startup ]]; then
+        if [[ -e $E/startup-identity-delayed || -e $E/startup-runtime-delayed ]]; then
+          print "$(( born + 29 ))"
+        else
+          print "$(( born + 0.25 ))"
+        fi
+      else
+        real_clock_now
+      fi
+    }
+    functions[real_find_app]=$functions[find_app]
+    find_app() {
+      if [[ -n $short_startup ]]; then
+        printf '%.0f\n' "$(( command_limit - born ))" >> "$E/startup-identity-limits"
+        if [[ $fixture_mode == 'short visible identity' && ! -e $E/startup-identity-delayed ]]; then
+          : > "$E/startup-identity-delayed"
+          return 0
+        fi
+      fi
+      real_find_app
+    }
+    functions[real_tick]=$functions[tick]
+    tick() {
+      if [[ $fixture_mode == 'linked HOME failure tears down' && ! -e $E/linked-run-exit ]] && state_is ready; then
+        (qa_main run trial setup; print -r -- "$?" > "$E/linked-run-exit")
+        [[ -e $E/isolation-lost ]] || : > "$E/test-fallback-stop"
+        [[ ! -e $E/test-fallback-stop ]] || : > "$E/stop-request"
+      fi
+      real_tick
+    }
+    functions[real_prove_home]=$functions[prove_home]
+    if [[ $fixture_mode == 'linked HOME failure tears down' ]]; then
+      disable_updates() { return 0; }
+    fi
+    prove_home() {
+      if [[ $fixture_mode == 'linked HOME failure tears down' && $2 == worktree ]]; then
+        home_proof_failed worktree shell-home-mismatch 3
+      else
+        real_prove_home "$@"
+      fi
+    }
     functions[fixture_startup_gate]=$functions[startup_gate]
     startup_gate() {
+      if [[ $fixture_mode == 'short '* ]]; then
+        local short_startup=1
+        fixture_startup_gate
+        return
+      fi
       if [[ $fixture_mode == ('restored terminal'|'window during terminal wait'|*' open-file scan') ]]; then fixture_startup_gate; return; fi
       app_identity=$(row_identity "$(row_for "$(process_list)" "$launcher")")
       runtime_id=fixture
       case $fixture_mode in
+        'linked HOME failure tears down')
+          print -r -- "$app_identity" > "$E/app-identity"
+          print -r -- "$runtime_id" > "$E/runtime-id" ;;
         startup) return 73 ;;
         'private window')
           date +%s > "$E/window-shown"
@@ -708,6 +775,15 @@ exit 1
       first=$?
       wait "$holder" || exit 91
       exit "$first"
+    elif [[ $fixture_mode == 'short '* ]]; then
+      APP_RESERVE=25 WINDOW_RESERVE=15 EXIT_RESERVE=5 LOCK_RESERVE=5
+      if [[ $fixture_mode == 'short total runtime' ]]; then
+        qa_main start trial --approval fixture --visible-max 600 --total-max 31
+      else
+        qa_main start trial --approval fixture --visible-max 41 --total-max 1500
+      fi
+    elif [[ $fixture_mode == 'linked HOME failure tears down' ]]; then
+      qa_main start trial --approval fixture --visible-max 60 --total-max 60
     elif [[ $fixture_mode == hide-* ]]; then
       APP_RESERVE=3 WINDOW_RESERVE=2 EXIT_RESERVE=1 LOCK_RESERVE=0.2
       qa_main start trial --approval fixture --visible-max 4 --total-max 7
@@ -729,6 +805,21 @@ exit 1
   const record = await readFile(join(evidence, 'cleanup.txt'), 'utf8')
   assert.ok(outcome.code === exitCode && !outcome.killed, `Expected exit ${exitCode}, got ${outcome.code}\n${record}`)
   assert.equal(await readFile(join(evidence, 'state'), 'utf8'), `${cleanup}\n`, record)
+  if (mode.startsWith('short ')) {
+    assert.equal(await readFile(join(evidence, 'startup-identity-limits'), 'utf8'), '1\n')
+    if (mode.endsWith('runtime')) {
+      assert.equal(await readFile(join(evidence, 'startup-status-limits'), 'utf8'), '1\n')
+    } else {
+      await assert.rejects(lstat(join(evidence, 'startup-status-limits')), { code: 'ENOENT' })
+    }
+  }
+  if (mode === 'linked HOME failure tears down') {
+    assert.equal(await readFile(join(evidence, 'linked-run-exit'), 'utf8'), '3\n')
+    assert.match(await readFile(join(evidence, 'setup.result'), 'utf8'), /^BLOCKED\nLinked-worktree terminal HOME proof failed\n$/)
+    assert.equal(await readFile(join(evidence, 'terminal-home-worktree.failure'), 'utf8'), 'shell-home-mismatch exit=3\n')
+    await assert.rejects(lstat(join(evidence, 'test-fallback-stop')), { code: 'ENOENT' })
+    await assert.rejects(lstat(join(evidence, 'stop-request')), { code: 'ENOENT' })
+  }
   if (mode === 'hide-unreadable') {
     assert.match(record, /limit exceeded: app ownership or exit unverified/)
     assert.doesNotMatch(record, /signal (TERM|KILL) to /)
@@ -915,6 +1006,7 @@ for (const mode of [
   'replaced root', 'missing identity', 'held owner lock', 'held case lock',
   'exiting descendant', 'surviving descendant', 'unsettled descendant', 'reused descendant PID',
   'renamed descendant', 'service exiting by itself', 'slow service removal', 'reused service PID',
+  'recycled app root exits', 'recycled service root exits',
 ]) {
   test(`S3: discard after ${mode} checks recorded ownership`, { skip: process.platform !== 'darwin' }, async t => {
     const { dir, call, sha } = await fixture(t)
@@ -957,6 +1049,7 @@ for (const mode of [
           list)
             print 'PID Status Label'
             [[ $fixture_mode == *service* ]] || return 0
+            [[ $fixture_mode != 'recycled service root exits' || ! -e $E/signal-delivered ]] || return 0
             if [[ -e $E/service-removed ]]; then
               # The real bootout returns before the job leaves the list.
               print list >> "$E/lists-after-removal"
@@ -987,6 +1080,19 @@ for (const mode of [
           'malformed UID') print "\${state}71234 1 - Tue Dec 29 10:01:36 2026 foreign" ;;
           'nobody process in root') print "\${state}71234 1 -2 Tue Dec 29 10:01:36 2026 $root/helper" ;;
         esac
+        if [[ $fixture_mode == recycled* ]]; then
+          local parent=1
+          if [[ ! -e $E/recycled-root-sampled && -z $state ]]; then
+            : > "$E/recycled-root-sampled"
+            parent=51234
+            [[ $fixture_mode != *service* ]] || parent=51236
+            print "$parent 1 501 Tue Dec 29 10:01:39 2026 foreign-root"
+          fi
+          [[ -e $E/descendant-signalled ]] || print "$state""51235 $parent 501 Tue Dec 29 10:01:40 2026 foreign-child"
+          [[ $fixture_mode == *service* && ! -e $E/signal-delivered ]] &&
+            print "$state""51234 1 501 Tue Dec 29 10:01:37 2026 $root/fixture-app"
+          return 0
+        fi
         if [[ $fixture_mode == *descendant* ]]; then
           local exiting='' unreaped='' scans=0
           if [[ -n $state ]]; then exiting='?E ' unreaped='Z '; fi
@@ -1029,7 +1135,7 @@ for (const mode of [
       }
       kill() {
         print -r -- "$*" >> "$E/signal-attempts"
-        if [[ $1 == -TERM && $2 == 51235 && $fixture_mode == surviving* ]]; then : > "$E/descendant-signalled"; return; fi
+        if [[ $1 == -TERM && $2 == 51235 && $fixture_mode == (surviving*|recycled*) ]]; then : > "$E/descendant-signalled"; return; fi
         if [[ $1 == -TERM && $2 == 51236 && $fixture_mode == slow* ]]; then : > "$E/service-signalled"; return; fi
         [[ $1 == -TERM && $2 == 51234 && $fixture_mode == ('killed supervisor'|*descendant*|*service*) ]] || return 98
         : > "$E/signal-delivered"
@@ -1058,6 +1164,16 @@ for (const mode of [
         assert.match(await readFile(join(evidence, 'service-removed'), 'utf8'), /^gui\/\d+\/com\.stablyai\.orca\.terminal\.[0-9a-f]{16}\.v75\n$/)
       }
       await assert.rejects(lstat(root), { code: 'ENOENT' })
+    } else if (mode.startsWith('recycled ')) {
+      await result.then(
+        () => assert.fail('cleanup accepted a recycled root'),
+        error => assert.ok(error.code === 3 && !error.killed),
+      )
+      assert.equal(await readFile(join(evidence, 'state'), 'utf8'), 'unresolved\n')
+      assert.match(await readFile(join(evidence, 'cleanup.txt'), 'utf8'), /Shutdown (app|service) root identity changed/)
+      await assert.rejects(lstat(join(evidence, 'descendant-signalled')), { code: 'ENOENT' })
+      await assert.rejects(lstat(join(evidence, 'service-removed')), { code: 'ENOENT' })
+      assert.equal((await lstat(root, { bigint: true })).ino, id.ino)
     } else if (mode === 'reused service PID') {
       await assert.rejects(result, error => error.code === 3 && !error.killed)
       const record = await readFile(join(evidence, 'cleanup.txt'), 'utf8')

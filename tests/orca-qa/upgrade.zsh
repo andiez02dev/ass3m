@@ -228,7 +228,17 @@ case_setup() {
   qa_cli repo set --repo "path:$root/demo" --external-worktree-visibility show --json > "$E/demo-visibility.json" &&
     assert_ok "$E/demo-visibility.json" &&
     qa_cli worktree activate --worktree "path:$root/demo-t1" --json > "$E/demo-activate.json" &&
-    assert_ok "$E/demo-activate.json" && prove_home "$root/demo-t1" worktree qa_cli && port_gate worktree || return 3
+    assert_ok "$E/demo-activate.json" || return 3
+  if ! prove_home "$root/demo-t1" worktree qa_cli; then
+    reason='Linked-worktree terminal HOME proof failed'
+  elif ! port_gate worktree; then
+    reason='Linked-worktree listener proof failed'
+  fi
+  if [[ -n $reason ]]; then
+    (setopt noclobber; print -r -- "$reason" > "$E/isolation-lost") 2>/dev/null || [[ -e $E/isolation-lost ]] ||
+      reason+="; could not notify supervisor"
+    return 3
+  fi
   qa_cli plugin system on --json > "$E/plugin-system-on.json" && assert_ok "$E/plugin-system-on.json" || return 3
   use_package setup old 0.6.0 "$OLD_HASH" || return
   open_tracker setup || return 3

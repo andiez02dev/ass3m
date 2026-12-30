@@ -266,11 +266,25 @@ service_names() {
 service_info() {
   local info program
   info=$(host_command launchctl print "gui/$UID/$1") || return 3
-  program=$(print -r -- "$info" | sed -n 's/^[[:space:]]*program = //p')
+  program=$(service_program "$info")
   [[ $program == "$root/profile/daemon-host/"* && ${program:A} == "$program" ]] || return 3
   print -r -- "$info"
 }
+service_program() { print -r -- "$1" | sed -n 's/^[[:space:]]*program = //p'; }
 service_pid() { print -r -- "$1" | awk '$1=="pid" && $2=="=" {print $3}'; }
+service_root_identity() {
+  local info=$1 rows=$2 pid row program ppid uid day month date time year argv
+  pid=$(service_pid "$info")
+  [[ -n $pid ]] || return 0
+  [[ $pid == <1-> ]] || return 3
+  row=$(row_for "$rows" "$pid") || return 3
+  [[ -n $row ]] || return 0
+  program=$(service_program "$info")
+  read -r pid ppid uid day month date time year argv <<< "$row"
+  [[ $uid == "$UID" && $program == "$root/profile/daemon-host/"* &&
+     $argv == "$program "* && $argv == *" --socket $root/profile/daemon/"* ]] || return 3
+  row_identity "$row"
+}
 
 listener_list() {
   local fields rc
@@ -826,10 +840,10 @@ find_app() {
 row_identity_stream() { awk 'NF {sub(/^[[:space:]]+/,""); printf "%s ",$1; sub(/^[0-9]+[[:space:]]+[0-9]+[[:space:]]+/,""); print}'; }
 
 startup_gate() {
-  local -F until=$(( born + 30 )) command_limit
-  (( until <= app_deadline - APP_RESERVE - LOCK_RESERVE )) || until=$(( app_deadline - APP_RESERVE - LOCK_RESERVE ))
-  command_limit=$until
-  while (( $(clock_now) < until )); do
+  local -F cutoff command_limit=$(( born + 30 ))
+  cutoff=$(action_end) || return 3
+  (( command_limit <= cutoff )) || command_limit=$cutoff
+  while (( $(clock_now) < command_limit )); do
     app_identity=$(find_app) || return
     [[ -z $app_identity ]] || break
     tick
@@ -839,7 +853,7 @@ startup_gate() {
   local pid live_id
   pid=$(pid_of "$app_identity") && live_id=$(head -n 1 "$E/live-before.txt" | jq -er .runtime) || return
   command_limit=$(( born + 35 ))
-  (( command_limit <= app_deadline - APP_RESERVE - LOCK_RESERVE )) || command_limit=$(( app_deadline - APP_RESERVE - LOCK_RESERVE ))
+  (( command_limit <= cutoff )) || command_limit=$cutoff
   while (( $(clock_now) < command_limit )); do
     private_cli status --json > "$E/runtime.json" || return
     jq -e --arg live "$live_id" '.result.runtime.runtimeId != $live and ._meta.runtimeId != $live' "$E/runtime.json" >/dev/null || return 3
@@ -850,9 +864,10 @@ startup_gate() {
     tick
   done
   [[ -n $runtime_id ]] || return 3
-  command_limit=$(action_end) && check_runtime &&
+  command_limit=$cutoff
+  (( $(clock_now) < command_limit )) && check_runtime &&
     private_cli repo add --path "$root/demo" --json | jq -e .ok > "$E/repo-add.json" &&
-    prove_home "$root/demo" startup private_cli && port_gate ready &&
+    prove_home "$root/demo" startup private_cli && port_gate ready && (( $(clock_now) < command_limit )) &&
     print -r -- "$runtime_id" > "$E/runtime-id"
 }
 
@@ -917,24 +932,23 @@ service_absent() {
   local names
   names=$(service_names) && ! print -r -- "$names" | grep -Fxq -- "$1"
 }
-# Runs inside cleanup_started and uses its "owned" snapshot and "until" limit.
+# Runs inside cleanup_started and uses its shutdown snapshot and "until" limit.
 stop_services() {
-  local job names info pid rows row identity result
+  local job names info pid rows identity result
   names=$(service_names) || return 3
   for job in ${(f)names}; do
     info=$(service_info "$job") || { service_absent "$job" && continue; return 3; }
     pid=$(service_pid "$info")
     if [[ -n $pid ]]; then
       [[ $pid == <1-> ]] || return 3
-      identity=$(row_for "$owned" "$pid")
+      identity=$(service_root_identity "$info" "$shutdown_rows") ||
+        { observed="pid=$pid check=service-program"; return 3; }
       if [[ -z $identity ]]; then
         rows=$(process_list) || { observed=$rows; return 3; }
-        row=$(row_for "$rows" "$pid") || return 3
-        [[ -z $row ]] || identity=$(row_identity "$row")
+        identity=$(service_root_identity "$info" "$rows") ||
+          { observed="pid=$pid check=service-program"; return 3; }
       fi
       if [[ -n $identity ]]; then
-        [[ $identity == *" $root/profile/daemon-host/"* && $identity == *"--socket $root/profile/daemon/"* ]] ||
-          { observed="pid=$pid check=service-program"; return 3; }
         result=0
         signal_owned TERM "$identity" || result=$?
         # It can exit by itself after the app. Wait for that, without a signal.
@@ -962,20 +976,35 @@ stop_services() {
 cleanup_started() {
   local -F deadline=$1 until command_limit=$(( $(clock_now) + LOCK_RESERVE ))
   (( command_limit <= deadline - EXIT_RESERVE )) || command_limit=$(( deadline - EXIT_RESERVE ))
-  local rows owned='' pid info job names descendants rc=0 case_fd observed='' pending
-  rows=$(process_list) || { rc=3; record "Process scan rejected${rows:+ ($rows)}"; }
+  local shutdown_rows row owned='' pid info job names descendants rc=0 snapshot_ok=0 case_fd observed='' pending
+  shutdown_rows=$(process_list) || { rc=3; record "Process scan rejected${shutdown_rows:+ ($shutdown_rows)}"; }
   (( rc )) || names=$(service_names) || rc=3
-  local roots="$(pid_of "$app_identity")"
+  local roots='' identity result alive
+  if (( ! rc )) && [[ -n $app_identity ]]; then
+    pid=$(pid_of "$app_identity")
+    row=$(row_for "$shutdown_rows" "$pid") || rc=3
+    if [[ -n $row ]]; then
+      if [[ $(row_identity "$row") == "$app_identity" ]]; then
+        roots=$pid
+      else
+        rc=3
+        record "Shutdown app root identity changed (pid=$pid)"
+      fi
+    fi
+  fi
   if (( ! rc )); then
     for job in ${(f)names}; do
       info=$(service_info "$job") || { rc=3; break; }
-      pid=$(service_pid "$info")
-      [[ -z $pid || $pid == <1-> ]] || { rc=3; break; }
-      roots+=" $pid"
+      identity=$(service_root_identity "$info" "$shutdown_rows") ||
+        { rc=3; record 'Shutdown service root identity changed'; break; }
+      [[ -z $identity ]] || roots+=" ${identity%% *}"
     done
-    descendants=$(tree_rows "$rows" "$roots") && owned=$(row_identity "$descendants") || rc=3
-    [[ -z $owned ]] || record "Owned trees at shutdown:\n$owned"
+    if (( ! rc )); then
+      descendants=$(tree_rows "$shutdown_rows" "$roots") && owned=$(row_identity "$descendants") || rc=3
+      [[ -z $owned ]] || record "Owned trees at shutdown:\n$owned"
+    fi
   fi
+  (( rc )) || snapshot_ok=1
   if [[ -n $app_identity ]]; then
     command_limit=$deadline
     stop_app "$deadline" || rc=3
@@ -986,9 +1015,10 @@ cleanup_started() {
   until=$(( $(clock_now) + CLEANUP_MAX ))
   command_limit=$until
   observed=''
-  stop_services || { rc=3; [[ -z $observed ]] || record "Service process unverified ($observed)"; }
+  if (( snapshot_ok )); then
+    stop_services || { rc=3; [[ -z $observed ]] || record "Service process unverified ($observed)"; }
+  fi
   (( ! rc )) || return 3
-  local identity result alive
   for identity in ${(f)owned}; do
     result=0
     process_match "$identity" || result=$?
@@ -1041,7 +1071,10 @@ supervisor_exit() {
   write_state stopping
   [[ -z $action_fd ]] || unlock "$action_fd"
   stamp stopping
-  if [[ -n $launcher && -z $app_identity ]]; then app_identity=$(find_app) || :; fi
+  if [[ -n $launcher && -z $app_identity ]]; then
+    local -F command_limit=$(( deadline - EXIT_RESERVE ))
+    app_identity=$(find_app) || :
+  fi
   local cleanup_rc=0
   if ! verify_root; then
     cleanup_rc=3
