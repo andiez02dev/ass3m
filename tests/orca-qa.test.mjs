@@ -187,6 +187,8 @@ for (const outcome of [
   'lsof pipe', 'lsof pipe only', 'lsof pipe duplicate type', 'lsof pipe missing type', 'lsof pipe stale type', 'lsof pipe wrong access',
   'lsof empty regular file', 'lsof empty unknown type', 'lsof unnamed details', 'lsof unnamed hostile', 'lsof pipe nul type',
   'lsof nul in name',
+  'lsof npolicy', 'lsof npolicy only', 'lsof npolicy no profile', 'lsof npolicy duplicate type',
+  'lsof npolicy stale type', 'lsof npolicy wrong access', 'lsof npolicy named write',
 ]) {
 test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t => {
   const { dir, sha } = await fixture(t)
@@ -260,21 +262,29 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
             print -rl p123 f3 au tREG "n$root/outside-home/private-name"
             return 1
           fi
-          if [[ $fixture_outcome == ('lsof pipe'*|'lsof empty regular file'|'lsof empty unknown type') ]]; then
+          if [[ $fixture_outcome == ('lsof pipe'*|'lsof npolicy'*|'lsof empty regular file'|'lsof empty unknown type') ]]; then
+            [[ $fixture_outcome != 'lsof npolicy no profile' ]] || path_to_file=$root/demo/README.md
             print -rl p123 f3 ar tREG "n$path_to_file" p124
             [[ $fixture_outcome != 'lsof pipe stale type' ]] || print -rl f3 'a ' tPIPE nfixture
+            [[ $fixture_outcome != 'lsof npolicy stale type' ]] || print -rl f3 'a ' tNPOLICY nfixture
             print f4
-            if [[ $fixture_outcome == 'lsof pipe wrong access' ]]; then print au; else print 'a '; fi
+            if [[ $fixture_outcome == ('lsof pipe wrong access'|'lsof npolicy wrong access'|'lsof npolicy named write') ]]; then print au; else print 'a '; fi
             case $fixture_outcome in
-              'lsof pipe missing type'|'lsof pipe stale type') ;;
+              'lsof pipe missing type'|'lsof pipe stale type'|'lsof npolicy stale type') ;;
               'lsof empty regular file') print tREG ;;
               'lsof empty unknown type') print tNET_42 ;;
               'lsof pipe nul type') printf 'tPIPE\\000NulPrivate\n' ;;
               'lsof pipe duplicate type') print -rl tREG tPIPE ;;
+              'lsof npolicy duplicate type') print -rl tNPOLICY tREG ;;
+              'lsof npolicy'*) print tNPOLICY ;;
               *) print tPIPE ;;
             esac
-            print n
-            [[ $fixture_outcome == 'lsof pipe only' ]] || print -rl f5 ar tREG nfixture
+            if [[ $fixture_outcome == 'lsof npolicy named write' ]]; then
+              print -r -- "n$root/outside-home/private-name"
+            else
+              print n
+            fi
+            [[ $fixture_outcome == ('lsof pipe only'|'lsof npolicy only') ]] || print -rl f5 ar tREG nfixture
             print -rl p125 f5 ar tREG nfixture p126 f6 ar tREG nfixture
             return 0
           fi
@@ -403,7 +413,7 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
     qa_main "$@"
   `
   const result = exec('zsh', ['-f', '-c', command, 'qa-test', cli, outcome, 'run', 'trial', 'rollback'], { cwd: dir, timeout: 20000 })
-  if (['rollback', 'lsof transient', 'lsof pipe'].includes(outcome)) {
+  if (['rollback', 'lsof transient', 'lsof pipe', 'lsof npolicy'].includes(outcome)) {
     await result
     assert.equal(await readFile(join(evidence, 'installer-clicks'), 'utf8'), '4\n5\n')
     assert.equal(await readFile(join(evidence, 'stale-update-seen'), 'utf8'), '')
@@ -441,6 +451,12 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
       'lsof pipe missing type': /predicate=empty-name .*descriptor=numeric access=unknown .*type=missing/,
       'lsof pipe stale type': /predicate=empty-name .*descriptor=numeric access=unknown .*type=missing/,
       'lsof pipe wrong access': /predicate=empty-name .*descriptor=numeric access=read-write .*type=PIPE/,
+      'lsof npolicy only': /reason=pid-without-complete-file/,
+      'lsof npolicy no profile': /^private-profile-not-open exit=3$/m,
+      'lsof npolicy duplicate type': /reason=type-field-out-of-order-or-repeated/,
+      'lsof npolicy stale type': /predicate=empty-name .*descriptor=numeric access=unknown .*type=missing/,
+      'lsof npolicy wrong access': /predicate=empty-name .*descriptor=numeric access=read-write .*type=NPOLICY@len7/,
+      'lsof npolicy named write': /^real-home-writable-file exit=3$/m,
       'lsof empty regular file': /predicate=empty-name .*descriptor=numeric access=unknown .*type=REG/,
       'lsof empty unknown type': /predicate=empty-name .*descriptor=numeric access=unknown .*type=NET_42@len6/,
       'lsof pipe nul type': /unnamed-count=1 .*unnamed=2,numeric,unknown,redacted-control@len15,malformed,empty/,
@@ -476,7 +492,7 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
       ])
     }
     assert.doesNotMatch(failure, /fileToken|LongPrivate|TAB|CRPrivate|NulPrivate|NamePrivate|[\0\t\r]/)
-    if (outcome.includes('name')) {
+    if (outcome.includes('name') && outcome !== 'lsof npolicy named write') {
       assert.doesNotMatch(failure, /private-file-name|nfixture/)
       assert.match(await readFile(join(evidence, 'terminal-open-files-worktree.txt'), 'utf8'),
         /^attempt=1 lsof=0 parser=7 selected=123,124,125,126 missing=none\n$/)
@@ -520,6 +536,7 @@ for (const [mode, exitCode, cleanup] of [
   ['busy', 124, 'unresolved'], ['released case', 124, 'clean'], ['startup', 73, 'clean'], ['INT', 130, 'clean'],
   ['TERM', 143, 'clean'], ['HUP', 143, 'clean'], ['restored terminal', 3, 'clean'],
   ['malformed open-file scan', 3, 'clean'], ['anonymous pipe open-file scan', 73, 'clean'],
+  ['npolicy open-file scan', 73, 'clean'],
   ['hide-failure', 125, 'clean'], ['hide-unreadable', 125, 'unresolved'],
   ['private window', 3, 'clean'], ['window during terminal wait', 3, 'clean'], ['window check failure', 3, 'clean'], ['window check unavailable', 3, 'clean'],
 ]) {
@@ -560,7 +577,7 @@ exit 1
     live_gate() { return 0; }
     live_record() { cp "$E/live-before.txt" "$E/live-after.txt"; }
     port_gate() {
-      [[ $fixture_mode != 'anonymous pipe open-file scan' ]] || return 73
+      [[ $fixture_mode != ('anonymous pipe open-file scan'|'npolicy open-file scan') ]] || return 73
       return 0
     }
     launch_private() {
@@ -593,10 +610,15 @@ exit 1
     }
     host_command() {
       if [[ $fixture_mode == *' open-file scan' && $1 == /usr/sbin/lsof ]]; then
-        print -rl "p$launcher" f3 ar "n$root/profile/proof" p61233 f4 ar 'nfixture' p61234 f5 ar 'nfixture'
+        if [[ $fixture_mode == 'npolicy open-file scan' ]]; then
+          print -rl "p$launcher" f3 ar tREG "n$root/profile/proof" f6 'a ' tNPOLICY n
+          print -rl p61233 f4 ar tREG nfixture f6 'a ' tNPOLICY n p61234 f5 ar tREG nfixture f6 'a ' tNPOLICY n
+        else
+          print -rl "p$launcher" f3 ar "n$root/profile/proof" p61233 f4 ar 'nfixture' p61234 f5 ar 'nfixture'
+        fi
         if [[ $fixture_mode == 'malformed open-file scan' ]]; then
           print -rl fcwd 'nprivate-file-name' f6 'a ' tFSEVENTS n f7 'a ' tLINK n
-        else
+        elif [[ $fixture_mode == 'anonymous pipe open-file scan' ]]; then
           print -rl f6 'a ' tPIPE n
         fi
       else
@@ -716,7 +738,7 @@ exit 1
     assert.match(scan, /^attempt=1 lsof=0 parser=7 selected=\d+(?:,\d+){2} missing=none\n$/)
     await assert.rejects(lstat(join(evidence, 'terminal-list-startup.json')), { code: 'ENOENT' })
   }
-  if (mode === 'anonymous pipe open-file scan') {
+  if (['anonymous pipe open-file scan', 'npolicy open-file scan'].includes(mode)) {
     assert.match(await readFile(join(evidence, 'terminal-home-startup.txt'), 'utf8'), /private service PID 61233/)
     assert.match(await readFile(join(evidence, 'terminal-open-files-startup.txt'), 'utf8'),
       /^attempt=1 lsof=0 parser=0 selected=\d+(?:,\d+){2} missing=none\n$/)

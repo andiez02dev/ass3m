@@ -601,8 +601,9 @@ home_open_files() {
         }
         malformed("type-field-out-of-order-or-repeated"); next
       }
-      # macOS can emit a tag-only name for an anonymous pipe during descriptor churn.
-      /^n$/ && file && !name && descriptor=="numeric" && access==" " && type=="PIPE" {
+      # Anonymous pipes and XNU network-policy handles have no vnode target.
+      /^n$/ && selected[pid] && file && !name && descriptor=="numeric" && access==" " &&
+          (type=="PIPE" || type=="NPOLICY") {
         if(type_issue) note_unnamed("empty")
         name=1
         next
