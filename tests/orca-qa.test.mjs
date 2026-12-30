@@ -185,7 +185,7 @@ for (const outcome of [
   'lsof replaced after retry',
   'lsof empty name', 'lsof name before descriptor', 'lsof repeated name',
   'lsof pipe', 'lsof pipe only', 'lsof pipe duplicate type', 'lsof pipe missing type', 'lsof pipe stale type', 'lsof pipe wrong access',
-  'lsof empty regular file', 'lsof empty unknown type',
+  'lsof empty regular file', 'lsof empty unknown type', 'lsof unnamed details',
 ]) {
 test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t => {
   const { dir, sha } = await fixture(t)
@@ -283,6 +283,10 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
               print -rl fcwd 'a ' n
             elif [[ $fixture_outcome == 'lsof repeated name' ]]; then
               print -rl f3 ar nfixture nprivate-file-name
+            elif [[ $fixture_outcome == 'lsof unnamed details' ]]; then
+              print -rl f20 'a ' tFSEVENTS n f21 'a ' tCHAN n f22 au tNEXUS n f23 'a ' 't  42' n
+              print -rl f24 'a ' 't*037' n f25 'a ' 't%privateTypeMarker' n f26 'a ' tPIPE tREG n
+              print -rl f27 'a ' tREG f28 'a ' tFIFO n
             fi
             print -rl f4 ar nfixture p125 f5 ar nfixture p126 f6 ar nfixture
             return 0
@@ -410,7 +414,7 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
       'lsof replaced': /open-file-uninspected-pid pid=126/,
       'lsof diagnostic': /open-file-scan-diagnostic/,
       'lsof empty': /open-file-scan lsof=1/,
-      'lsof partial row': /^open-file-scan-malformed reason=missing-file-name exit=3$/m,
+      'lsof partial row': /^open-file-scan-malformed reason=missing-file-name unnamed-count=1 unnamed-truncated=no .+ exit=3$/m,
       'lsof missed lead': /open-file-uninspected-pid pid=123/,
       'lsof forbidden write': /real-home-writable-file/,
       'lsof incomplete retry': /open-file-scan-incomplete/,
@@ -426,9 +430,24 @@ test(`S2: checks the panel approval and upgrade effects for ${outcome}`, async t
       'lsof pipe wrong access': /predicate=empty-name .*descriptor=numeric access=read-write .*type=PIPE/,
       'lsof empty regular file': /predicate=empty-name .*descriptor=numeric access=unknown .*type=REG/,
       'lsof empty unknown type': /predicate=empty-name .*descriptor=numeric access=unknown .*type=other/,
+      'lsof unnamed details': /predicate=empty-name .*type=FSEVENTS .*unnamed-count=9 unnamed-truncated=yes/,
     }[outcome]
     assert.match(failure, problem)
     assert.doesNotMatch(failure, /PrivateTypeMarker/)
+    if (outcome === 'lsof unnamed details') {
+      const records = failure.match(/\bunnamed=\S+/g)
+      assert.deepEqual(records, [
+        'unnamed=2,numeric,unknown,FSEVENTS,valid,empty',
+        'unnamed=2,numeric,unknown,CHAN,valid,empty',
+        'unnamed=2,numeric,read-write,NEXUS,valid,empty',
+        'unnamed=2,numeric,unknown,numeric-42,malformed,empty',
+        'unnamed=2,numeric,unknown,numeric-suffix-037,malformed,empty',
+        'unnamed=2,numeric,unknown,other,malformed,empty',
+        'unnamed=2,numeric,unknown,PIPE,repeated,empty',
+        'unnamed=2,numeric,unknown,REG,valid,missing',
+      ])
+      assert.doesNotMatch(failure, /privateTypeMarker|private-file-name|nfixture/)
+    }
     if (outcome.includes('name')) {
       assert.doesNotMatch(failure, /private-file-name|nfixture/)
       assert.match(await readFile(join(evidence, 'terminal-open-files-worktree.txt'), 'utf8'),
@@ -548,7 +567,7 @@ exit 1
       if [[ $fixture_mode == *' open-file scan' && $1 == /usr/sbin/lsof ]]; then
         print -rl "p$launcher" f3 ar "n$root/profile/proof" p61233 f4 ar 'nfixture' p61234 f5 ar 'nfixture'
         if [[ $fixture_mode == 'malformed open-file scan' ]]; then
-          print -rl fcwd 'nprivate-file-name'
+          print -rl fcwd 'nprivate-file-name' f6 'a ' tFSEVENTS n f7 'a ' tLINK n
         else
           print -rl f6 'a ' tPIPE n
         fi
@@ -664,7 +683,7 @@ exit 1
   }
   if (mode === 'malformed open-file scan') {
     assert.match(await readFile(join(evidence, 'terminal-home-startup.failure'), 'utf8'),
-      /^open-file-scan-malformed reason=name-without-access predicate=no-access name-length=medium name-shape=other control=no process=selected descriptor=cwd access=unset name-set=0 type=missing tags=n,f,n,end,end exit=3$/m)
+      /^open-file-scan-malformed reason=name-without-access predicate=no-access name-length=medium name-shape=other control=no process=selected descriptor=cwd access=unset name-set=0 type=missing tags=n,f,n,f,a unnamed-count=2 unnamed-truncated=no unnamed=\d,numeric,unknown,FSEVENTS,valid,empty unnamed=\d,numeric,unknown,LINK,valid,empty exit=3$/m)
     const scan = await readFile(join(evidence, 'terminal-open-files-startup.txt'), 'utf8')
     assert.match(scan, /^attempt=1 lsof=0 parser=7 selected=\d+(?:,\d+){2} missing=none\n$/)
     await assert.rejects(lstat(join(evidence, 'terminal-list-startup.json')), { code: 'ENOENT' })

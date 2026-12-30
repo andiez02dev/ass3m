@@ -537,8 +537,24 @@ home_open_files() {
         if(value=="mem" || value=="mmap") return "mapping"
         return "other"
       }
+      function type_label(value) {
+        if(value=="") return "missing"
+        if(value ~ /^(ATALK|BLK|CHAN|CHR|DIR|FIFO|FSEVENTS|IPv4|IPv6|KQUEUE|LINK|NEXUS|PIPE|PSXSEM|PSXSHM|REG|ndrv|rte|sock|systm|unix|vsock|vsockp)$/) return value
+        # The installed formatter uses %4d or *%03d for an unrecognized numeric type.
+        if(length(value)<=4 && value ~ /^ *[0-9]+$/) return "numeric-" (value+0)
+        if(value ~ /^\*[0-9][0-9][0-9]$/) return "numeric-suffix-" substr(value,2)
+        return "other"
+      }
+      function note_unnamed(shape) {
+        if(!file || noted || !selected[pid]) return
+        noted=1
+        if(++unnamed<=8) details=details sprintf(" unnamed=%d,%s,%s,%s,%s,%s",
+          selected[pid],descriptor,access_issue ? access_issue : modes[access],
+          type_issue && type=="" ? rejected_type : type_label(type),
+          type_issue ? type_issue : type=="" ? "missing" : "valid",shape)
+      }
       BEGIN {
-        count=split(pids, requested, ","); for(i=1;i<=count;i++) selected[requested[i]]=1
+        count=split(pids, requested, ","); for(i=1;i<=count;i++) selected[requested[i]]=i
         prior=tag="start"; after1=after2="end"
         modes[""]="unset"; modes["r"]="read"; modes["w"]="write"; modes["u"]="read-write"; modes[" "]="unknown"
       }
@@ -550,21 +566,31 @@ home_open_files() {
         if(name_detail && NR==rejected+2) after2=tag
       }
       /^p[0-9]+$/ {
-        if(file && !name) malformed("missing-file-name")
+        if(file && !name) {note_unnamed("missing"); malformed("missing-file-name")}
         pid=substr($0,2)
         if(!selected[pid]) malformed("unselected-pid")
         else if(seen[pid]++) malformed("duplicate-pid")
-        file=name=0; descriptor="none"; type=""; next
+        file=name=0; descriptor="none"; type=type_issue=""; next
       }
       /^f./ && !/^fNOFD$/ && pid {
-        if(file && !name) malformed("missing-file-name")
-        file=1; name=0; access=type=""; descriptor=descriptor_kind(substr($0,2)); next
+        if(file && !name) {note_unnamed("missing"); malformed("missing-file-name")}
+        file=1; name=noted=0; access=access_issue=type=type_issue=""; descriptor=descriptor_kind(substr($0,2)); next
       }
       /^a[rwu ]$/ && file && !name && access=="" {access=substr($0,2); next}
       /^t[[:alnum:]_+-]+$/ && file && !name && access!="" && type=="" {type=substr($0,2); next}
-      /^t/ {malformed("type-field-out-of-order-or-repeated"); next}
+      /^t/ {
+        if(file && !name) {
+          if(type!="" || type_issue) type_issue="repeated"
+          else {
+            type_issue=$0 ~ /^t[[:alnum:]_+-]+$/ ? "out-of-order" : "malformed"
+            rejected_type=type_label(substr($0,2))
+          }
+        }
+        malformed("type-field-out-of-order-or-repeated"); next
+      }
       # macOS can emit a tag-only name for an anonymous pipe during descriptor churn.
       /^n$/ && file && !name && descriptor=="numeric" && access==" " && type=="PIPE" {
+        if(type_issue) note_unnamed("empty")
         name=1
         next
       }
@@ -579,19 +605,22 @@ home_open_files() {
       /^fNOFD$/ {malformed("unavailable-descriptors"); next}
       /^f/ {malformed("descriptor-field-out-of-order-or-empty"); next}
       /^a/ {
+        if(file && !name) access_issue=$0=="a-" ? "unknown-with-lock" : $0 !~ /^a[rwu ]$/ ? "malformed" : "repeated"
         if($0=="a-") malformed("access-mode-unknown-with-lock")
         else if($0 !~ /^a[rwu ]$/) malformed("invalid-access-mode")
         else malformed("access-field-out-of-order-or-repeated")
         next
       }
       /^n/ {
+        if($0=="n" && !name) note_unnamed("empty")
+        else if($0!="n") noted=1
         if(!bad) {
           payload=substr($0,2)
           size=length(payload)
           predicate=!file ? "no-descriptor" : name ? "name-already-set" : access=="" ? "no-access" : "empty-name"
           size_class=!size ? "zero" : size<=8 ? "short" : size<=64 ? "medium" : "long"
           shape=!size ? "empty" : payload ~ /^[[:space:]]+$/ ? "whitespace" : substr(payload,1,1)=="/" ? "absolute" : "other"
-          type_note=type=="" ? "missing" : type ~ /^(PIPE|REG|DIR|CHR|BLK|FIFO|KQUEUE|PSXSEM|PSXSHM|unix|IPv[46]|rte|systm)$/ ? type : "other"
+          type_note=type_label(type)
           name_detail=sprintf(" predicate=%s name-length=%s name-shape=%s control=%s process=%s descriptor=%s access=%s name-set=%d type=%s tags=%s,%s,n",
             predicate,size_class,shape,payload ~ /[[:cntrl:]]/ ? "yes" : "no",
             !pid ? "none" : selected[pid] ? "selected" : "unselected",file ? descriptor : "none",modes[access],name,type_note,before,prior)
@@ -603,7 +632,7 @@ home_open_files() {
       }
       NF {malformed("unexpected-field")}
       END {
-        if(file && !name) malformed("missing-file-name")
+        if(file && !name) {note_unnamed("missing"); malformed("missing-file-name")}
         for(i=1;i<=count;i++) {
           pid=requested[i]; if(seen[pid] && !covered[pid]) malformed("pid-without-complete-file")
           if(!covered[pid]) {printf "%s%s", sep,pid; sep=","}
@@ -613,6 +642,7 @@ home_open_files() {
         if(bad) {
           printf ":%s",bad
           if(name_detail) printf "%s,%s,%s",name_detail,after1,after2
+          if(unnamed) printf " unnamed-count=%d unnamed-truncated=%s%s",unnamed,(unnamed>8 ? "yes" : "no"),details
           exit 7
         }
         if(!profile) exit 5
