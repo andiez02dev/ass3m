@@ -314,16 +314,33 @@ for (const [mode, exitCode, cleanup] of [
   ['busy', 124, 'unresolved'], ['released case', 124, 'clean'], ['startup', 73, 'clean'], ['INT', 130, 'clean'],
   ['TERM', 143, 'clean'], ['HUP', 143, 'clean'], ['restored terminal', 3, 'clean'],
   ['hide-failure', 125, 'clean'], ['hide-unreadable', 125, 'unresolved'],
+  ['private window', 3, 'clean'], ['window during terminal wait', 3, 'clean'], ['window check failure', 3, 'clean'], ['window check unavailable', 3, 'clean'],
 ]) {
 test(`S3: ${mode} preserves the exit code and records stand-in cleanup`, { skip: process.platform !== 'darwin' }, async t => {
-  const { dir, sha } = await fixture(t)
+  const { dir, call, sha } = await fixture(t)
   const evidence = join(dir, '.flow/test/evidence/trial')
   await mkdir(evidence)
   for (const name of ['owner.lock', 'case.lock', 'action.lock']) await writeFile(join(evidence, name), '')
   await writeFile(join(evidence, 'state'), 'prepared\n')
   await writeFile(join(evidence, 'runner-sha'), `${sha}\n`)
   await writeFile(join(evidence, 'live-before.txt'), '{"pid":2,"runtime":"live"}\n')
-  await writeFile(join(evidence, 'osascript'), '#!/bin/sh\nprintf "hide refused\\n" > "$FIXTURE_EVIDENCE/hide-attempt"\nexit 1\n', { mode: 0o700 })
+  await writeFile(join(evidence, 'osascript'), `#!/bin/sh
+case "$*" in *CGWindowListCopyWindowInfo*)
+  # Arguments: -l JavaScript -e <script> <root> <pid> <seconds>
+  [ "$FIXTURE_MODE" != 'window check unavailable' ] || exit 1
+  [ "$6" != 0 ] || exit 0
+  [ "$FIXTURE_MODE" != 'window check failure' ] || { sleep 0.3; exit 1; }
+  if [ "$FIXTURE_MODE" = 'private window' ] || [ "$FIXTURE_MODE" = 'window during terminal wait' ]; then
+    until [ -e "$FIXTURE_EVIDENCE/window-shown" ]; do sleep 0.05; done
+    echo "2026-12-29T16:06:20.280Z pid=$6 layer=0 alpha=1 size=1920x1050 hide=confirmed"
+    exit 0
+  fi
+  while kill -0 "$6" 2>/dev/null; do sleep 0.1; done
+  exit 0 ;;
+esac
+printf "hide refused\\n" > "$FIXTURE_EVIDENCE/hide-attempt"
+exit 1
+`, { mode: 0o700 })
   const command = `
     source "$1"; shift
     fixture_mode=$1
@@ -365,6 +382,7 @@ test(`S3: ${mode} preserves the exit code and records stand-in cleanup`, { skip:
       case "$1:$2" in
         status:*) printf '{"ok":true,"result":{"app":{"running":true,"pid":%s},"runtime":{"reachable":true,"state":"ready","appVersion":"1.4.324","runtimeId":"fixture"}}}\n' "$launcher" ;;
         terminal:create)
+          if [[ $fixture_mode == 'window during terminal wait' ]]; then date +%s > "$E/window-shown"; print '{"ok":true}'; return; fi
           mkdir -p "$root/tmp"
           print "HOME=$root/home PID=61234" > "$root/tmp/home-startup"
           print '{"ok":true}' ;;
@@ -373,11 +391,16 @@ test(`S3: ${mode} preserves the exit code and records stand-in cleanup`, { skip:
     }
     functions[fixture_startup_gate]=$functions[startup_gate]
     startup_gate() {
-      if [[ $fixture_mode == 'restored terminal' ]]; then fixture_startup_gate; return; fi
+      if [[ $fixture_mode == ('restored terminal'|'window during terminal wait') ]]; then fixture_startup_gate; return; fi
       app_identity=$(row_identity "$(row_for "$(process_list)" "$launcher")")
       runtime_id=fixture
       case $fixture_mode in
         startup) return 73 ;;
+        'private window')
+          date +%s > "$E/window-shown"
+          # A slow step must be interrupted for the run to end in time.
+          bounded 30 sleep 20 ;;
+        'window check failure') bounded 30 sleep 20 ;;
         INT|TERM|HUP) process_match "$(<"$E/supervisor")" && kill "-$fixture_mode" "$supervisor_pid" ;;
       esac
     }
@@ -415,12 +438,15 @@ test(`S3: ${mode} preserves the exit code and records stand-in cleanup`, { skip:
       first=$?
       qa_main stop trial || exit 91
       exit "$first"
+    elif [[ $fixture_mode == window* || $fixture_mode == 'private window' ]]; then
+      # Long limits, so that only the window check can end the run early.
+      qa_main start trial --approval fixture --hidden --total-max 60
     else
       qa_main start trial --approval fixture --hidden --total-max 4
     fi
   `
   const outcome = await exec('zsh', ['-f', '-c', command, 'qa-test', cli, mode],
-    { cwd: dir, env: { ...process.env, PATH: `${evidence}:${process.env.PATH}`, FIXTURE_EVIDENCE: evidence }, timeout: 10000 })
+    { cwd: dir, env: { ...process.env, PATH: `${evidence}:${process.env.PATH}`, FIXTURE_EVIDENCE: evidence, FIXTURE_MODE: mode }, timeout: 10000 })
     .then(() => ({ code: 0 }), error => error)
   const record = await readFile(join(evidence, 'cleanup.txt'), 'utf8')
   assert.ok(outcome.code === exitCode && !outcome.killed, `Expected exit ${exitCode}, got ${outcome.code}\n${record}`)
@@ -428,8 +454,29 @@ test(`S3: ${mode} preserves the exit code and records stand-in cleanup`, { skip:
   if (mode === 'hide-unreadable') {
     assert.match(record, /limit exceeded: app ownership or exit unverified/)
     assert.doesNotMatch(record, /signal (TERM|KILL) to /)
+  } else if (mode === 'window check unavailable') {
+    assert.match(record, /Window check unavailable, app not started/)
+    await assert.rejects(lstat(join(evidence, 'launch.time')), { code: 'ENOENT' })
   } else {
     assert.match(record, /App exit confirmed/)
+  }
+  const windowSeen = mode === 'private window' || mode === 'window during terminal wait'
+  if (windowSeen || mode === 'window check failure') {
+    const lost = await readFile(join(evidence, 'isolation-lost'), 'utf8')
+    assert.match(lost, windowSeen
+      ? /^Hidden run ended: private window \S+ pid=\d+ layer=0 alpha=1 size=1920x1050 hide=confirmed\n$/
+      : /^Hidden run ended: window check failed\n$/)
+    assert.ok(record.includes(lost.trim()))
+    const { stdout } = await call('report', 'trial')
+    assert.match(stdout, /^Result: BLOCKED$/m)
+    assert.ok(stdout.includes(lost))
+  } else if (['INT', 'TERM', 'HUP'].includes(mode)) {
+    assert.match(record, /Window check: no private window seen/)
+    await assert.rejects(lstat(join(evidence, 'isolation-lost')), { code: 'ENOENT' })
+  }
+  if (windowSeen) {
+    const [shown, stopping] = await Promise.all(['window-shown', 'stopping.time'].map(name => readFile(join(evidence, name), 'utf8')))
+    assert.ok(stopping - shown <= 2, `shutdown began ${stopping - shown} s after the window`)
   }
   if (mode === 'restored terminal') {
     assert.ok((await lstat(join(evidence, 'terminal-create-startup.json'))).size)
@@ -454,9 +501,23 @@ test(`S3: ${mode} preserves the exit code and records stand-in cleanup`, { skip:
 })
 }
 
+test('S3: only a hidden launch asks Orca to start without a window', { skip: process.platform !== 'darwin' }, async t => {
+  const { dir } = await fixture(t)
+  const bin = join(dir, 'Orca.app/Contents/MacOS')
+  await mkdir(bin, { recursive: true })
+  await mkdir(join(dir, 'log'))
+  await writeFile(join(bin, 'Orca'), '#!/bin/sh\necho "$ORCA_BACKGROUND_LAUNCH|$*"\n', { mode: 0o700 })
+  const launch = async hidden => {
+    await exec('zsh', ['-f', '-c', 'source "$1"; root=$2 hidden=$3; launch_private; wait $launcher', 'qa-test', cli, dir, hidden], { cwd: dir })
+    return readFile(join(dir, 'log/orca.log'), 'utf8')
+  }
+  assert.equal(await launch('1'), `1|--user-data-dir=${dir}/profile --use-mock-keychain --orca-background-open\n`)
+  assert.equal(await launch('0'), `|--user-data-dir=${dir}/profile --use-mock-keychain\n`)
+})
+
 for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused PID', 'live after zombie',
-  'exiting name', 'another program', 'a changed command without']) {
-  test(`S3: stop observes ${afterTerm} after TERM`, { skip: process.platform !== 'darwin' }, async t => {
+  'exiting name', 'another program', 'a changed command before']) {
+  test(`S3: stop observes ${afterTerm}${afterTerm.endsWith('before') ? '' : ' after'} TERM`, { skip: process.platform !== 'darwin' }, async t => {
     const { dir, sha } = await fixture(t)
     const evidence = await readyFixture(dir, sha)
     await writeFile(join(evidence, 'state'), 'prepared\n')
@@ -477,6 +538,8 @@ for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused P
       clear_registrations() { return 0; }
       remove_root() { : > "$E/removed"; }
       launch_private() { launcher=51234; }
+      window_check() { return 0; }
+      watch_windows() { return 0; }
       startup_gate() {
         app_identity=$(row_identity "$(row_for "$(process_list)" "$launcher")")
         : > "$E/stop-request"
@@ -488,7 +551,7 @@ for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused P
         print "\${row_state}1 0 0 Tue Dec 29 10:01:36 2026 init"
         print "\${row_state}1286 1 -2 Mon Dec 21 11:19:15 2026 nobody-daemon"
         print "\${row_state}\${supervisor_pid:-41234} 1 $UID Tue Dec 29 10:01:36 2026 fixture-supervisor"
-        if [[ $fixture_mode == 'a changed command without' && -e $E/stopping.time ]]; then
+        if [[ $fixture_mode == 'a changed command before' && -e $E/stopping.time ]]; then
           print "\${row_state}51234 $supervisor_pid $UID Tue Dec 29 10:01:37 2026 secret-program"
         elif [[ ! -e $E/term-delivered ]]; then
           print "\${row_state}51234 $supervisor_pid $UID Tue Dec 29 10:01:37 2026 fixture-app"
@@ -514,6 +577,7 @@ for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused P
         return 0
       }
       kill() {
+        [[ $1 != -0 ]] || { builtin kill "$@"; return; }
         print -r -- "$*" >> "$E/attempted-signals"
         [[ $1 == -TERM && $2 == 51234 && ! -e $E/term-delivered ]] || return 99
         : > "$E/term-delivered"
@@ -526,7 +590,7 @@ for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused P
     `
     const { stdout } = await exec('zsh', ['-f', '-c', command, 'qa-test', cli, afterTerm], { cwd: dir, timeout: 8000 })
     const record = await readFile(join(evidence, 'cleanup.txt'), 'utf8')
-    if (afterTerm === 'a changed command without') {
+    if (afterTerm === 'a changed command before') {
       await assert.rejects(readFile(join(evidence, 'attempted-signals')), { code: 'ENOENT' })
     } else {
       assert.equal(await readFile(join(evidence, 'attempted-signals'), 'utf8'), '-TERM 51234\n')
@@ -545,7 +609,7 @@ for (const afterTerm of ['zombie', 'persistent zombie', 'partial row', 'reused P
         'reused PID': /App PID identity changed/,
         'live after zombie': /App PID returned to a live state after exit/,
         'another program': /limit exceeded.* state=S .* check=other-program\)/,
-        'a changed command without': /App PID identity changed \(.* check=other-program\)/,
+        'a changed command before': /App PID identity changed \(.* check=other-program\)/,
         'persistent zombie': /limit exceeded.* \(pid=51234 parent=1 uid=\d+ state=Z start=Tue Dec 29 10:01:37 2026 check=awaiting-reap\)/,
       }[afterTerm] ?? /limit exceeded.* check=fields\)/
       assert.match(record, problem)

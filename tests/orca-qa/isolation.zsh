@@ -22,16 +22,29 @@ desktop_preflight() {
 
 clock_now() { python3 -c 'import time; print(time.monotonic())'; }
 tick() { zselect -t 10 || :; }
+# Ends the command at its limit, or as soon as the caller's "abort_file" exists.
 bounded() {
   local remaining=$1
   shift
   (( remaining > 0 )) || return 124
-  python3 -c 'import subprocess, sys
+  python3 -c 'import os, subprocess, sys, time
+end, abort = time.monotonic() + float(sys.argv[1]), sys.argv[2]
+child = subprocess.Popen(sys.argv[3:])
+code = None
 try:
-    result = subprocess.run(sys.argv[2:], timeout=float(sys.argv[1]))
-except subprocess.TimeoutExpired:
-    sys.exit(124)
-sys.exit(result.returncode if result.returncode >= 0 else 128 - result.returncode)' "$remaining" "$@"
+    while code is None:
+        left = end - time.monotonic()
+        if left <= 0 or abort and os.path.exists(abort):
+            sys.exit(124)
+        try:
+            code = child.wait(min(left, 0.1))
+        except subprocess.TimeoutExpired:
+            pass
+finally:
+    if code is None:
+        child.kill()
+        child.wait()
+sys.exit(code if code >= 0 else 128 - code)' "$remaining" "${abort_file:-}" "$@"
 }
 host_command() {
   if [[ -n ${command_limit:-} ]]; then
@@ -65,6 +78,8 @@ private_env() {
     XDG_STATE_HOME="$root/home/.local/state" XDG_CACHE_HOME="$root/home/.cache" XDG_DATA_HOME="$root/home/.local/share" \
     GIT_CONFIG_NOSYSTEM=1 DO_NOT_TRACK=1 ORCA_TELEMETRY_DISABLED=1 ORCA_DISABLE_MACOS_LOGIN_SHELL=1)
   if [[ ${launching:-0} == 1 ]]; then
+    # Orca 1.4.324 code: no main window and no Dock icon. The menu bar icon still appears.
+    (( ! hidden )) || environment+=(ORCA_BACKGROUND_LAUNCH=1)
     exec "${environment[@]}" "$@"
   elif [[ -n ${command_limit:-} ]]; then
     bounded "$(( command_limit - $(clock_now) ))" "${environment[@]}" "$@"
@@ -445,7 +460,7 @@ check_runtime() {
 with_action() (
   local kind=$1
   shift
-  local app_identity runtime_id action_fd
+  local app_identity runtime_id action_fd abort_file=$E/isolation-lost
   local -F app_deadline window_deadline command_limit left
   load_ready && state_is ready || return 3
   command_limit=$(action_end) || return
@@ -500,7 +515,7 @@ prove_home() {
   local -F until=$(( $(clock_now) + 20 ))
   if [[ -n ${command_limit:-} ]] && (( command_limit < until )); then until=$command_limit; fi
   until [[ -s $file ]]; do
-    (( $(clock_now) < until )) || return 124
+    (( $(clock_now) < until )) && [[ ! -e ${abort_file:-} ]] || return 124
     tick
   done
   [[ -f $file && ! -L $file ]] || return 3
@@ -537,6 +552,56 @@ launch_private() {
   expected_command="${(j: :)args}"
   ( local launching=1; private_env "${args[@]}" ) > "$root/log/orca.log" 2>&1 &
   launcher=$!
+}
+# Prints the first on-screen window that belongs to the app PID or to a program inside the root, after asking
+# its owner to hide. Prints nothing when the app is gone or the time is up. Fails if the list is unreadable.
+window_check() {
+  bounded "$(( $2 + 5 ))" osascript -l JavaScript -e '
+    ObjC.import("AppKit")
+    ObjC.import("CoreGraphics")
+    ObjC.bindFunction("proc_pidpath", ["int", ["int", "void *", "unsigned int"]])
+    ObjC.bindFunction("kill", ["int", ["int", "int"]])
+    function run([root, pid, seconds]) {
+      const app = Number(pid), end = Date.now() + Number(seconds) * 1000
+      const sleep = time => $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(time))
+      const inside = owner => {
+        const path = $.NSMutableData.dataWithLength(4096)
+        const size = $.proc_pidpath(owner, path.mutableBytes, 4096)
+        if (size <= 0) return false
+        const text = $.NSString.alloc.initWithDataEncoding(path.subdataWithRange($.NSMakeRange(0, size)), $.NSUTF8StringEncoding)
+        return ObjC.unwrap(text).startsWith(root + "/")
+      }
+      while (true) {
+        const list = ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)))
+        if (!list || !list.length) throw Error("window list unreadable")
+        const found = list.find(w => w.kCGWindowOwnerPID === app || inside(w.kCGWindowOwnerPID))
+        if (found) {
+          const seen = new Date().toISOString(), owner = found.kCGWindowOwnerPID, size = found.kCGWindowBounds
+          const target = $.NSRunningApplication.runningApplicationWithProcessIdentifier(owner)
+          // macOS cannot hide an accessory app, which is what a background launch is.
+          if (!target.isNil() && target.activationPolicy === $.NSApplicationActivationPolicyRegular) {
+            target.hide
+            for (let i = 0; i < 20 && !target.isHidden; i++) sleep(0.05)
+          }
+          const hide = !target.isNil() && target.isHidden ? "confirmed" : "unconfirmed"
+          return `${seen} pid=${owner} layer=${found.kCGWindowLayer} alpha=${found.kCGWindowAlpha} size=${size.Width}x${size.Height} hide=${hide}`
+        }
+        if (Date.now() >= end || $.kill(app, 0) !== 0) return ""
+        sleep(0.2)
+      }
+    }' "$root" "$1" "$2"
+}
+# Background part of a hidden run. After a window or a failed check, isolation-lost ends the run as BLOCKED.
+watch_windows() {
+  local abort_file='' seen reason=''
+  while [[ $sysparams[ppid] == $supervisor_pid ]] && kill -0 "$launcher" 2>/dev/null; do
+    seen=$(window_check "$launcher" 10) || { reason='window check failed'; break; }
+    [[ -z $seen ]] || { reason="private window $seen"; break; }
+  done
+  [[ -n $reason || -e $E/stopping.time ]] || reason='app ended by itself'
+  [[ -n $reason ]] || { record 'Window check: no private window seen'; return; }
+  print -r -- "Hidden run ended: $reason" > "$E/isolation-lost"
+  record "Hidden run ended: $reason"
 }
 find_app() {
   local rows
@@ -750,6 +815,7 @@ cleanup_started() {
 supervisor_exit() {
   local first=$1 action_fd
   trap '' INT TERM HUP
+  abort_file=''
   local -F now=$(clock_now) deadline left
   deadline=$(( now + APP_RESERVE ))
   if (( app_deadline > 0 && app_deadline < deadline )); then deadline=$app_deadline; fi
@@ -774,6 +840,11 @@ supervisor_exit() {
   else
     never_started_cleanup || cleanup_rc=$?
   fi
+  if [[ -n $watcher ]]; then
+    # The check ends with the app. After an unresolved cleanup it ends with this supervisor.
+    (( cleanup_rc )) || repeat 60; do kill -0 "$watcher" 2>/dev/null || break; tick; done
+    [[ ! -e $E/isolation-lost ]] || (( first )) || first=3
+  fi
   if (( ! cleanup_rc )); then
     stamp cleaned && write_state clean
   else
@@ -785,7 +856,7 @@ supervisor_exit() {
   exit "$first"
 }
 start_run() (
-  local owner_fd app_identity='' runtime_id='' launcher='' expected_command='' daemon_pid='' supervisor_pid=$sysparams[pid]
+  local owner_fd app_identity='' runtime_id='' launcher='' watcher='' abort_file='' expected_command='' daemon_pid='' supervisor_pid=$sysparams[pid]
   local -F born=0 app_deadline=0 window_deadline=0 now
   lock owner 0 owner_fd && state_is prepared && read_root || return 3
   checkout_matches || return 3
@@ -796,6 +867,11 @@ start_run() (
   trap 'exit 130' INT
   trap 'exit 143' TERM HUP
   [[ $(bundle_version) == "$ORCA_VERSION" ]] && stopped_status before-start && stopped_scans && live_gate || return 3
+  if (( hidden )); then
+    local seen
+    seen=$(window_check 0 0) && [[ -z $seen ]] || { record 'Window check unavailable, app not started'; return 3; }
+    abort_file=$E/isolation-lost
+  fi
   stamp launch || return
   born=$(clock_now) || return
   app_deadline=$(( born + total_max ))
@@ -805,10 +881,15 @@ start_run() (
   fi
   print -rl -- "$app_deadline" "$window_deadline" > "$E/deadlines" || return
   launch_private || return
+  if (( hidden )); then
+    watch_windows < /dev/null > /dev/null 2>&1 &
+    watcher=$!
+  fi
   record "Private launcher PID $launcher"
   local rc=0
   startup_gate || rc=$?
   if (( rc )); then
+    [[ ! -e $E/isolation-lost ]] || return 3
     print 'Startup isolation could not be verified' > "$E/isolation-lost"
     return "$rc"
   fi
