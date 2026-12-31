@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from '../plugins/mergecraft-tracker/agents.mjs'
-import { ROLE_AVATARS, ROLE_ICONS, STAGE_ICONS } from '../plugins/mergecraft-tracker/icons.mjs'
-import { ownerItems, reviewReport, STAGES, stageFor, stageProgress, trackerModel } from '../plugins/mergecraft-tracker/stages.mjs'
+import { attentionQueue, counts, nextTarget, paneRole, paneState, roleName, rowAgents, statusItem } from '../plugins/ass3m-tracker/agents.mjs'
+import { ROLE_AVATARS, ROLE_ICONS, STAGE_ICONS } from '../plugins/ass3m-tracker/icons.mjs'
+import { ownerItems, reviewReport, STAGES, stageFor, stageProgress, trackerModel } from '../plugins/ass3m-tracker/stages.mjs'
 
 test('agent states and outcomes map to Tracker states', () => {
   for (const [outcome, finished] of [
@@ -26,17 +26,18 @@ test('agent states and outcomes map to Tracker states', () => {
   ]) assert.equal(paneRole(title, agent), role)
 })
 
-const builderTask = 'Read ~/.agents/mergecraft/builder.md before anything else.'
+const builderTask = 'Read ~/.agents/ass3m/builder.md before anything else.'
 
 test('only exact ASS3M task titles supply a missing pane role', () => {
   for (const role of ['lead', 'builder', 'reviewer', 'tester']) {
-    const path = '~/.agents/mergecraft/' + role + '.md'
+    const path = '~/.agents/ass3m/' + role + '.md'
+    assert.equal(paneRole(null, null, 'Read ' + path.replace('ass3m', 'mergecraft') + ' before anything else.'), role)
     assert.equal(paneRole('Summary', 'claude', 'Read ' + path + ' before anything else.'), role)
     assert.equal(paneRole(null, null, 'Read `' + path + '` before anything else.'), role)
   }
   assert.equal(paneRole('lead · x', 'claude', builderTask), 'lead')
-  for (const task of ['Read ~/.agents/mergecraft/builder.md', builderTask + ' More', builderTask.toUpperCase(),
-    'Read ~/.agents/mergecraft/scribe.md before anything else.', 'AND-24: Builder']) {
+  for (const task of ['Read ~/.agents/ass3m/builder.md', builderTask + ' More', builderTask.toUpperCase(),
+    'Read ~/.agents/ass3m/scribe.md before anything else.', 'AND-24: Builder']) {
     assert.equal(paneRole('Summary', 'claude', task), 'claude')
     assert.equal(paneRole(null, null, task), 'agent')
   }
@@ -206,7 +207,7 @@ test('Tracker groups real rows, keeps global attention and prepares named worktr
 })
 
 test('Task model describes live roles, records and the most recent activity from each source', async () => {
-  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const { taskModel } = await import('../plugins/ass3m-tracker/task.mjs')
   const row = {
     id: 'task', name: 'retry', branch: 'feature/retry', stage: 'verify', label: 'Built',
     owner: true, next: 'Owner — approve QA', tester: 'PASS',
@@ -246,7 +247,7 @@ test('Task model describes live roles, records and the most recent activity from
 })
 
 test('Task Build summarizes dispatch IDs and preserves the full detail', async () => {
-  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const { taskModel } = await import('../plugins/ass3m-tracker/task.mjs')
   const first = 'ctx_0123456789ab (task task_0, run run_0), Builder terminal term_0'
   const second = 'ctx_abcdef012345 (task task_1), same Builder terminal'
   for (const [dispatch, expected] of [
@@ -262,7 +263,7 @@ test('Task Build summarizes dispatch IDs and preserves the full detail', async (
 })
 
 test('Task shows a started Builder and keeps the card without focus when status is unavailable', async () => {
-  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const { taskModel } = await import('../plugins/ass3m-tracker/task.mjs')
   const agents = rowAgents([startedBuilder], new Map())
   for (const row of [{ agents }, { agents: null, lastAgents: agents }]) {
     const model = taskModel(row)
@@ -274,7 +275,7 @@ test('Task shows a started Builder and keeps the card without focus when status 
 })
 
 test('Task shows the more urgent Builder across layout and started panes', async () => {
-  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const { taskModel } = await import('../plugins/ass3m-tracker/task.mjs')
   for (const waiting of ['started', 'layout']) {
     const agents = rowAgents([
       { ...startedBuilder, state: waiting === 'started' ? 'waiting' : 'done' },
@@ -287,7 +288,7 @@ test('Task shows the more urgent Builder across layout and started panes', async
 })
 
 test('Task model keeps every pane without an ASS3M role, including duplicate CLI names', async () => {
-  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const { taskModel } = await import('../plugins/ass3m-tracker/task.mjs')
   const codex = { role: 'codex', title: null, terminalId: 'pane-1', cli: 'codex', state: 'working', label: 'Working', since: 1 }
   const claude = { role: 'claude', title: null, terminalId: 'pane-2', cli: 'claude', state: 'done', label: 'Done', since: 2 }
   const row = { id: 'task', stage: 'review', agents: [codex, claude] }
@@ -307,8 +308,8 @@ test('Task model keeps every pane without an ASS3M role, including duplicate CLI
   assert.equal(partial.agentStatusUnavailable, true)
   assert.deepEqual(partial.otherAgents, lastAgents.map(agent => ({ ...withFocus(agent), terminalId: null, focus: null })))
   assert.deepEqual(taskModel({ ...row, agents: [lead] }).otherAgents, [])
-  for (const title of [null, 'AND-24: Builder', 'Read ~/.agents/mergecraft/scribe.md before anything else.',
-    builderTask + ' More', 'Read ~/.agents/mergecraft/builder.md']) {
+  for (const title of [null, 'AND-24: Builder', 'Read ~/.agents/ass3m/scribe.md before anything else.',
+    builderTask + ' More', 'Read ~/.agents/ass3m/builder.md']) {
     const agents = rowAgents([{ ...startedBuilder, task: title && { title } }], new Map())
     const model = taskModel({ agents })
     assert.equal(model.otherAgents[0].terminalId, 'started')
@@ -317,7 +318,7 @@ test('Task model keeps every pane without an ASS3M role, including duplicate CLI
 })
 
 test('Task model keeps the review result and the parser reason available to the page', async () => {
-  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const { taskModel } = await import('../plugins/ass3m-tracker/task.mjs')
   const sha = 'c'.repeat(40)
   const cases = [
     [{ state: 'current', verdict: 'PASS', sha }, 'Passed', /PASS covers ccccccc/],
@@ -350,7 +351,7 @@ test('each role avatar matches the approved Humation original with only the new 
     reviewer: 'ef3d86df9dc2ac83882c0ff1c14a0981b425acef63d19105af60ef9d9870af2a'
   }
   assert.deepEqual(Object.keys(ROLE_AVATARS).map(roleName), ['Tech Lead', 'Builder', 'QA Tester', 'Code Reviewer'])
-  const plugin = new URL('../plugins/mergecraft-tracker/', import.meta.url)
+  const plugin = new URL('../plugins/ass3m-tracker/', import.meta.url)
   for (const [role, hash] of Object.entries(originals)) {
     assert.equal(ROLE_AVATARS[role], './assets/sidebar-avatars/' + role + '.svg')
     const path = './assets/avatars/' + role + '.svg'
@@ -381,7 +382,7 @@ test('T26: the HTML sidebar ships the four approved CC0 portraits and their prov
       'seed=QA%20Tester&backgroundColor=fbd4de&hat=variant07&hatProbability=100&hatColor=dc476a&hair=long01&hairColor=4d262d&skinColor=f5cfa0&clothing=variant03&clothingColor=b84364&glassesProbability=0&mouth=happy06&beardProbability=0&accessoriesProbability=0'
     ],
   }
-  const noticePath = 'plugins/mergecraft-tracker/assets/sidebar-avatars/LICENSE.md'
+  const noticePath = 'plugins/ass3m-tracker/assets/sidebar-avatars/LICENSE.md'
   const noticeUrl = new URL('../' + noticePath, import.meta.url)
   const notice = await readFile(noticeUrl, 'utf8')
   const lines = notice.split('\n')
@@ -402,7 +403,7 @@ test('T26: the HTML sidebar ships the four approved CC0 portraits and their prov
 })
 
 test('T10: Git details, review and activity keep complete evidence for the task', async () => {
-  const { taskModel } = await import('../plugins/mergecraft-tracker/task.mjs')
+  const { taskModel } = await import('../plugins/ass3m-tracker/task.mjs')
   const head = 'a'.repeat(40)
   const sha = 'b'.repeat(40)
   const base = 'c'.repeat(40)

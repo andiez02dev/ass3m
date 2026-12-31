@@ -1,2 +1,467 @@
 #!/bin/zsh
-exec "${0:A:h}/mergecraft" "$@"
+# ass3m: short commands for ASS3M in any Orca repo.
+set -euo pipefail
+FLOW="$HOME/.orca/ass3m/runtime"
+SRC=${0:A}   # symlinks resolved -> <repo>/bin/ass3m
+standalone=0
+[[ $SRC != "${HOME:A}/.local/bin/ass3m" ]] || standalone=1
+
+usage() { cat <<'EOF'
+Usage: ass3m <command> [args]
+
+  new <name> [-r repo] [-b base]   create an Orca worktree and open ASS3M in it
+  open [worktree]                  open ASS3M (Lead left, Builder right, tracker in plugin or pane) in a task
+                                   worktree; refuses a repo's main checkout (use new)
+  track [worktree]                 run the tracker in this terminal
+  ui [--port <port>] [--no-open]   open the local Web UI dashboard for the current repo (default port 4173)
+  start [--keep-open] <role> <request> [worktree]
+                                   start a fresh worker for a role from its request file
+                                   (the Reviewer only after you approved the round);
+                                   --keep-open keeps it open after it reports (a second Builder)
+  ls [-r repo]                     list worktrees (current repo, or all repos outside one)
+  publish-review .flow/review-r<n>.md
+                                   publish a completed report from stdin at an unused round path
+  set-status <status> [worktree]   change the Status line of .flow/plan.md (no status: show allowed moves)
+                                   refuses a mismatched Branch: or detached HEAD, warns if Branch: is missing
+                                   review-pass requires a clean checkout and PASS for current HEAD with no blocking findings in the
+                                   highest numbered .flow/review-r<n>.md (legacy .flow/review.md if none)
+  model <role> [--for cli|worker-start]   print a role's agent command (cli, default) or
+                                   worker-start flags for this worktree: ASS3M_<ROLE>, git config ass3m.<role>, else models.conf
+  status                           check the ASS3M install links
+  doctor                           report E2E tools and devices
+
+<worktree> is a path or a name from `ass3m ls`; omitted = current worktree (current directory outside Git).
+<repo> is an Orca repo name (`orca repo list`) or a path; omitted = repo of the current directory.
+EOF
+}
+
+die() { print -ru2 -- "ass3m: $*"; exit 1; }
+
+# Allowed plan Status transitions. The only copy: role files point to `ass3m set-status`.
+# A PASS goes back to building when code changes after it, so the new code is reviewed again;
+# built goes back to building when the Lead returns missing or red evidence to the same Builder.
+typeset -A NEXT=(
+  planned     building
+  changes     building
+  building    built
+  built       'review-pass changes building'
+  review-pass building
+)
+
+# One adapter per agent CLI: its terminal binary and how it takes a model and an effort.
+# `agy` is accepted as an alias for Orca's `antigravity` agent id.
+agent_bin() {   # <agent>
+  case $1 in
+    claude|codex) print -r -- "$1" ;;
+    antigravity|agy) print -r -- agy ;;
+    *) die "unknown agent '$1' (adapters: claude, codex, antigravity; alias: agy); fix models.conf or add one to agent_bin/agent_flags" ;;
+  esac
+}
+
+agent_flags() {   # <agent> <model> <effort>
+  case $1 in
+    claude|antigravity|agy) print -r -- "--model ${(q)2} --effort ${(q)3}" ;;
+    # Codex 0.180.0 has no interactive --effort for new, resumed, or forked sessions; -c preserves the role effort.
+    codex)                  print -r -- "-m ${(q)2} -c model_reasoning_effort=${(q)3}" ;;
+    *) die "unknown agent '$1' (adapters: claude, codex, antigravity; alias: agy); fix models.conf or add one to agent_bin/agent_flags" ;;
+  esac
+}
+
+# A role's start command: ASS3M_<ROLE> = <agent>/<model>/<effort> when set and non-empty, else
+# `git config ass3m.<role>` read in the target worktree so git's own order applies
+# (worktree > repo > global), else <ROLE>_AGENT/_MODEL/_EFFORT from models.conf, looked up by name.
+#   cli          -> agent CLI plus its flags, for a terminal --command
+#   worker-start -> --agent/--model/--effort for `orca orchestration worker-start`
+role_cmd() {   # <role> <cli|worker-start> [directory in the target worktree]
+  [[ $1 =~ ^[A-Za-z][A-Za-z0-9_]*$ ]] || die "unknown role '$1'"
+  local R=${(U)1} key="ass3m.${(L)1}" env_var="ASS3M_${(U)1}" a m e o bin flags
+  local settings="$HOME/.orca/ass3m/models.conf"
+  [[ -f $settings && ! -L $settings && ! -L ${settings:h} && ! -L ${settings:h:h} ]] || die "missing or unsafe $settings"
+  source "$settings"
+  a=${(P)${:-${R}_AGENT}:-}; m=${(P)${:-${R}_MODEL}:-}; e=${(P)${:-${R}_EFFORT}:-}
+  if [[ -n ${(P)env_var:-} ]]; then
+    o=${(P)env_var}
+    # The model is the middle part, so it may itself hold a slash.
+    [[ $o != *[$'\r\n']* && $o =~ '^[^/]+/.+/[^/]+$' ]] || die "$env_var must be <agent>/<model>/<effort>, not '$o'"
+    a=${o%%/*}; m=${${o#*/}%/*}; e=${o##*/}
+  elif [[ $R == *_* ]]; then
+    :  # Git does not accept underscores in variable names.
+  elif o=$(git -C "${3:-$PWD}" config -z --get "$key"); then   # preserve trailing newlines for validation
+    o=${o%$'\0'}
+    [[ $o != *[$'\r\n']* && $o =~ '^[^/]+/.+/[^/]+$' ]] || die "git config $key must be <agent>/<model>/<effort>, not '$o'"
+    a=${o%%/*}; m=${${o#*/}%/*}; e=${o##*/}
+  elif (( $? != 1 )); then die "cannot read git config $key in ${3:-$PWD}"; fi
+  [[ -n $a && -n $m && -n $e ]] || die "unknown role '$1': set ${R}_AGENT, ${R}_MODEL and ${R}_EFFORT in $HOME/.orca/ass3m/models.conf"
+  [[ $a == agy ]] && a=antigravity
+  bin=$(agent_bin "$a")
+  flags=$(agent_flags "$a" "$m" "$e")
+  case $2 in
+    cli) print -r -- "${(q)bin} $flags" ;;
+    worker-start) print -r -- "--agent ${(q)a} --model ${(q)m} --effort ${(q)e}" ;;
+    *) die "unknown target '$2' (cli or worker-start)" ;;
+  esac
+}
+
+# Main checkout of the git repo containing $1 (works from linked worktrees too).
+main_repo() {
+  local d; d=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  print -r -- "${d:h}"
+}
+
+# Orca --repo selector from -r value or the current directory.
+repo_selector() {
+  if [[ -n ${1:-} ]]; then
+    if [[ -d $1 ]]; then print -r -- "path:$(main_repo "$1" || print -r -- "${1:A}")"
+    else print -r -- "name:$1"; fi
+  else
+    local r; r=$(main_repo "$PWD") || return 1
+    print -r -- "path:$r"
+  fi
+}
+
+# Resolve a worktree argument (path, name or empty) to an absolute path.
+resolve_wt() {
+  local arg=${1:-}
+  if [[ -z $arg || -d $arg ]]; then
+    local dir=$PWD root
+    [[ -z $arg ]] || dir=${arg:A}
+    if root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) && [[ $root != "${dir:A}" ]]; then
+      dir=$root
+    fi
+    print -r -- "$dir"
+    return
+  fi
+  local here; here=$(main_repo "$PWD" 2>/dev/null || true)
+  orca worktree list --limit 1000 --json | python3 -c '
+import json, os, sys
+name, here = sys.argv[1], sys.argv[2]
+d = json.load(sys.stdin)
+if d.get("ok") is False: sys.exit("ass3m: Orca refused the worktree list")
+ws = d["result"]["worktrees"]
+hits = [w for w in ws if name in (w.get("displayName"), os.path.basename(w.get("path", "")))]
+if len(hits) > 1 and here:
+    mine = {w.get("repoId") for w in ws if w.get("path") == here}
+    hits = [w for w in hits if w.get("repoId") in mine] or hits
+hits = [w["path"] for w in hits]
+if not hits: sys.exit("ass3m: no Orca worktree named " + repr(name) + " (see: ass3m ls)")
+if len(hits) > 1: sys.exit("ass3m: several worktrees named " + repr(name) + ", pass a path:\n  " + "\n  ".join(hits))
+print(hits[0])' "$arg" "$here"
+}
+
+doctor_pin() {
+  local tool=$1 expected=$2 hint=$3 output observed line
+  if ! output=$("$tool" --version 2>/dev/null); then
+    print -r -- "missing $tool $hint"
+    return
+  fi
+  for line in "${(@f)output}"; do
+    if [[ $line =~ '^[0-9]+\.[0-9]+\.[0-9]+([-+][^[:space:]]+)?$' ]]; then
+      observed=$line
+    fi
+  done
+  if [[ $observed == "$expected" ]]; then
+    print -r -- "ok $tool $observed"
+  else
+    print -r -- "mismatch $tool found ${observed:-unknown version}, expected $expected. $hint"
+  fi
+}
+
+doctor() {
+  local pins="${SRC:h:h}/agents/ass3m/e2e/versions.conf" version runtimes avds
+  local PLAYWRIGHT_CLI_VERSION MAESTRO_VERSION E2E_NODE_MIN E2E_JAVA
+  local platform=$(uname -s)
+  local sdk=${ANDROID_HOME:-$HOME/Library/Android/sdk}
+  local node_hint='export PATH="$HOME/.nvm/versions/node/v24.22.2/bin:$PATH"'
+  local maestro_hint='export PATH="$HOME/.maestro/bin:$PATH"'
+  local sdk_hint='export ANDROID_HOME="$HOME/Library/Android/sdk"; export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"'
+  local avd_hint='printf "no\n" | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n ass3m-e2e -k "system-images;android-37.1;google_apis_playstore_ps16k;arm64-v8a" -d pixel_9'
+  [[ $standalone == 0 && -r $pins ]] || pins="$HOME/.agents/ass3m/e2e/versions.conf"
+  if [[ ! -r $pins ]]; then
+    print -r -- "missing pins $pins"
+    return
+  fi
+  source "$pins"
+  local java_hint='export JAVA_HOME="$(/usr/libexec/java_home -v '"$E2E_JAVA"')"; export PATH="$JAVA_HOME/bin:$PATH"'
+
+  if ! version=$(node --version 2>/dev/null); then
+    print -r -- "missing node Install Node $E2E_NODE_MIN or newer. $node_hint"
+  elif [[ $version =~ '^v([0-9]+)\.' ]] && (( match[1] >= E2E_NODE_MIN )); then
+    print -r -- "ok node $version"
+  else
+    print -r -- "mismatch node found $version, expected >= $E2E_NODE_MIN. $node_hint"
+  fi
+  doctor_pin playwright-cli "$PLAYWRIGHT_CLI_VERSION" "npm install -g @playwright/cli@$PLAYWRIGHT_CLI_VERSION"
+  if [[ $platform == Darwin && -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' ]]; then
+    print -r -- 'ok Chrome /Applications/Google Chrome.app'
+  elif version=$(google-chrome --version 2>/dev/null); then
+    print -r -- "ok Chrome $version"
+  else
+    print -r -- 'missing Chrome Install Google Chrome from https://www.google.com/chrome/'
+  fi
+  MAESTRO_CLI_NO_ANALYTICS=1 MAESTRO_DISABLE_UPDATE_CHECK=true MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true \
+    doctor_pin maestro "$MAESTRO_VERSION" "Install Maestro $MAESTRO_VERSION from https://github.com/mobile-dev-inc/maestro/releases/tag/cli-$MAESTRO_VERSION. $maestro_hint"
+  if ! version=$(java -version 2>&1); then
+    print -r -- "missing Java Install JDK $E2E_JAVA. $java_hint"
+  elif [[ $version =~ 'version "([0-9]+)([^"]*)"' ]] && (( match[1] == E2E_JAVA )); then
+    print -r -- "ok Java ${match[1]}${match[2]}"
+  else
+    print -r -- "mismatch Java expected JDK $E2E_JAVA. $java_hint"
+  fi
+  if version=$(command -v adb); then
+    print -r -- "ok adb $version"
+  else
+    print -r -- "missing adb $sdk_hint"
+  fi
+  if ! avds=$("$sdk/emulator/emulator" -list-avds 2>/dev/null) || [[ -z $avds ]]; then
+    print -r -- "missing AVDs $sdk_hint; $avd_hint"
+  elif (( ${(f)avds[(Ie)ass3m-e2e]} )); then
+    print -r -- "ok AVDs ${avds//$'\n'/, }"
+  else
+    print -r -- "mismatch AVDs found ${avds//$'\n'/, }. $avd_hint"
+  fi
+  if [[ $platform != Darwin ]]; then
+    print -r -- 'skipped iOS Simulator requires macOS'
+  elif runtimes=$(xcrun simctl list runtimes 2>/dev/null) && [[ $runtimes == *$'\niOS '* ]]; then
+    runtimes=${runtimes#*$'\n'}
+    print -r -- "ok iOS ${runtimes//$'\n'/, }"
+    local devices line runtime=''
+    local -a booted=()
+    if devices=$(xcrun simctl list devices booted 2>/dev/null); then
+      for line in "${(@f)devices}"; do
+        if [[ $line =~ '^-- (iOS .+) --$' ]]; then
+          runtime=$match[1]
+        elif [[ $line == '-- '*' --' ]]; then
+          runtime=''
+        elif [[ -n $runtime && $line =~ '^[[:space:]]+(.+) \(([0-9A-F-]{36})\) \(Booted\)$' ]]; then
+          booted+=("$match[1] ($match[2]) on $runtime")
+        fi
+      done
+      print -r -- "ok iOS-booted ${${(j:, :)booted}:-none}"
+    else
+      print -r -- 'missing iOS-booted could not list booted simulators'
+    fi
+  else
+    print -r -- 'missing iOS In Xcode Settings → Components, download the iOS 27.0 runtime.'
+  fi
+}
+
+cmd=${1:-help}; (( $# )) && shift
+case $cmd in help|-h|--help) usage; exit 0 ;; esac
+journal="$HOME/.ass3m-install/migration.json"
+[[ ! -e ${journal:r}.intent && ! -L ${journal:r}.intent ]] || journal="${journal:r}.intent"
+if [[ -L ${journal:h} || -L $journal || ( -e $journal && ! -f $journal ) ]]; then
+  die "unsafe migration path $journal"
+elif [[ -e $journal ]]; then
+  python3 -I - "$journal" <<'END'
+import hashlib, json, sys
+path = sys.argv[1]
+try:
+    with open(path, encoding='utf-8') as f:
+        tx = json.load(f)
+    if (not isinstance(tx, dict) or tx.get('phase') not in ('forward', 'reverse', 'committed', 'rolled-back')
+            or not isinstance(tx.get('id'), str) or not isinstance(tx.get('source'), str)
+            or path.endswith('.intent') and (tx['phase'] != 'forward' or tx.get('index') != 0)):
+        raise ValueError
+    expected = tx.pop('checksum', '')
+    if hashlib.sha256(json.dumps(tx, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest() != expected:
+        raise ValueError
+except (OSError, ValueError, RecursionError):
+    sys.exit(f"Damaged migration record {path}. Preserve all files and recover a verified record before retrying.")
+if tx['phase'] not in ('committed', 'rolled-back'):
+    command = '--migrate' if tx['phase'] == 'forward' else '--rollback-migration ' + tx['id']
+    sys.exit(f"Migration {tx['phase']} pending {tx['id']} at {path}. From {tx['source']} run ./install.sh {command}")
+END
+fi
+for endpoint in .mergecraft-install .local/bin/mergecraft .orca/mergecraft .agents/mergecraft; do
+  if [[ -e $HOME/$endpoint || -L $HOME/$endpoint ]]; then
+    reader="${SRC:h:h}/ass3m/receipts.py"
+    (( ! standalone )) || reader="$FLOW/receipts.py"
+    python3 -I "$reader" "$HOME"
+    break
+  fi
+done
+case $cmd in
+  new)
+    (( $# )) || die "usage: ass3m new <name> [-r repo] [-b base]"
+    name=$1; shift; repo=""; base=""
+    while (( $# )); do
+      case $1 in
+        -r|--repo) repo=${2:?}; shift 2 ;;
+        -b|--base) base=${2:?}; shift 2 ;;
+        *) die "unknown option: $1" ;;
+      esac
+    done
+    sel=$(repo_selector "$repo") || die "not inside a git repo; pass -r <repo> (see: orca repo list)"
+    args=(worktree create --repo "$sel" --name "$name" --no-parent --json)
+    [[ -n $base ]] && args+=(--base-branch "$base")
+    wt=$(orca "${args[@]}" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+w = (d.get("result") or {}).get("worktree") or {}
+if d.get("ok") is False or not w.get("path"): sys.exit("ass3m: Orca did not create the worktree")
+print(w["path"])')
+    print -r -- "worktree: $wt"
+    exec "$FLOW/layout.sh" "$wt" ;;
+  open|track)
+    wt=$(resolve_wt "${1:-}")   # separate assignment so a failed lookup stops here
+    case $cmd in open) exec "$FLOW/layout.sh" "$wt" ;; track) exec "$FLOW/track.sh" "$wt" ;; esac ;;
+  ui)
+    port=4173; no_open=0
+    while (( $# )); do
+      case $1 in
+        --no-open) no_open=1; shift ;;
+        --port)
+          (( $# >= 2 )) || die "usage: ass3m ui [--port <0..65535>] [--no-open]"
+          port=$2; shift 2 ;;
+        --port=*)
+          port=${1#--port=}; shift ;;
+        *) die "unknown option for ui: $1 (usage: ass3m ui [--port <0..65535>] [--no-open])" ;;
+      esac
+    done
+    [[ $port =~ ^[0-9]{1,5}$ ]] && (( 10#$port <= 65535 )) \
+      || die "invalid port '$port' (expected integer 0..65535)"
+    port=$(( 10#$port ))
+    command -v node >/dev/null 2>&1 || die "node is required for 'ass3m ui' (Node.js 18+)"
+    ui_server="${SRC:h:h}/ass3m/ui/server.mjs"
+    [[ $standalone == 0 && -f $ui_server ]] || ui_server="$FLOW/ui/server.mjs"
+    [[ -f $ui_server ]] || die "ui/server.mjs not found next to $SRC or in $FLOW; run install.sh"
+    ui_args=(--port "$port")
+    (( no_open )) && ui_args+=(--no-open)
+    exec node "$ui_server" "${ui_args[@]}" ;;
+  start)
+    # Any role: flags from ASS3M_<ROLE>, git config or models.conf; rules from
+    # ~/.agents/ass3m/<role>.md, which the request must point to on its first line.
+    # Asks nothing: the Lead gets consent first. Without --keep-open the worker closes after it reports (the Reviewer).
+    keep=(); [[ ${1:-} == --keep-open ]] && { keep=(--keep-open); shift; }
+    (( $# == 2 || $# == 3 )) || die "usage: ass3m start [--keep-open] <role> <request-file> [worktree]"
+    [[ $1 =~ ^[A-Za-z][A-Za-z0-9_]*$ ]] || die "unknown role '$1'"
+    role=${(L)1}; req=${2:A}; sel=${3:-current}
+    [[ -f $req && -r $req ]] || die "no readable request: $2"
+    case $sel in
+      current) wt=$PWD ;;
+      *)
+        if [[ -d $sel ]]; then
+          wt=$(resolve_wt "$sel"); sel="path:$wt"
+        else
+          wt=$(orca worktree show --worktree "$sel" --json | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+p = ((d.get("result") or {}).get("worktree") or {}).get("path")
+if d.get("ok") is False or not p:
+    sys.exit("ass3m: cannot resolve the target worktree")
+print(p)') || die "cannot select agent for worktree: $sel"
+        fi ;;
+    esac
+    flags=$(role_cmd "$1" worker-start "$wt")
+    [[ -f $HOME/.agents/ass3m/$role.md ]] || die "no role file ~/.agents/ass3m/$role.md"
+    first=$(head -n 1 "$req" | tr -d '`\r')   # the path may be in backticks
+    want="Read ~/.agents/ass3m/$role.md before anything else."
+    [[ $first == $want ]] || die "the first line of $2 must be: $want"
+    exec orca orchestration worker-start ${(Q)${(z)flags}} --worktree "$sel" --spec-file "$req" --task-title "$want" "${keep[@]}" --json ;;
+  ls)
+    repo=""; [[ ${1:-} == (-r|--repo) ]] && repo=${2:?}
+    args=(worktree list --limit 1000)
+    sel=$(repo_selector "$repo" 2>/dev/null) && args+=(--repo "$sel")
+    orca "${args[@]}" --json | python3 -c '
+import json, sys
+for w in json.load(sys.stdin)["result"]["worktrees"]:
+    br = (w.get("branch") or "").removeprefix("refs/heads/")
+    print("%-34s %-40s %s" % (w.get("displayName") or "", br, w["path"]))' ;;
+  publish-review)
+    (( $# == 1 )) && [[ $1 =~ '^\.flow/review-r[1-9][0-9]*\.md$' ]] || die "expected .flow/review-r<n>.md"
+    python3 -I -c '
+import os, secrets, shutil, sys
+try:
+    directory = os.open(".flow", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    os.fchdir(directory)
+    os.close(directory)
+    os.umask(0o077)
+    draft = ".review-" + secrets.token_hex(16)
+    with open(draft, "xb") as report:
+        try:
+            shutil.copyfileobj(sys.stdin.buffer, report)
+            report.flush()
+            os.link(draft, sys.argv[1])
+        finally:
+            os.unlink(draft)
+except OSError as error:
+    sys.exit(f"ass3m: could not publish review: {error}")' "${1:t}" ;;
+  set-status)
+    if (( ! $# )); then
+      for k in planned changes building built review-pass; do print -r -- "$k -> ${NEXT[$k]// / | }"; done
+      exit 0
+    fi
+    # Hooks export repository selectors that override git -C. Keep config overrides such as core.excludesFile.
+    unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY \
+      GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_IMPLICIT_WORK_TREE GIT_PREFIX GIT_SHALLOW_FILE \
+      GIT_GRAFT_FILE GIT_NO_REPLACE_OBJECTS GIT_REPLACE_REF_BASE GIT_CONFIG
+    new=$1; wt=$(resolve_wt "${2:-}"); plan="$wt/.flow/plan.md"
+    (( ${+NEXT[$new]} )) || die "unknown status '$new' (one of: ${(k)NEXT})"
+    [[ -f $plan ]] || die "no plan: $plan"
+    # Only the header (before the first ## heading): the Build log repeats `Status:` lines.
+    hdr=$(awk '/^## /{exit} /^Status:/{v=$0; sub(/^Status:[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); print NR " " v; exit}' "$plan")
+    [[ -n $hdr ]] || die "no Status: line before the first ## heading in $plan"
+    ln=${hdr%% *}; cur=${hdr#* }
+    # Keep the line number so an empty Branch: cannot pass as a legacy plan.
+    branch_hdr=$(awk '/^## /{exit} /^Branch:/{sub(/^Branch:[ \t]*/, ""); sub(/[ \t\r]+$/, ""); print NR " " $0}' "$plan")
+    [[ $branch_hdr != *$'\n'* ]] || die "refused: more than one Branch: line before the first ## heading in $plan"
+    ref=''
+    reason=''
+    target='this folder'
+    if ! root=$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null) || [[ ${root:A} != ${wt:A} ]]; then
+      reason="$wt is not the top level of a Git worktree"
+    elif ref=$(git -C "$wt" symbolic-ref -q HEAD 2>/dev/null); then
+      if [[ $ref == refs/heads/* ]]; then
+        current=${ref#refs/heads/}
+        target="branch '$current'"
+      else
+        reason="HEAD in $wt points to '$ref', not a branch"
+        target='a non-branch HEAD'
+        ref=''
+      fi
+    elif (( $? == 1 )); then
+      target='detached HEAD'
+      reason="HEAD in $wt is detached; cannot verify the target branch"
+    else
+      reason="$wt is not on a Git branch that can be read"
+    fi
+    if [[ -n $branch_hdr ]]; then
+      expected=${branch_hdr#* }
+      expected=${expected#refs/heads/}
+      [[ -z $reason ]] || die "refused: plan is for branch '$expected' but $reason"
+      [[ $expected == "$current" ]] || die "refused: plan is for branch '$expected' but $wt is on branch '$current'; the plan was not changed"
+    else
+      print -ru2 -- "ass3m: warning: $plan has no Branch: line; cannot confirm it belongs to $target. Add 'Branch: ${ref:-<branch>}' to its header once you confirm the plan is for this work."
+    fi
+    (( ${+NEXT[$cur]} )) || die "unknown current status '$cur' in $plan; fix it by hand"
+    [[ $cur == $new ]] || (( ${${=NEXT[$cur]}[(Ie)$new]} )) || die "refused: $cur -> $new (allowed from $cur: ${NEXT[$cur]// / | })"
+    if [[ $new == review-pass ]]; then
+      source "$FLOW/review.sh"
+      evidence=$(review_evidence "$wt" --require-clear-findings)
+      case $evidence in
+        pass) ;;
+        outdated) die "refused: latest review report is outdated (PASS is for a different commit)" ;;
+        findings) die "refused: latest review report needs one complete Blocking findings section with only '- None'" ;;
+        *) die "refused: latest review report is unverified (need one PASS and the full SHA of HEAD)" ;;
+      esac
+      dirty=$(git --no-optional-locks -C "$wt" status --porcelain=v1 --untracked-files=all) \
+        || die "refused: could not check checkout status for $wt"
+      [[ -z $dirty ]] || die "refused: checkout is dirty:
+$dirty"
+    fi
+    [[ $cur == $new ]] && { print -r -- "Status already $new"; exit 0; }
+    tmp=$(mktemp "$plan.XXXXXX") && cp -p "$plan" "$tmp"   # cp -p keeps the plan's mode
+    awk -v n="$ln" -v s="$new" 'NR == n { print "Status: " s; next } { print }' "$plan" > "$tmp" \
+      && mv "$tmp" "$plan" || { rm -f "$tmp"; die "could not write $plan"; }
+    print -r -- "Status: $cur -> $new" ;;
+  model)
+    (( $# == 1 )) || [[ $# == 3 && $2 == --for ]] || die "usage: ass3m model <role> [--for cli|worker-start]"
+    role_cmd "$1" "${3:-cli}" ;;
+  doctor)
+    (( $# == 0 )) || die "usage: ass3m doctor"
+    doctor ;;
+  status)
+    [[ $standalone == 0 && -x ${SRC:h:h}/install.sh ]] || die "install.sh not found next to $SRC (copy install?); run it from the repo"
+    exec "${SRC:h:h}/install.sh" --status ;;
+  *) usage >&2; exit 1 ;;
+esac

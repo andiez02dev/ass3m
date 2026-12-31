@@ -5,12 +5,12 @@ import fs, { link, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writ
 import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runOrca, tabFolder } from '../plugins/mergecraft-tracker/tab.mjs'
-import activateWorker, { deactivate } from '../plugins/mergecraft-tracker/worker.mjs'
-import { registerActions as registerWorkerActions } from '../plugins/mergecraft-tracker/actions.mjs'
-import { latestReview, planFacts } from '../plugins/mergecraft-tracker/flow.mjs'
-import { reviewReport, stageFor, trackerModel } from '../plugins/mergecraft-tracker/stages.mjs'
-import { taskModel } from '../plugins/mergecraft-tracker/task.mjs'
+import { ensureTabFile, runOrca, tabFolder } from '../plugins/ass3m-tracker/tab.mjs'
+import activateWorker, { deactivate } from '../plugins/ass3m-tracker/worker.mjs'
+import { registerActions as registerWorkerActions } from '../plugins/ass3m-tracker/actions.mjs'
+import { latestReview, planFacts } from '../plugins/ass3m-tracker/flow.mjs'
+import { reviewReport, stageFor, trackerModel } from '../plugins/ass3m-tracker/stages.mjs'
+import { taskModel } from '../plugins/ass3m-tracker/task.mjs'
 
 function jsonValue(value, path, ancestors = new Set()) {
   if (value === null || ['boolean', 'string'].includes(typeof value) || Number.isFinite(value)) return value
@@ -71,10 +71,11 @@ test('worker fixture rejects non-JSON answers and storage writes', async () => {
   assert.equal(writes.length, 0)
 })
 
-const fixtureHome = await mkdtemp(join(tmpdir(), 'mergecraft-fixture-home-'))
+const fixtureHome = await mkdtemp(join(tmpdir(), 'ass3m-fixture-home-'))
 after(() => rm(fixtureHome, { recursive: true, force: true }))
 Object.assign(process.env, {
   HOME: fixtureHome,
+  XDG_STATE_HOME: join(fixtureHome, '.local/state'),
   GIT_CONFIG_NOSYSTEM: '1',
   GIT_CONFIG_GLOBAL: '/dev/null',
   GIT_CONFIG_COUNT: '1',
@@ -122,19 +123,19 @@ for (const [header, ticket] of [
 }
 
 test('the shared editor link is created once, ignored by Git, and opened by exact argv', async t => {
-  const { ensureTabFile, openTab, pluginKey } = await import('../plugins/mergecraft-tracker/tab.mjs')
+  const { ensureTabFile, openTab, pluginKey } = await import('../plugins/ass3m-tracker/tab.mjs')
   const hash = 'a'.repeat(64)
-  assert.equal(pluginKey(new URL('file:///Users/dev/mergecraft/plugins/mergecraft-tracker/tab.mjs').href), 'local.ass3m')
-  assert.equal(pluginKey(new URL(`file:///Users/dev/Library/Application%20Support/orca/plugins/local.ass3m/${hash}/plugins/mergecraft-tracker/tab.mjs`).href), 'local.ass3m')
-  assert.equal(pluginKey(new URL(`file:///Users/dev/Library/Application%20Support/orca/plugins/andiez02dev.ass3m/${hash}/plugins/mergecraft-tracker/tab.mjs`).href), 'andiez02dev.ass3m')
-  assert.equal(pluginKey(new URL('file:///Users/dev/Library/Application%20Support/orca/plugins/andiez02dev.ass3m/not-a-hash/plugins/mergecraft-tracker/tab.mjs').href), 'local.ass3m')
+  assert.equal(pluginKey(new URL('file:///Users/dev/ass3m/plugins/ass3m-tracker/tab.mjs').href), 'local.ass3m')
+  assert.equal(pluginKey(new URL(`file:///Users/dev/Library/Application%20Support/orca/plugins/local.ass3m/${hash}/plugins/ass3m-tracker/tab.mjs`).href), 'local.ass3m')
+  assert.equal(pluginKey(new URL(`file:///Users/dev/Library/Application%20Support/orca/plugins/andiez02dev.ass3m/${hash}/plugins/ass3m-tracker/tab.mjs`).href), 'andiez02dev.ass3m')
+  assert.equal(pluginKey(new URL('file:///Users/dev/Library/Application%20Support/orca/plugins/andiez02dev.ass3m/not-a-hash/plugins/ass3m-tracker/tab.mjs').href), 'local.ass3m')
   const repo = await realpath(await mkdtemp(join(tmpdir(), 'ass3m tab ')))
   t.after(() => rm(repo, { recursive: true, force: true }))
   const home = join(repo, 'test home')
   await mkdir(home)
   const env = { HOME: home, XDG_STATE_HOME: 'relative' }
   execFileSync('git', ['init', '-q', repo])
-  const file = join(home, '.local/state/mergecraft/ASS3M/ASS3M Tracker')
+  const file = join(home, '.local/state/ass3m/ASS3M/ASS3M Tracker')
   const ignore = join(file, '../.gitignore')
   const calls = []
   const stub = async args => { calls.push(args) }
@@ -169,14 +170,43 @@ test('the shared editor link is created once, ignored by Git, and opened by exac
   await mkdir(state)
   const outside = join(home, 'outside')
   await mkdir(outside)
-  await symlink(outside, join(state, 'mergecraft'))
-  await assert.rejects(async () => ensureTabFile({ HOME: home, XDG_STATE_HOME: state }), /mergecraft/)
+  await symlink(outside, join(state, 'ass3m'))
+  await assert.rejects(async () => ensureTabFile({ HOME: home, XDG_STATE_HOME: state }), /ass3m/)
   await assert.rejects(readFile(join(outside, 'ASS3M/.gitignore')), { code: 'ENOENT' })
-  await rm(join(state, 'mergecraft'))
-  await mkdir(join(state, 'mergecraft'))
-  await symlink(outside, join(state, 'mergecraft/ASS3M'))
+  await rm(join(state, 'ass3m'))
+  await mkdir(join(state, 'ass3m'))
+  await symlink(outside, join(state, 'ass3m/ASS3M'))
   await assert.rejects(async () => ensureTabFile({ HOME: home, XDG_STATE_HOME: state }), /ASS3M/)
   await assert.rejects(readFile(join(outside, '.gitignore')), { code: 'ENOENT' })
+})
+
+test('Full view resolves the state root and never creates from partial or conflicting registrations', async t => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), 'tracker state ')))
+  t.after(() => rm(home, { recursive: true, force: true }))
+  const root = join(home, 'actual')
+  await mkdir(root)
+  await symlink(root, join(home, '.local'))
+  const env = { HOME: home }
+  const partial = { workspaces: [], truncated: true }
+  assert.throws(() => ensureTabFile(env, partial), /full workspace list/)
+  assert.throws(() => ensureTabFile(env, { workspaces: [] }), /full workspace list/)
+  assert.deepEqual(await fs.readdir(root), [])
+  const folder = join(root, 'state/ass3m/ASS3M')
+  const file = join(folder, 'ASS3M Tracker')
+  assert.equal(ensureTabFile(env), file)
+  env.XDG_STATE_HOME = join(home, 'link')
+  await symlink(join(root, 'state'), env.XDG_STATE_HOME)
+  const ws = { id: 'existing', kind: 'folder', hostId: null, path: folder }
+  partial.workspaces.push(ws)
+  assert.equal(ensureTabFile(env, partial), file)
+  partial.workspaces.push({ ...ws, id: 'duplicate', path: tabFolder(env) })
+  assert.throws(() => ensureTabFile(env, partial), /conflicting/)
+  partial.workspaces.shift()
+  await rm(file)
+  assert.throws(() => ensureTabFile(env, partial), /full workspace list/)
+  await assert.rejects(readFile(file), { code: 'ENOENT' })
+  assert.equal(ensureTabFile(env, { ...partial, truncated: false }), file)
+  assert.equal(await readFile(file, 'utf8'), '')
 })
 
 test('the status bar and sole Tracker palette command share the isolated editor opener', async t => {
@@ -192,10 +222,11 @@ test('the status bar and sole Tracker palette command share the isolated editor 
     }
     await rm(home, { recursive: true, force: true })
   })
+  const workspaces = []
   const requests = new Map(), commands = new Map(), calls = []
   let fail = false
   await activate({
-    host: { call: async method => method === 'workspace.list' ? { workspaces: [] } : null },
+    host: { call: async method => method === 'workspace.list' ? { workspaces, truncated: false } : null },
     commands: { register: (name, fn) => commands.set(name, fn) },
     panels: { handle: (name, fn) => requests.set(name, fn), post() {} },
     events: { on() {} }, log() {}
@@ -214,12 +245,12 @@ test('the status bar and sole Tracker palette command share the isolated editor 
     { id: 'phase', text: 'ASS3M', icon: 'hammer', tooltip: 'ASS3M', command: opener }
   ])
   assert.deepEqual(contributes.customEditors, [{
-    id: 'view', title: 'ASS3M', filenames: ['ASS3M Tracker'], entry: 'plugins/mergecraft-tracker/view.html',
+    id: 'view', title: 'ASS3M', filenames: ['ASS3M Tracker'], entry: 'plugins/ass3m-tracker/view.html',
     priority: 'default', frame: 'isolated'
   }])
   assert.deepEqual(capabilities.map(({ kind }) => kind), ['workspace:read', 'workspace:write', 'storage:own', 'agent:read'])
   assert.deepEqual(contributes.panels, [{
-    id: 'sidebar', title: 'ASS3M', icon: 'hammer', entry: 'plugins/mergecraft-tracker/sidebar.html', ui: 'html'
+    id: 'sidebar', title: 'ASS3M', icon: 'hammer', entry: 'plugins/ass3m-tracker/sidebar.html', ui: 'html'
   }])
   assert.deepEqual([...requests.keys()].sort(), [
     'tracker.action', 'tracker.focus', 'tracker.get', 'tracker.next', 'tracker.openFile', 'tracker.openTab',
@@ -227,19 +258,29 @@ test('the status bar and sole Tracker palette command share the isolated editor 
   ])
   assert.equal(await commands.get(opener)(), undefined)
   assert.deepEqual(calls, [[
-    'plugin', 'open', 'local.ass3m', '--editor', join(home, '.local/state/mergecraft/ASS3M/ASS3M Tracker'),
+    'plugin', 'open', 'local.ass3m', '--editor', join(home, '.local/state/ass3m/ASS3M/ASS3M Tracker'),
     '--environment', 'local', '--json'
   ]])
   assert.deepEqual(await requests.get('tracker.openTab')({ workspaceId: 'other', terminalId: 'elsewhere', path: '/other' }),
     { ok: true })
   assert.deepEqual(calls[1], calls[0])
+  const legacy = join(home, '.local/state/mergecraft/ASS3M')
+  await rename(join(home, '.local/state/ass3m'), join(home, '.local/state/mergecraft'))
+  workspaces.push({ id: 'prior', hostId: 'local', kind: 'folder', path: legacy })
+  assert.deepEqual(await requests.get('tracker.openTab')(), { ok: true })
+  assert.equal(calls.at(-1)[4], join(legacy, 'ASS3M Tracker'))
+  await assert.rejects(realpath(join(home, '.local/state/ass3m')), { code: 'ENOENT' })
+  workspaces.push({ id: 'second', hostId: 'local', kind: 'folder', path: tabFolder() })
+  assert.equal((await requests.get('tracker.openTab')()).ok, false)
+  assert.equal(calls.length, 3)
+  workspaces.pop()
   fail = true
   assert.equal(await commands.get(opener)(), 'Editor unavailable')
   assert.deepEqual(await requests.get('tracker.openTab')(), { ok: false, message: 'Editor unavailable' })
 })
 
 test('one phase per local worktree, including selection from a second layout', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'mergecraft-'))
+  const root = await mkdtemp(join(tmpdir(), 'ass3m-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const rows = []
   const git = (...args) => execFileSync('git', args, { stdio: 'pipe' })
@@ -391,13 +432,14 @@ test('one phase per local worktree, including selection from a second layout', a
   await select('remote', null)
   assert.equal(snapshot().lastSelected.projectId, null)
   assert.deepEqual(visible(null), allGroups, 'a remote selection falls back to All worktrees')
-  const tabPath = join(fixtureHome, '.local/state/mergecraft/ASS3M')
+  const tabPath = join(fixtureHome, '.local/state/ass3m/ASS3M')
   const oldState = process.env.XDG_STATE_HOME
   delete process.env.XDG_STATE_HOME
   t.after(() => {
     if (oldState === undefined) delete process.env.XDG_STATE_HOME
     else process.env.XDG_STATE_HOME = oldState
   })
+  ensureTabFile()
   rows.push({ id: 'tab', kind: 'folder', hostId: null, path: tabPath })
   selected = 'tab'
   await Promise.all([refresh({ context: { workspaceId: 'b' } }), refresh({ context: { workspaceId: 'tab' } })])
@@ -496,7 +538,7 @@ test('one phase per local worktree, including selection from a second layout', a
 })
 
 test('live agent status and focus span tracked worktrees in different repositories', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'mergecraft-agents-'))
+  const root = await mkdtemp(join(tmpdir(), 'ass3m-agents-'))
   t.after(() => rm(root, { recursive: true, force: true }))
   const git = (...args) => execFileSync('git', args, { stdio: 'pipe' })
   const workspaces = []
@@ -670,7 +712,7 @@ test('live agent status and focus span tracked worktrees in different repositori
 })
 
 test('Tracker actions validate named local targets and stop unsafe or duplicate launches', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-actions-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-actions-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const repo = join(root, 'repo')
   const task = join(root, 'task')
@@ -731,13 +773,13 @@ test('Tracker actions validate named local targets and stop unsafe or duplicate 
     }
   } }
   const orca = { host, panels: { handle: (name, fn) => { handlers[name] = fn } } }
-  const runMergecraft = (args, cwd) => new Promise(resolve => {
+  const runAss3m = (args, cwd) => new Promise(resolve => {
     calls.push({ args, cwd })
     finish = resolve
     started?.()
   })
   let available = false
-  registerActions(orca, runMergecraft, () => available)
+  registerActions(orca, runAss3m, () => available)
   const request = (kind, fields, context) => handlers['tracker.action'](
     { kind, ...(kind === 'new' ? {} : { workspaceId: 'task' }), projectId: 'project', ...fields }, context)
   assert.deepEqual(await handlers['tracker.projects'](), [{ id: 'project', name: 'Repo' }])
@@ -850,12 +892,12 @@ test('Tracker actions validate named local targets and stop unsafe or duplicate 
   assert.match((await request('layout')).message, /already open or starting/)
   terminals = [{ id: 'term_2', title: 'Renamed pane' }]
   now += 600_000
-  registerActions(orca, runMergecraft)
+  registerActions(orca, runAss3m)
   assert.match((await request('layout')).message, /already open/)
   terminals = []
 
   waiting = new Promise(resolve => { started = resolve })
-  registerActions(orca, runMergecraft, () => false)
+  registerActions(orca, runAss3m, () => false)
   const creation = request('new', { name: 'FNX-27-fix-panel', base: 'main' })
   await waiting
   assert.deepEqual(calls[1], {
@@ -867,7 +909,7 @@ test('Tracker actions validate named local targets and stop unsafe or duplicate 
   const partial = await creation
   assert.match(partial.message, /worktree was created/i)
   assert.equal(partial.tone, 'warning')
-  registerActions(orca, runMergecraft)
+  registerActions(orca, runAss3m)
   assert.match((await request('new', { name: 'FNX-27-fix-panel' })).message, /previous attempt/i)
   rows.push({ ...rows[1], id: 'partial', name: 'new-task', path: newTask })
   selected = 'partial'
@@ -995,7 +1037,7 @@ test('Tracker switches from ASS3M after opening New and Layout locally', async t
 })
 
 test('Review passed requires this checkout’s exact reviewed HEAD, including a warm Current/Base pair', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-review-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-review-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const repo = join(root, 'base')
   const task = join(root, 'current')
@@ -1172,7 +1214,7 @@ test('Review passed requires this checkout’s exact reviewed HEAD, including a 
 })
 
 test('built rows never show Passed or Ship for a malformed review', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-built-review-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-built-review-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   await mkdir(join(root, '.flow'))
   const file = join(root, '.flow', 'review.md')
@@ -1198,9 +1240,9 @@ test('built rows never show Passed or Ship for a malformed review', async t => {
 })
 
 test('unverified review evidence explains the reason without changing its phase', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-review-reasons-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-review-reasons-')))
   t.after(() => rm(root, { recursive: true, force: true }))
-  const { reviewPhase } = await import('../plugins/mergecraft-tracker/flow.mjs')
+  const { reviewPhase } = await import('../plugins/ass3m-tracker/flow.mjs')
   const sha = '1'.repeat(40)
   const file = join(root, '.flow', 'review.md')
   await mkdir(join(root, '.flow'))
@@ -1223,7 +1265,7 @@ test('unverified review evidence explains the reason without changing its phase'
 })
 
 test('Task review type comes from a single supported header without changing review evidence', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-review-type-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-review-type-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim()
   git('init', '-q')
@@ -1275,7 +1317,7 @@ test('Tracker launches locally and verifies live tab titles through the installe
   git('-C', repo, 'worktree', 'add', '-qb', 'task', task)
   const capture = join(root, 'capture')
   const response = join(root, 'response')
-  const launcher = join(bin, 'mergecraft')
+  const launcher = join(bin, 'ass3m')
   const mode = join(root, 'mode')
   await writeFile(launcher, '#!/bin/sh\nexec orca "$@"\n', { mode: 0o755 })
   await writeFile(cli, `#!/bin/sh
@@ -1446,8 +1488,8 @@ console.log('lead=term_1 builder=term_2 tracker=plugin')
 })
 
 test('Task readers cap plan reads and report live Git and file metadata', async t => {
-  const { flowFiles, gitFacts, planBody } = await import('../plugins/mergecraft-tracker/flow.mjs')
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-task-readers-')))
+  const { flowFiles, gitFacts, planBody } = await import('../plugins/ass3m-tracker/flow.mjs')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-task-readers-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim()
   const commit = (...args) => git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', ...args)
@@ -1482,8 +1524,8 @@ test('Task readers cap plan reads and report live Git and file metadata', async 
 })
 
 test('sparse Task models keep missing values JSON-safe', async t => {
-  const { gitFacts } = await import('../plugins/mergecraft-tracker/flow.mjs')
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-sparse-task-')))
+  const { gitFacts } = await import('../plugins/ass3m-tracker/flow.mjs')
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-sparse-task-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const unavailable = await gitFacts(root, 'invalid base SHA')
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim()
@@ -1512,7 +1554,7 @@ test('sparse Task models keep missing values JSON-safe', async t => {
 })
 
 test('Task requests keep a current page and open only safe records in the same tracked worktree', async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-task-target-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-task-target-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   const repo = join(root, 'repo')
   const path = join(root, 'task')
@@ -1545,7 +1587,7 @@ test('Task requests keep a current page and open only safe records in the same t
   await activate({
     host: { call: async (method, input) => {
       switch (method) {
-        case 'workspace.list': scans++; return { workspaces }
+        case 'workspace.list': scans++; return { workspaces, truncated: false }
         case 'workspace.readContext': return { workspaceId: 'ass3m' }
         case 'project.list': return { projects: [{ id: 'repo', kind: 'git', hostId: 'local', path: repo }] }
         case 'agents.list':
@@ -1745,7 +1787,7 @@ test('Task requests keep a current page and open only safe records in the same t
 })
 
 async function taskScanFixture(t, agents = []) {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'mergecraft-task-scan-')))
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'ass3m-task-scan-')))
   t.after(() => rm(root, { recursive: true, force: true }))
   t.after(deactivate)
   const repo = join(root, 'repo')
@@ -1988,7 +2030,7 @@ test('Task refresh keeps the last details through incomplete scans and falls bac
 test('Task activity names a started Builder whether the list or the event arrives first', async t => {
   const { state, task, get, open, refresh, change } = await taskScanFixture(t)
   const builder = { terminalId: 'first', agent: 'claude', title: 'Summary', state: 'waiting', stateStartedAt: 1,
-    task: { title: 'Read ~/.agents/mergecraft/builder.md before anything else.' } }
+    task: { title: 'Read ~/.agents/ass3m/builder.md before anything else.' } }
   state.agents = [builder]
   assert.equal((await open(task.id)).ok, true)
   const event = { workspaceId: task.id, title: 'Summary', state: 'waiting' }
@@ -2005,7 +2047,7 @@ test('Task activity names a started Builder whether the list or the event arrive
 })
 
 const tester = { terminalId: null, sessionId: 'chat', agent: 'codex', title: null, state: 'working', stateStartedAt: 1,
-  task: { title: 'Read ~/.agents/mergecraft/tester.md before anything else.' } }
+  task: { title: 'Read ~/.agents/ass3m/tester.md before anything else.' } }
 
 test('Tester rerun keeps the row and Task in Verify through Done until a new report', async t => {
   const { task, state, open, change, refresh } = await taskScanFixture(t)
@@ -2130,7 +2172,7 @@ test('Task activity reconciles cached task titles only for the latest matching s
   await refresh()
   assert.deepEqual(names(), ['QA Tester', 'QA Tester'])
   now += 15000
-  state.agents = [{ ...waiting, task: { title: 'Read ~/.agents/mergecraft/builder.md before anything else.' } }]
+  state.agents = [{ ...waiting, task: { title: 'Read ~/.agents/ass3m/builder.md before anything else.' } }]
   await refresh()
   await refresh()
   assert.deepEqual(names(), ['Builder', 'QA Tester'])
@@ -2251,7 +2293,7 @@ for (const order of ['list-first', 'event-first']) {
     for (const [assignment, status, label] of [
       [null, 'working', 'codex Working'],
       [tester.task, 'waiting', 'QA Tester Needs you'],
-      [{ title: 'Read ~/.agents/mergecraft/builder.md before anything else.' }, 'working', 'Builder Working'],
+      [{ title: 'Read ~/.agents/ass3m/builder.md before anything else.' }, 'working', 'Builder Working'],
       [{ title: 'Free-form request' }, 'waiting', 'codex Needs you']
     ]) {
       state.agents = [{ ...tester, task: assignment, state: status }]
@@ -2299,7 +2341,7 @@ for (const order of ['list-first', 'event-first']) {
       await change({ ...event, state: 'working', receivedAt: now })
       if (corrected) {
         now += 15000
-        state.agents = [{ ...next, task: { title: 'Read ~/.agents/mergecraft/builder.md before anything else.' } }]
+        state.agents = [{ ...next, task: { title: 'Read ~/.agents/ass3m/builder.md before anything else.' } }]
         const fresh = await refresh()
         assert.equal(fresh.task.activity.find(item => item.source === 'Agent').name, 'Builder')
       }
@@ -2357,7 +2399,7 @@ test('layout and explicit tasks override a settled role, and removed agents lose
   const settled = { ...tester, task: null, state: 'done' }
   state.agents = [{ ...settled, title: 'Builder · Task' }]
   assert.equal((await refresh()).task.roles.find(agent => agent.role === 'builder').label, 'Done')
-  state.agents = [{ ...tester, task: { title: 'Read ~/.agents/mergecraft/lead.md before anything else.' } }]
+  state.agents = [{ ...tester, task: { title: 'Read ~/.agents/ass3m/lead.md before anything else.' } }]
   await refresh()
   state.agents = [settled]
   assert.equal((await refresh()).task.roles.find(agent => agent.role === 'lead').label, 'Done')
@@ -2418,7 +2460,7 @@ const inventoryRepos = [
   { id: 'r-api', kind: 'git', displayName: 'api', projectGroupId: 'g1', projectGroupOrder: 1,
     gitRemoteIdentity: { canonicalKey: 'git:example/shop-api' } },
   { id: 'r-kiosk', kind: 'git', displayName: 'kiosk_app', projectGroupId: 'g2' },
-  { id: 'r-mc', kind: 'git', displayName: 'mergecraft' }
+  { id: 'r-mc', kind: 'git', displayName: 'ass3m' }
 ]
 const gitAt = (path, ...args) => execFileSync('git', ['-C', path, '-c', 'user.name=t', '-c', 'user.email=t@t',
   ...args], { encoding: 'utf8', stdio: 'pipe' }).trim()
@@ -2663,7 +2705,9 @@ test('sidebar T1 T2 projects only display fields and reading it does no work', a
 })
 
 test('sidebar T5 T6 distinguishes no task, unavailable data and the Tracker folder', async t => {
-  const { add, start, list, state, events, posts, rpc, refresh } = await projectFixture(t)
+  const { add, start, list, state, events, posts, rpc, refresh } = await projectFixture(t, cliStub({
+    repos: inventoryRepos, fallback: async args => assert.equal(args[0], 'plugin')
+  }))
   const api = await add('api')
   const web = await add('web')
   const primaryPath = join(web.path, '..', web.projectId)
@@ -2676,6 +2720,7 @@ test('sidebar T5 T6 distinguishes no task, unavailable data and the Tracker fold
   const nested = { ...web, id: 'nested', path: nestedPath }
   const primary = { ...web, id: 'primary', path: primaryPath }
   const folder = { id: 'folder', kind: 'folder', hostId: null, path: join(web.path, '..'), name: 'Local folder' }
+  const marker = ensureTabFile()
   const tracker = { ...folder, id: 'tracker', name: 'ASS3M', path: tabFolder() }
   list.workspaces.push(remote, missing, invalid, nested, primary, folder, tracker)
   const select = async (id, name = id) => {
@@ -2689,6 +2734,26 @@ test('sidebar T5 T6 distinguishes no task, unavailable data and the Tracker fold
   const unavailable = (model, name, reason) => assert.deepEqual(model, { state: 'unresolved', name, reason })
   expectState(await select(tracker.id), 'tracker', 'ASS3M')
   assert.equal(rpc.get().lastSelected.workspaceId, api.id)
+  const stateRoot = process.env.XDG_STATE_HOME
+  const linked = join(web.path, 'state-link')
+  await symlink(stateRoot, linked)
+  process.env.XDG_STATE_HOME = linked
+  try {
+    list.truncated = true
+    expectState(await select(tracker.id), 'tracker', 'ASS3M')
+    assert.equal(rpc.get().lastSelected.workspaceId, api.id)
+    list.truncated = false
+    await rm(marker)
+    expectState(await select(tracker.id), 'no-task', 'ASS3M')
+    await assert.rejects(readFile(marker), { code: 'ENOENT' })
+    assert.deepEqual(await rpc.openTab(), { ok: true })
+    assert.equal(await readFile(marker, 'utf8'), '')
+  } finally {
+    process.env.XDG_STATE_HOME = stateRoot
+  }
+  await writeFile(marker, 'unrelated file')
+  expectState(await select(tracker.id), 'no-task', 'ASS3M')
+  await writeFile(marker, '')
   expectState(await select(primary.id), 'no-task', web.name)
   expectState(await select(folder.id), 'no-task', 'Local folder')
   unavailable(await select(remote.id), web.name, 'The active workspace is on a remote host.')
@@ -2736,6 +2801,7 @@ test('sidebar T7 T8 T9 preserves the open Task and agent cursor when opening Ful
   const { add, start, state, events, list, calls, rpc, open, commands } = await projectFixture(t, runner)
   await add('api')
   await add('web')
+  ensureTabFile()
   list.workspaces.push({ id: 'tracker', kind: 'folder', hostId: null, path: tabFolder(), name: 'ASS3M' })
   state.selected = 'api'
   state.agents.api = [pane('first', 'waiting'), pane('second', 'waiting')]
@@ -2873,7 +2939,7 @@ test('T1 inventory validates IDs and projects names without inventing a group na
     sectionLabel: 'shop', order: 1, identity: 'git:example/shop-api' })
   assert.equal(repos.solo.sectionLabel, 'web +1')
   assert.equal(repos['r-kiosk'].sectionLabel, 'kiosk_app')
-  assert.equal(repos['r-mc'].sectionLabel, 'mergecraft')
+  assert.equal(repos['r-mc'].sectionLabel, 'ass3m')
   assert.deepEqual(runner.calls, [['repo', 'list', '--environment', 'local', '--json']])
 })
 
@@ -3142,7 +3208,7 @@ test('T1 T3 T13 All worktrees separates projects by ID and keeps Current reposit
     const { sections, count } = model(scope)
     assert.equal(count, 8)
     assert.deepEqual(sections.map(s => s.label).sort(), [
-      'a · repo unknown', 'b · repo unknown', 'c · repo unknown', 'kiosk_app', 'mergecraft',
+      'a · repo unknown', 'ass3m', 'b · repo unknown', 'c · repo unknown', 'kiosk_app',
       'r-x · group unverified', 'r-y · group unverified', 'shop'
     ])
     assert.ok(sections.every(s => s.count === 1 && !s.bands.length))

@@ -9,7 +9,7 @@
 | Review | Code Reviewer (`reviewer`) or Tech Lead (`lead`) | Verified commit and either an independent request or a direct-review plan entry | `.flow/review-r<n>.md`, published with `ass3m publish-review` | The owner must consent to each independent round for its exact SHA. |
 | Ship | Tech Lead (`lead`) | Current PASS and applicable QA results | `.flow/pr.md` | Get separate owner approval for push and PR. Follow repo rules for CI and merge. |
 
-Follow the [Tech Lead guide](../agents/mergecraft/lead.md) for dispatch and consent, the [Builder guide](../agents/mergecraft/builder.md) for Verify, the [QA Tester guide](../agents/mergecraft/tester.md) for case evidence and the [Code Reviewer guide](../agents/mergecraft/reviewer.md) for review publication.
+Follow the [Tech Lead guide](../agents/ass3m/lead.md) for dispatch and consent, the [Builder guide](../agents/ass3m/builder.md) for Verify, the [QA Tester guide](../agents/ass3m/tester.md) for case evidence and the [Code Reviewer guide](../agents/ass3m/reviewer.md) for review publication.
 
 ## Acceptance evidence
 
@@ -73,7 +73,7 @@ Numbered paths use positive ASCII decimal rounds without leading zeros. Count ev
 | QA Tester | `tester` |
 | Code Reviewer | `reviewer` |
 
-Use the keys with `ass3m model` and `ass3m start`, `MERGECRAFT_<ROLE>`, `git config mergecraft.<role>` and `models.conf`. Keep role filenames, pane titles, request first lines and `Role:` fields in their existing formats. Review reports still use `Review type: Lead` or `Review type: Reviewer`; QA and review report paths keep their exact spelling.
+Use the keys with `ass3m model` and `ass3m start`, `ASS3M_<ROLE>`, `git config ass3m.<role>` and `models.conf`. Keep role filenames, pane titles, request first lines and `Role:` fields in their existing formats. Review reports still use `Review type: Lead` or `Review type: Reviewer`; QA and review report paths keep their exact spelling.
 
 ## AND-14 retrospective
 

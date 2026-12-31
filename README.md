@@ -34,9 +34,9 @@ See [Handoffs and recovery](docs/handoffs.md) for the records and gates at each 
 | Verify and Review, when choosing checks from the diff | [`scoped-verify`](skills/scoped-verify/SKILL.md) can narrow checks during Builder correction rounds. The Tech Lead or Code Reviewer uses it to validate evidence and choose review checks. The Builder still runs the full plan Verify on final HEAD before final review. |
 | Verify through Ship, before claiming success, committing, or opening a PR | [`verification-before-completion`](skills/verification-before-completion/SKILL.md) calls for a fresh relevant check and its observed result. |
 
-Intake and writing the plan need no additional skill. Before dispatch, the [Tech Lead](agents/mergecraft/lead.md) reads Orca’s [`orchestration`](https://github.com/stablyai/orca/blob/main/skills/orchestration/SKILL.md) skill to adopt and coordinate workers. [`orca-cli`](https://github.com/stablyai/orca/blob/main/skills/orca-cli/SKILL.md) is available on demand for worktree and terminal operations. If either is missing, use [Orca’s skill setup](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/skills.mdx).
+Intake and writing the plan need no additional skill. Before dispatch, the [Tech Lead](agents/ass3m/lead.md) reads Orca’s [`orchestration`](https://github.com/stablyai/orca/blob/main/skills/orchestration/SKILL.md) skill to adopt and coordinate workers. [`orca-cli`](https://github.com/stablyai/orca/blob/main/skills/orca-cli/SKILL.md) is available on demand for worktree and terminal operations. If either is missing, use [Orca’s skill setup](https://github.com/stablyai/orca/blob/main/docs/site/content/docs/cli/skills.mdx).
 
-For on-demand QA, set up the tools only for the platform under test. The web path uses Playwright CLI with Chrome, and the mobile path uses Maestro with a device or simulator. Web cases that need Puppeteer use the product worktree’s existing Puppeteer. See [web setup](agents/mergecraft/e2e/README.md#web-setup) and [mobile setup](agents/mergecraft/e2e/README.md#mobile-setup).
+For on-demand QA, set up the tools only for the platform under test. The web path uses Playwright CLI with Chrome, and the mobile path uses Maestro with a device or simulator. Web cases that need Puppeteer use the product worktree’s existing Puppeteer. See [web setup](agents/ass3m/e2e/README.md#web-setup) and [mobile setup](agents/ass3m/e2e/README.md#mobile-setup).
 
 ## From plan to pull request
 
@@ -80,7 +80,7 @@ You’ll need Git, zsh, Python 3, Orca with `orca` on PATH, the agent CLIs for y
    ```sh
    ass3m new fix-checkout-retry
    ```
-   Orca creates a linked worktree and a branch using its configured prefix and the repo’s default base (`-b <base>` selects a different base). ASS3M prints `worktree: <path>` and opens one `ASS3M · <folder>` tab with the Tech Lead on the left and an idle Builder on the right. A terminal tracker opens under the Tech Lead when Orca Tracker is inactive. Git ignores `.flow/` through the repo’s `info/exclude`. Both panes wait for you to give the Tech Lead the task. For ticketed tasks, use `TICKET-slug` as described in the [naming policy](agents/mergecraft/commit-policy.md#naming).
+   Orca creates a linked worktree and a branch using its configured prefix and the repo’s default base (`-b <base>` selects a different base). ASS3M prints `worktree: <path>` and opens one `ASS3M · <folder>` tab with the Tech Lead on the left and an idle Builder on the right. A terminal tracker opens under the Tech Lead when Orca Tracker is inactive. Git ignores `.flow/` through the repo’s `info/exclude`. Both panes wait for you to give the Tech Lead the task. For ticketed tasks, use `TICKET-slug` as described in the [naming policy](agents/ass3m/commit-policy.md#naming).
 
 5. **Give the Tech Lead the task.** In the left pane, describe what happens and what you expect. For example, “Retrying checkout after a timeout creates a second order. The retry should return the existing order. There’s no ticket.” The Tech Lead asks about anything it can’t answer from the code, writes `.flow/plan.md` with `Status: planned`, then hands the plan to the Builder on the right. It asks you before starting each Code Reviewer, pushing, or opening a PR.
 
@@ -92,27 +92,26 @@ You’ll need Git, zsh, Python 3, Orca with `orca` on PATH, the agent CLIs for y
 
 ## Roles
 
-- **Tech Lead** (`lead`): writes `.flow/plan.md`, starts the Builder automatically, **asks you before every Code Reviewer**, writes `.flow/pr.md` after PASS and asks before push/PR. [Tech Lead rules](agents/mergecraft/lead.md).
-- **Builder** (`builder`): builds, runs Verify, commits logical changes. [Builder rules](agents/mergecraft/builder.md).
-- **QA Tester** (`tester`, on demand): runs end-to-end cases or reproduces a reported bug. [QA Tester rules](agents/mergecraft/tester.md). For Playwright CLI and Maestro setup, see the [E2E toolset guide](agents/mergecraft/e2e/README.md).
-- **Code Reviewer** (`reviewer`, fresh session): reviews the diff, reuses valid Builder evidence and runs risk-focused checks with `scoped-verify`. [Code Reviewer rules](agents/mergecraft/reviewer.md).
-- **Naming and commit policy** (all roles): [Naming and commit policy](agents/mergecraft/commit-policy.md).
+- **Tech Lead** (`lead`): writes `.flow/plan.md`, starts the Builder automatically, **asks you before every Code Reviewer**, writes `.flow/pr.md` after PASS and asks before push/PR. [Tech Lead rules](agents/ass3m/lead.md).
+- **Builder** (`builder`): builds, runs Verify, commits logical changes. [Builder rules](agents/ass3m/builder.md).
+- **QA Tester** (`tester`, on demand): runs end-to-end cases or reproduces a reported bug. [QA Tester rules](agents/ass3m/tester.md). For Playwright CLI and Maestro setup, see the [E2E toolset guide](agents/ass3m/e2e/README.md).
+- **Code Reviewer** (`reviewer`, fresh session): reviews the diff, reuses valid Builder evidence and runs risk-focused checks with `scoped-verify`. [Code Reviewer rules](agents/ass3m/reviewer.md).
+- **Naming and commit policy** (all roles): [Naming and commit policy](agents/ass3m/commit-policy.md).
 
-The Tech Lead keeps private notes outside every repo: a cross-repo lessons file (`~/.agents/mergecraft-lessons.md`) and one profile per repo with its environment, Verify and Scoped checks (`~/.agents/mergecraft-repos/<repo folder name>.md`, from `agents/mergecraft/repo-profile.template.md`); see `lead.md` § Plan and § Lessons. It also orders `.flow/pr.md` for review (§ Finish after PASS).
+The Tech Lead keeps private notes outside every repo: a cross-repo lessons file (`~/.agents/ass3m-lessons.md`) and one profile per repo with its environment, Verify and Scoped checks (`~/.agents/ass3m-repos/<repo folder name>.md`, from `agents/ass3m/repo-profile.template.md`); see `lead.md` § Plan and § Lessons. It also orders `.flow/pr.md` for review (§ Finish after PASS).
 
-`agents/AGENTS.md` supplies the shared rules when Claude and Codex use the installed instruction links. It points each ASS3M role to `~/.agents/mergecraft/<role>.md` and points agents choosing a new worktree name to the shared naming policy. Each rule lives in one file; `tests/verify_mergecraft.py` fails if a moved rule is copied into another.
+`agents/AGENTS.md` supplies the shared rules when Claude and Codex use the installed instruction links. It points each ASS3M role to `~/.agents/ass3m/<role>.md` and points agents choosing a new worktree name to the shared naming policy. Each rule lives in one file; `tests/verify_ass3m.py` fails if a moved rule is copied into another.
 
 ## Layout
 | Path | Installs to |
 |---|---|
-| `mergecraft/` | `~/.orca/mergecraft/` (layout, tracker, Web UI in `ui/`, `models.conf`) |
+| `ass3m/` | `~/.orca/ass3m/runtime/` (layout, tracker, Console) and independent settings in `~/.orca/ass3m/models.conf` |
 | `agents/AGENTS.md` | `~/.agents/AGENTS.md`, with links at `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md` on a fresh install |
-| `agents/mergecraft/` | `~/.agents/mergecraft/` (role files `<role>.md`, request templates `<role>-request.template.md`, plan, review and repo-profile templates, `commit-policy.md`) |
+| `agents/ass3m/` | `~/.agents/ass3m/` (role files `<role>.md`, request templates `<role>-request.template.md`, plan, review and repo-profile templates, `commit-policy.md`) |
 | `skills/` | `~/.agents/skills/` and `~/.claude/skills/` |
-| `bin/mergecraft` | `~/.local/bin/mergecraft` (short commands, see below) |
-| `bin/ass3m` | `~/.local/bin/ass3m` (links to the installed `mergecraft` launcher) |
+| `bin/ass3m` | `~/.local/bin/ass3m` (link or standalone copy) |
 
-`mergecraft/` is installed whole, so it holds only runtime files; `tests/` and the READMEs are not installed.
+`ass3m/` is installed whole, so it holds only runtime files; `tests/` and the READMEs are not installed.
 
 ## Install
 
@@ -127,28 +126,59 @@ To open a layout, register the Git repository in Orca and make Git, zsh, Python 
 ./install.sh --restore <backup-id>    # restore the originals saved by this run
 ```
 
-Both install modes preserve existing personal instructions at `~/.agents/AGENTS.md`, `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, including links. When the shared file is personal, missing agent links stay absent. The installer prints each skip. Other displaced entries are backed up under their original home-relative paths in `~/.mergecraft-backups/<backup-id>/`. Use the exact ID printed during installation.
+Both install modes preserve existing personal instructions at `~/.agents/AGENTS.md`, `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, including links. When the shared file is personal, missing agent links stay absent. The installer prints each skip. Other displaced entries are backed up under their original home-relative paths in `~/.ass3m-backups/<backup-id>/`. Use the exact ID printed during installation.
 
 ### Upgrade from Mergecraft
 
-Run `./install.sh` again from a checkout you intend to keep. For an existing copy installation, use `./install.sh --copy`. In both modes, `ass3m` links to the installed `mergecraft` launcher, which remains available for existing scripts and plugins. If the installer reports an occupied `~/.local/bin/ass3m`, inspect that entry and move it to a safe vacant path before retrying. Check the result with `./install.sh --status`. For a standalone copy installation, run status from the checkout using the installer.
+**Keep the old checkout in place.** Use a separate, verified release directory for the new installer. Never update a checkout in place while old links point into it. Keep both sources and both plugin versions through the rollback window. The migration supports settled v3 link and copy installs from v0.1.0, v0.6.0 and v0.7.0, including Setup copies where available. v0.2.0 has smoke coverage.
 
-For an in-place link upgrade, check the source checkout for edits, save the active `models.conf`, and keep the previous revision. Existing links see source changes as soon as you update the checkout. Compare the saved config with the updated checkout before rerunning the installer. If switching to another checkout, prepare its `mergecraft/models.conf` with the same bytes as the active file. Resolve a missing or unreadable prior config from a known-good copy before retrying.
+**Already removed v3?** If the old runtime, guides and launchers are gone and removal has finished, run `./install.sh`, `./install.sh --copy` or Setup directly. Skip `--migrate`. This also works after rollback. Keep `~/.ass3m-install/migration.json`, the archives, `~/.mergecraft-install/state.json` and old backup IDs. Before installation, `--status` reports missing native files. Check it again after installation.
 
-If a copied runtime has local changes or the installer cannot verify a nonmatching copy, save the entire `~/.orca/mergecraft` directory and move it aside to a vacant path without overwriting anything. Carry its `models.conf` into the candidate checkout and rerun `./install.sh --copy`. Keep the original directory for any other files you need to reconcile. Existing `MERGECRAFT_<ROLE>` and Git overrides still take precedence.
+Setup Remove can keep the common instructions from a terminal copy. Removal can also keep an edited skill. These files stay personal, even when listed in the old receipt. You can edit or delete them before or after reinstalling. Review old role paths or use `./install.sh --copy --replace-instructions` to back up and replace the instructions. If your personal instructions link into a path the installer needs to change, redirect that link first. For unsafe parents, missing core files or a damaged receipt, save the files and the receipt separately. Inspect the named path and the original release’s `./install.sh --status`. Finish a pending operation with its original source and arguments. Recover verified state before retrying. Do not delete or edit receipts to force installation.
+
+Extract the **new release** with `umask 022`. If its package files are group-writable, extract it again in a fresh directory before starting migration. Leave the old installation in place.
+
+If a v3 copy has group-writable package files from `umask 002`, save your settings and personal files first. Check `./install.sh --status` with the old installer. Only for a clean copy, extract the same verified old release into a fresh directory with `umask 022`, run its `./install.sh --copy` and recheck status before migrating. Keep the backup ID. For links or edited copies, stop and reconcile manually. Changing permissions in place breaks ownership checks.
+
+1. Stop launches, model writers and running Console sessions. Inventory worktrees, tabs, pane handles and scheduled callers (including hooks, scripts, their working directories and accounts). Resolve uncertain or partial launches and pending requests with their owners. Pause only the agreed jobs. Finish any v3 operation with its original installer, source and arguments. An argument list alone cannot identify a source.
+2. Securely save the active settings, personal files and each Git or shell origin. For each worktree run `git config --show-origin --show-scope --includes --get-regexp '^(mergecraft|ass3m)\.'` there. Copy role keys from `mergecraft.<role>` to `ass3m.<role>` at the same physical origin and scope, retaining conditional includes, duplicate order and the old keys. For a single direct entry, use `git config --file "$origin" --no-includes --add ass3m.builder "$value"` only after verifying the destination is absent. Resolve conflicts explicitly. Stage `ASS3M_<ROLE>` alongside `MERGECRAFT_<ROLE>` in the actual callers, including temporary command overrides. Never broaden scope or enable worktree config to migrate. Compare `ass3m model <role>` before and after in each checkout. The Console shows the effective Git origin. Reset affects only direct entries, so an included value can remain effective. Use file or environment overrides for roles containing underscores.
+3. Update the catalogue package in place as `andiez02dev.ass3m`, reviewing the exact fingerprint if requested. On decline or ambiguity stop and retain the prior installation. Setup shows terminal instructions for legacy or pending installs. Keep existing Tracker folders and grants. Verify only one active, consented local registration. Keep existing development grants separate. Never copy plugin storage or change Orca's database.
+4. From the new pinned source run the following, recording the migration ID privately. The installer preserves the mode, stores the original receipt and backup tree and retires the installed `mergecraft` command.
+
+```zsh
+./install.sh --migrate
+rehash
+./install.sh --status
+ass3m model builder
+ass3m doctor
+```
+
+5. Verify role results, Console, Tracker, original worktree paths, Git refs, dispatch IDs, review SHAs and evidence before resuming jobs. Retarget approved jobs in place, preserving IDs, schedules and history. Reconcile edited instructions, profile Verify commands and pending requests manually. Keep the actual checkout basename for profiles. Regenerate only unsubmitted requests at fresh paths after checking dispatch state. Leave historical files alone. Keep backups of the original lessons and profiles. Prepare the account-specific Builder profile and Node shim separately and verify them inside the pane. Keep the old AVD until a separate stopped-device SDK migration is approved. Retire selected old overrides only after parity and an agreed soak period.
+
+**Eligibility.** The installer never evaluates old settings. Use a single-link regular UTF-8 file with LF endings, comments and literal `ROLE_AGENT=value`, `ROLE_MODEL=value`, `ROLE_EFFORT=value` lines. Simple quotes and slash-bearing IDs work. Preserve unsupported shell expressions, links or metadata in a private copy with the original link text and referents. Compare trusted effective values in an isolated equivalent, normalize manually and retry only after reconciling ownership. Keep Lead changes subject to owner approval. The v3 image covers a leaf's device, inode, contents and metadata. For an edited copy the original runtime directory identity and a matching non-config package inventory are required. The package validates names, types, bytes and executable bits, not historical per-file times. Use normal 0755 directories and executables and 0644 package data. Extra ACLs, flags or extended attributes other than macOS provenance require manual handling. Use one local filesystem with exclusive rename, directory sync and working locks. Restart tests cover process loss. Power failure recovery depends on the filesystem.
+
+**Resume.** Inspect `./install.sh --status`. Repeat `./install.sh --migrate` from the same source for forward recovery. During reverse only repeat the matching rollback command. Keep `~/.ass3m-install/migration.intent`, `migration.json`, staging and the archive intact. Never clear locks or reservations by age. If status reports conflicting paths, export both sides to separate vacant destinations and reconcile them before retrying.
 
 ### Restore a previous installation
 
-To return to personal settings, run `./install.sh --uninstall`, then `./install.sh --restore <backup-id>`. Restore also works directly over an unchanged entry installed by the selected run. It restores only that run’s displaced entries and keeps the backup. For older backups it restores recognized entries into vacant paths.
+Quiesce the same callers. From the retained new source run `./install.sh --rollback-migration "$migration_id"`. Exact reversal requires unchanged identities, source trees, config, backups and destinations. Later changes, even an equal-byte replacement or native update, can prevent reversal. Keep the newer data and archive. If the original identity cannot be recovered, extract the needed files and seek a reviewed recovery plan. Do not overwrite newer files. Restore Git and environment choices from the per-origin records, verify the original installer status and role outputs, then use Orca's supported version controls and existing editor to reverse the plugin separately. At the same browser origin copy the chosen `ass3m-ui-theme` value back to `mergecraft-ui-theme` for rollback. At a different origin select the theme again.
 
-To roll back an in-place link upgrade, check for local edits and return the source checkout to its previous revision, preserving the saved config. For a relink or an upgrade of an untouched copy, run the **new** installer with `--restore <upgrade-backup-id>` and confirm both commands reach the previous launcher. Keep the compatible installer for status, further recovery and ownership-checked uninstall. If you moved a customized runtime aside yourself, keep the saved directory intact and run ownership-checked uninstall to clear its successor. Stop if the successor was retained, then restore the saved directory only to a confirmed vacant path. Restore other required files from their recorded backups or the prior checkout.
+For a historical v3 backup, verify the archive, ID and paths first. Use the exact recorded timestamp and suffix (32 lowercase hex digits or a historical six-character alphanumeric suffix). A historical ID may lack a ledger. Run from a trusted terminal with a private parent and an unused recovery location.
 
-Uninstall keeps edited copies, unverified entries from previous installers, and instructions needed by personal links. Conflicts print the affected paths and return a nonzero exit code. If the checkout moved or was deleted, use a compatible checkout and retain `~/.mergecraft-install/` for ownership and recovery. After interruption retry the same command. If it reports a changed entry, inspect the named live, staged and backup paths before moving anything.
+```zsh
+archive="$HOME/.ass3m-backups/migration-$migration_id"
+recovery=$(mktemp -d "$HOME/ass3m-recovery.XXXXXXXX") &&
+  cp -pPR "$archive/legacy/.mergecraft-backups/$backup_id" "$recovery/"
+```
+
+The old receipt is under `legacy/.mergecraft-install/state.json`. A previously absent backup tree stays absent. The independent settings snapshot is `$archive/models.conf`. Inspect extracted files without following links. Relative links can be dormant until restored at the original parent. Use the original installer for legacy restore only after successful reversal. For native IDs use `./install.sh --restore "$backup_id"` on vacant paths or unchanged successors of that run. Native uninstall keeps personal settings.
+
+Uninstall keeps edited copies, unverified entries from previous installers, and instructions needed by personal links. Conflicts print the affected paths and return a nonzero exit code. If the checkout moved or was deleted, use a compatible checkout and retain `~/.ass3m-install/` for ownership and recovery. After interruption retry the same command. If it reports a changed entry, inspect the named live, staged and backup paths before moving anything.
 
 If you loaded the optional Tracker, follow the [Tracker removal steps](#remove-the-tracker).
 
 ## Commands
-`ass3m` works in any repo registered in Orca. The repo comes from `-r <name|path>` or the current directory. The `mergecraft` compatibility alias accepts the same commands.
+`ass3m` works in any repo registered in Orca. The repo comes from `-r <name|path>` or the current directory.
 ```zsh
 ass3m new FNX-60-prevent-duplicate-invitations [-b base] [-r repo]  # create a worktree and open ASS3M
 ass3m open [worktree]                            # open ASS3M in a task worktree; worktree = name from `ass3m ls` or path, default cwd
@@ -157,7 +187,7 @@ ass3m ui [--port <port>] [--no-open]             # local Console with a repo sel
 ass3m start [--keep-open] <role> <request.md> [worktree]   # fresh worker for a role; the Code Reviewer only after you approved the round; --keep-open keeps it open after it reports (a second Builder)
 ass3m ls [-r repo]                               # worktrees of the current repo (all repos outside one)
 ass3m set-status <status> [worktree]             # change the plan's Status line; refuses moves the flow does not allow (no status: list them)
-ass3m model <role> [--for cli|worker-start]      # a role's agent command or worker-start flags for this worktree: MERGECRAFT_<ROLE>, git config, else models.conf (see Models)
+ass3m model <role> [--for cli|worker-start]      # a role's agent command or worker-start flags for this worktree: ASS3M_<ROLE>, git config, else models.conf (see Models)
 ass3m status                                     # check link installs (for copy installs, run ./install.sh --status from the checkout)
 ass3m doctor                                     # report E2E tools and devices, including booted iOS simulators
 ```
@@ -165,13 +195,13 @@ ass3m doctor                                     # report E2E tools and devices,
 
 `ass3m set-status review-pass` requires a clean checkout and a PASS for the full current HEAD SHA with no blocking findings. Each round preserves a new `.flow/review-r<n>.md`. The gate and both Trackers read the highest numbered round, using `.flow/review.md` only when there are no numbered reports.
 
-For a task without a ticket, use a name such as `ass3m new explain-model-selection`. Supply the complete name. ASS3M passes it to Orca, which applies its configured Git branch prefix. See the [naming policy](agents/mergecraft/commit-policy.md#naming) for commit and PR examples.
+For a task without a ticket, use a name such as `ass3m new explain-model-selection`. Supply the complete name. ASS3M passes it to Orca, which applies its configured Git branch prefix. See the [naming policy](agents/ass3m/commit-policy.md#naming) for commit and PR examples.
 
 `ass3m open` refuses a repo's main checkout: every task runs in its own linked worktree (`ass3m new <name>`), so its `.flow/` goes away when the worktree is removed.
 
-`ass3m ui` starts the zero-dependency ASS3M Console bound strictly to `127.0.0.1` (default port `4173`; pass `--port 0` for an ephemeral OS port or `--no-open` to skip opening the browser). Use the repository selector beside the repository name to switch among local Git repositories registered in Orca in the same tab. The launch repository is selected by default and remains available when Orca inventory is unavailable. The Console lists the selected repository’s worktrees with live refresh and lets you inspect each worktree's `.flow/plan.md`, numbered review rounds (`.flow/review-r<n>.md`), test reports and `.flow/test/` raster screenshots, and effective role configurations (`MERGECRAFT_<ROLE>`, `git config`, `models.conf`). Use **Models & Roles** to preview and save changes at worktree, repository, machine, or fallback scope. Save and clear controls identify their destination. Machine settings and the displayed `models.conf` file are shared across repositories. **Guides & Rules** shows installed ASS3M instructions and templates. **Doctor & Hygiene** checks the installation and can delete local branches already merged into `main` after confirmation, provided no worktree has the branch checked out.
+`ass3m ui` starts the zero-dependency ASS3M Console bound strictly to `127.0.0.1` (default port `4173`; pass `--port 0` for an ephemeral OS port or `--no-open` to skip opening the browser). Use the repository selector beside the repository name to switch among local Git repositories registered in Orca in the same tab. The launch repository is selected by default and remains available when Orca inventory is unavailable. The Console lists the selected repository’s worktrees with live refresh and lets you inspect each worktree's `.flow/plan.md`, numbered review rounds (`.flow/review-r<n>.md`), test reports and `.flow/test/` raster screenshots, and effective role configurations (`ASS3M_<ROLE>`, `git config`, `models.conf`). Use **Models & Roles** to preview and save changes at worktree, repository, machine, or fallback scope. Save and clear controls identify their destination. Machine settings and the displayed `models.conf` file are shared across repositories. **Guides & Rules** shows installed ASS3M instructions and templates. **Doctor & Hygiene** checks the installation and can delete local branches already merged into `main` after confirmation, provided no worktree has the branch checked out.
 
-The default opens one terminal tab with the Tech Lead on the left and an idle Builder on the right. The terminal tracker appears below the Tech Lead when the plugin is unavailable. When a task is ready, the Tech Lead adopts that same Builder pane through orchestration; it does not open a separate Builder tab. Opening the layout starts both CLIs but dispatches no task. The Code Reviewer (and any second Builder) starts as a fresh worker with `ass3m start`, the Code Reviewer only after your consent; a second Builder gets `--keep-open` so it stays open for fixes, the Code Reviewer closes after it reports. The Tech Lead starts the on-demand QA Tester with `ass3m start tester <request-path>`. The request comes from `~/.agents/mergecraft/<role>-request.template.md`; its first line must be `Read ~/.agents/mergecraft/<role>.md before anything else.`
+The default opens one terminal tab with the Tech Lead on the left and an idle Builder on the right. The terminal tracker appears below the Tech Lead when the plugin is unavailable. When a task is ready, the Tech Lead adopts that same Builder pane through orchestration; it does not open a separate Builder tab. Opening the layout starts both CLIs but dispatches no task. The Code Reviewer (and any second Builder) starts as a fresh worker with `ass3m start`, the Code Reviewer only after your consent; a second Builder gets `--keep-open` so it stays open for fixes, the Code Reviewer closes after it reports. The Tech Lead starts the on-demand QA Tester with `ass3m start tester <request-path>`. The request comes from `~/.agents/ass3m/<role>-request.template.md`; its first line must be `Read ~/.agents/ass3m/<role>.md before anything else.`
 
 Claude/Codex/Antigravity accounts are chosen by you in Orca; the flow never picks accounts. Repo rules always win over this flow.
 
@@ -191,7 +221,7 @@ When a repository’s primary checkout has a safe `.flow/plan.md` on a named bra
 
 Click a task row to open its Task page. The header shows the branch, short HEAD and working tree status. **Waiting for you** and **Next step** show what needs attention. The review line tells you which commit the report covers. Expand **Git details** for full SHAs, the base and workspace IDs.
 
-Select any of the six workflow steps to see its agents, evidence and recent activity. **Now** marks the current stage even when you select another one. Use **Focus** to jump to a terminal, **Open worktree** for an Orca chat or **Open** to read a record in that worktree’s editor. Expand **All sessions** for other sessions and roles without an open session. **Activity history** lists the recorded events individually. Use **‹ Tracker** to return to the list, or select the **ASS3M** folder project to return to the last page while the plugin is running. The role portraits use [DiceBear Pixel Art under CC0 1.0](plugins/mergecraft-tracker/assets/sidebar-avatars/LICENSE.md).
+Select any of the six workflow steps to see its agents, evidence and recent activity. **Now** marks the current stage even when you select another one. Use **Focus** to jump to a terminal, **Open worktree** for an Orca chat or **Open** to read a record in that worktree’s editor. Expand **All sessions** for other sessions and roles without an open session. **Activity history** lists the recorded events individually. Use **‹ Tracker** to return to the list, or select the **ASS3M** folder project to return to the last page while the plugin is running. The role portraits use [DiceBear Pixel Art under CC0 1.0](plugins/ass3m-tracker/assets/sidebar-avatars/LICENSE.md).
 
 Each tracked worktree shows its agents’ live status. Click an agent chip to focus its terminal or, for an Orca chat, open the worktree. The status bar counts each readable task once if its active plan’s `Next:` line starts with `Owner —` (or reads `Next: Owner`), or if any agent is waiting, blocked or failed. The tooltip shows task and agent counts separately. Use **Next agent** in the Tracker or **ASS3M: Jump to next agent that needs you** in the command palette to cycle through panes that need you. Waiting and blocked agents come first, followed by failed agents, oldest first within each group. Finished agents appear as **Done** chips.
 
@@ -205,7 +235,7 @@ ASS3M is an independent community project.
 
 - **Updates and configuration:** Plugin Setup copies files (never links into Orca's plugin folder), keeps your global `AGENTS.md` / `CLAUDE.md` untouched, keeps any same-named personal or edited skill, and keeps your `models.conf` on upgrade. When a newer plugin version arrives, the Tracker shows an **Update ASS3M** notice above the task list.
 - **Recovery:** If Setup, Update or Remove stops while processing a file, the Tracker offers **Resume setup** or **Finish removing**. If it stops between files, the choices depend on the `ass3m` command, which Setup adds last and Remove deletes first. When the command is missing and removable files remain, the Tracker offers both **Set up ASS3M** and **Finish removing**. When the command is still there, **Remove ASS3M** stays available under **Setup**, and an unfinished update also shows **Update ASS3M**.
-- **Remove:** Open **Setup** in the Tracker footer and press **Remove ASS3M** **before** uninstalling the plugin from Orca, because Orca does not run plugin cleanup on uninstall. If you already uninstalled the plugin, reinstall it and press **Remove ASS3M**. Changed model settings are saved to `~/.mergecraft-backups` before removal; global instruction files from an earlier terminal install stay (remove them with `./install.sh --uninstall` from a checkout if desired).
+- **Remove:** Open **Setup** in the Tracker footer and press **Remove ASS3M** **before** uninstalling the plugin from Orca, because Orca does not run plugin cleanup on uninstall. If you already uninstalled the plugin, reinstall it and press **Remove ASS3M**. Changed model settings are saved to `~/.ass3m-backups` before removal; global instruction files from an earlier terminal install stay (remove them with `./install.sh --uninstall` from a checkout if desired).
 - **Limits:** Setup from the plugin supports macOS and local Git projects only. If you set a custom `CLAUDE_CONFIG_DIR`, add the skills to that folder yourself.
 
 From the checkout you intend to keep (not a task worktree, because editing any file in a loaded checkout can reload the plugin), with Orca 1.4.312 or newer:
@@ -223,56 +253,47 @@ Use **New** to choose a local Git repository, enter a task name and optionally c
 
 `ass3m new` and `ass3m open` use two panes while Orca reports the Tracker running or idle. Otherwise, a terminal tracker opens below the Tech Lead. You can also run `ass3m track` at any time.
 
-**Upgrading from an earlier checkout where the manifest lived in `plugins/mergecraft-tracker`?** Run once from the updated checkout:
-
-```sh
-orca plugin dev unload plugins/mergecraft-tracker --json
-orca plugin dev load . --json
-```
-
-Review the access request and approve the new fingerprint if Orca asks.
-
-If you loaded version 0.5.0 from the root as `local.mergecraft-tracker`, run `orca plugin dev load . --json` from the same updated checkout and approve the new fingerprint once.
+Keep historical `local.mergecraft-tracker` grants separate. Stop the prior development session before loading the new root with `orca plugin dev load . --json`. Review its own fingerprint. Avoid simultaneous development and catalogue registrations.
 
 ### Remove the Tracker
 
 1. Unload the development plugin with `orca plugin dev unload local.ass3m --json` (or uninstall the installed copy in Orca Settings → Plugins / `orca plugin uninstall <publisher>.ass3m --json`).
 2. If you opened the Tracker tab, remove the **ASS3M** folder project in Orca.
-3. Delete the generated folder `<state>/mergecraft/ASS3M`, which contains `.gitignore` and the empty `ASS3M Tracker` file. The state directory is `$XDG_STATE_HOME` when set to an absolute path, otherwise `$HOME/.local/state`.
+3. Delete the generated folder `<state>/ass3m/ASS3M`, which contains `.gitignore` and the empty `ASS3M Tracker` file. The state directory is `$XDG_STATE_HOME` when set to an absolute path, otherwise `$HOME/.local/state`. Retain legacy folders until the rollback window closes.
 
 ## Extend
 - **Skill**: add `skills/<name>/` with `SKILL.md` (frontmatter `name: <name>` and a `description`) and `agents/openai.yaml` with its Codex policy (`allow_implicit_invocation: true` so Codex may load it whenever it fits, which every bundled skill uses; `false` only for a skill that must be invoked as `$name`). `./install.sh` links every skill folder.
-- **Role**: add `agents/mergecraft/<role>.md` opening with `# ASS3M — <Role>`, where the title names the role key with up to one qualifier before it (for example, `# ASS3M — Code Reviewer` for `reviewer`); for a role started from a request (every role but the Tech Lead), `agents/mergecraft/<role>-request.template.md` whose first line is `Read ~/.agents/mergecraft/<role>.md before anything else.`; three lines `<ROLE>_AGENT/_MODEL/_EFFORT` in `mergecraft/models.conf`, and the sentences in `lead.md` that say when the Tech Lead calls it with `ass3m start <role> <request>`.
-- **Agent CLI**: branches in `agent_bin` and `agent_flags` in `bin/mergecraft` mapping its adapter name to its terminal binary and model/effort flags, plus a Tech Lead startup branch in `mergecraft/layout.sh` if the CLI can run the Tech Lead.
+- **Role**: add `agents/ass3m/<role>.md` opening with `# ASS3M — <Role>`, where the title names the role key with up to one qualifier before it (for example, `# ASS3M — Code Reviewer` for `reviewer`); for a role started from a request (every role but the Tech Lead), `agents/ass3m/<role>-request.template.md` whose first line is `Read ~/.agents/ass3m/<role>.md before anything else.`; three lines `<ROLE>_AGENT/_MODEL/_EFFORT` in `ass3m/models.conf`, and the sentences in `lead.md` that say when the Tech Lead calls it with `ass3m start <role> <request>`.
+- **Agent CLI**: branches in `agent_bin` and `agent_flags` in `bin/ass3m` mapping its adapter name to its terminal binary and model/effort flags, plus a Tech Lead startup branch in `ass3m/layout.sh` if the CLI can run the Tech Lead.
 
-`tests/verify_mergecraft.py` fails when a role lacks its role file, request template or config lines, or a skill lacks its frontmatter or policy.
+`tests/verify_ass3m.py` fails when a role lacks its role file, request template or config lines, or a skill lacks its frontmatter or policy.
 
 ## Models
-`mergecraft/models.conf` holds each role's default agent, model and effort. Supported `<agent>` adapters are `claude`, `codex` and `antigravity` (`agy` is also accepted as an alias and normalized to `antigravity`). In terminal panes (`ass3m model <role>` / `--for cli`), `antigravity` runs `agy --model <model> --effort <effort>`; for `ass3m start` (`--for worker-start`), it passes `--agent antigravity --model <model> --effort <effort>` to Orca. Use base model IDs from `orca agent models --agent antigravity` (not effort-suffixed CLI aliases) when pairing `<model>` with `<effort>`.
+`~/.orca/ass3m/models.conf` holds each role's default agent, model and effort. Supported `<agent>` adapters are `claude`, `codex` and `antigravity` (`agy` is also accepted as an alias and normalized to `antigravity`). In terminal panes (`ass3m model <role>` / `--for cli`), `antigravity` runs `agy --model <model> --effort <effort>`; for `ass3m start` (`--for worker-start`), it passes `--agent antigravity --model <model> --effort <effort>` to Orca. Use base model IDs from `orca agent models --agent antigravity` (not effort-suffixed CLI aliases) when pairing `<model>` with `<effort>`.
 
-To override one role without editing `models.conf`, set `MERGECRAFT_<ROLE>` in the environment or `mergecraft.<role>` in `git config` to `<agent>/<model>/<effort>`, top precedence first:
+To override one role without editing `models.conf`, set `ASS3M_<ROLE>` in the environment or `ass3m.<role>` in `git config` to `<agent>/<model>/<effort>`, top precedence first:
 
 | Level | Command |
 |---|---|
-| Environment (this command/shell) | `MERGECRAFT_BUILDER=<agent>/<model>/<effort> ass3m ...` (unset or `""` falls through; non-empty malformed values fail fast) |
-| Task (this worktree) | `git config --worktree mergecraft.builder <agent>/<model>/<effort>`; needs `git config extensions.worktreeConfig true` once per repo |
-| Repo (all its worktrees) | `git config --local mergecraft.builder <agent>/<model>/<effort>` |
-| Machine (every repo) | `git config --global mergecraft.builder <agent>/<model>/<effort>` |
-| Default (`models.conf`) | `<ROLE>_AGENT`, `<ROLE>_MODEL` and `<ROLE>_EFFORT` in `~/.orca/mergecraft/models.conf` |
+| Environment (this command/shell) | `ASS3M_BUILDER=<agent>/<model>/<effort> ass3m ...` (unset or `""` falls through; non-empty malformed values fail fast) |
+| Task (this worktree) | `git config --worktree ass3m.builder <agent>/<model>/<effort>`; needs `git config extensions.worktreeConfig true` once per repo |
+| Repo (all its worktrees) | `git config --local ass3m.builder <agent>/<model>/<effort>` |
+| Machine (every repo) | `git config --global ass3m.builder <agent>/<model>/<effort>` |
+| Default (`models.conf`) | `<ROLE>_AGENT`, `<ROLE>_MODEL` and `<ROLE>_EFFORT` in `~/.orca/ass3m/models.conf` |
 
-Clear an exported `MERGECRAFT_<ROLE>` with `unset` (or `MERGECRAFT_<ROLE>=""`), and `git config --unset` with the same level flag goes back to the next level. `ass3m model <role>`, run in a worktree, prints what it resolves to; a value without three parts or an agent without an adapter is refused. The Tech Lead and the Builder pane take their command when the layout opens (the Tech Lead adopts that pane with `worker-start --terminal`, which cannot take `--model` or `--effort`), so a change reaches them only after `ass3m open` again; a role started with `ass3m start` picks it up at once. A Claude Tech Lead loads `lead.md` as its system prompt; a Codex Tech Lead gets an initial prompt to read it, and an Antigravity Tech Lead gets `--prompt-interactive` with the same initial prompt.
+Clear an exported `ASS3M_<ROLE>` with `unset` (or `ASS3M_<ROLE>=""`), and `git config --unset` with the same level flag goes back to the next level. `ass3m model <role>`, run in a worktree, prints what it resolves to; a value without three parts or an agent without an adapter is refused. The Tech Lead and the Builder pane take their command when the layout opens (the Tech Lead adopts that pane with `worker-start --terminal`, which cannot take `--model` or `--effort`), so a change reaches them only after `ass3m open` again; a role started with `ass3m start` picks it up at once. A Claude Tech Lead loads `lead.md` as its system prompt; a Codex Tech Lead gets an initial prompt to read it, and an Antigravity Tech Lead gets `--prompt-interactive` with the same initial prompt.
 
 Codex CLI 0.180.0 shows a startup warning in Codex panes opened by ASS3M because `-c/--config` is deprecated for `model_reasoning_effort`. The role still runs at its configured effort. ASS3M keeps the override because interactive `codex`, `codex resume` and `codex fork` have no `--effort` option in 0.180.0. Without the override, the account or profile effort can apply instead. Keep `-c` and its value when you add `resume` or `fork` to the command from `ass3m model <role>`. `ass3m start` passes `--effort` to Orca, which builds the Codex command, so a worker opened in a terminal can show the same warning.
 
-To use an existing `mergecraft-builder` Codex profile in the Builder pane, link a compatible Node executable at `${XDG_CONFIG_HOME:-$HOME/.config}/mergecraft/builder-bin/node`. Keep that directory dedicated to Node. On the next `ass3m open` or `ass3m new`, a Codex Builder will use that Node and `-p mergecraft-builder` if its Orca account contains `mergecraft-builder.config.toml`. Removing the Node link restores the default launch.
+To use an existing `ass3m-builder` Codex profile in the Builder pane, link a compatible Node executable at `${XDG_CONFIG_HOME:-$HOME/.config}/ass3m/builder-bin/node`. Keep that directory dedicated to Node. On the next `ass3m open` or `ass3m new`, a Codex Builder will use that Node and `-p ass3m-builder` if its Orca account contains `ass3m-builder.config.toml`. Removing the Node link restores the default launch.
 
 ## Test
 
 Run these commands from the repository root.
 
 ```sh
-for f in install.sh bin/ass3m bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw tests/orca-qa/*.zsh; do zsh -n "$f" || exit 1; done
-python3 tests/verify_mergecraft.py
+for f in install.sh bin/ass3m ass3m/*.sh agents/ass3m/e2e/pw tests/orca-qa/*.zsh; do zsh -n "$f" || exit 1; done
+python3 tests/verify_ass3m.py
 node --test tests/tracker.test.mjs
 node --test tests/agents.test.mjs
 node --test tests/setup.test.mjs
@@ -282,7 +303,7 @@ node --test tests/orca-qa.test.mjs
 orca plugin validate .
 orca plugin check .
 orca plugin inspect . --json
-orca plugin test plugins/mergecraft-tracker --json
+orca plugin test . --json
 ```
 
 Use the [Orca QA runner](tests/orca-qa/README.md) to reproduce the local ASS3M upgrade on a separately approved private desktop.

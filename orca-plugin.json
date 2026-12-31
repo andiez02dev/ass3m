@@ -3,11 +3,11 @@
   "id": "ass3m",
   "name": "ASS3M",
   "description": "See every AI coding task from plan to PR, and which agent needs you. Setup supports macOS.",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "engines": { "orca": ">=1.4.312" },
   "execution": "trusted-worker",
   "pluginApi": 1,
-  "main": "plugins/mergecraft-tracker/worker.mjs",
+  "main": "plugins/ass3m-tracker/worker.mjs",
   "capabilities": [
     { "kind": "workspace:read" },
     { "kind": "workspace:write" },
@@ -16,12 +16,12 @@
   ],
   "contributes": {
     "events": [{ "on": "workspace.changed" }, { "on": "agent.status.changed" }],
-    "panels": [{ "id": "sidebar", "title": "ASS3M", "icon": "hammer", "entry": "plugins/mergecraft-tracker/sidebar.html", "ui": "html" }],
+    "panels": [{ "id": "sidebar", "title": "ASS3M", "icon": "hammer", "entry": "plugins/ass3m-tracker/sidebar.html", "ui": "html" }],
     "customEditors": [{
       "id": "view",
       "title": "ASS3M",
       "filenames": ["ASS3M Tracker"],
-      "entry": "plugins/mergecraft-tracker/view.html",
+      "entry": "plugins/ass3m-tracker/view.html",
       "priority": "default",
       "frame": "isolated"
     }],
@@ -34,29 +34,29 @@
   "author": { "name": "andiez02dev", "url": "https://github.com/andiez02dev" },
   "repository": "https://github.com/andiez02dev/ass3m",
   "license": "MIT",
-  "icon": "plugins/mergecraft-tracker/assets/listing/icon.png",
+  "icon": "plugins/ass3m-tracker/assets/listing/icon.png",
   "cover": {
-    "path": "plugins/mergecraft-tracker/assets/listing/cover.png",
+    "path": "plugins/ass3m-tracker/assets/listing/cover.png",
     "alt": "ASS3M Tracker: two tasks that need you above a list of tasks grouped by project, each with its stage, agents and next step."
   },
   "screenshots": [
     {
-      "path": "plugins/mergecraft-tracker/assets/listing/tasks.png",
+      "path": "plugins/ass3m-tracker/assets/listing/tasks.png",
       "alt": "The Tracker shows five tasks grouped by project, with their stages, agents, next steps and review results. The footer shows ASS3M 0.7.0 and a Setup button.",
       "caption": "Every task across your projects, with its stage and next step."
     },
     {
-      "path": "plugins/mergecraft-tracker/assets/listing/task.png",
+      "path": "plugins/ass3m-tracker/assets/listing/task.png",
       "alt": "The guest checkout task shows the six-step workflow with Verify current, plus its agents, evidence and recent activity.",
       "caption": "Select a step to see the agents, evidence and recent activity for that stage."
     },
     {
-      "path": "plugins/mergecraft-tracker/assets/listing/needs-you.png",
+      "path": "plugins/ass3m-tracker/assets/listing/needs-you.png",
       "alt": "The help article filters task shows a plan approval and a Tech Lead waiting for input above the workflow, with buttons to open the plan and focus the agent.",
       "caption": "See what needs your attention and open the plan or the agent’s terminal from the task page."
     },
     {
-      "path": "plugins/mergecraft-tracker/assets/listing/setup.png",
+      "path": "plugins/ass3m-tracker/assets/listing/setup.png",
       "alt": "The Set up ASS3M 0.7.0 card shows the home-folder paths for the runtime, role guides, commands and agent skills, with a Set up ASS3M button.",
       "caption": "Review where ASS3M installs its files before running Setup on macOS."
     }

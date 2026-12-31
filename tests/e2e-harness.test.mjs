@@ -7,10 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-const harness = new URL('../agents/mergecraft/e2e/harness.mjs', import.meta.url);
+const harness = new URL('../agents/ass3m/e2e/harness.mjs', import.meta.url);
 
 function fixture(t) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'mergecraft-e2e-')));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'ass3m-e2e-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const worktree = join(root, 'worktree');
   mkdirSync(join(worktree, '.flow'), { recursive: true });

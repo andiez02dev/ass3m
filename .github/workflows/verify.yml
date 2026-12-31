@@ -22,6 +22,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
@@ -46,12 +47,18 @@ jobs:
 
       - name: Check zsh syntax
         run: |
-          for f in install.sh bin/ass3m bin/mergecraft mergecraft/*.sh agents/mergecraft/e2e/pw tests/orca-qa/*.zsh; do
+          for f in install.sh bin/ass3m ass3m/*.sh agents/ass3m/e2e/pw tests/orca-qa/*.zsh; do
             zsh -n "$f" || exit 1
           done
 
       - name: Test ASS3M scripts and contracts
-        run: python3 tests/verify_mergecraft.py
+        run: |
+          export ASS3M_TEST_V010="$RUNNER_TEMP/v0.1.0" ASS3M_TEST_V060="$RUNNER_TEMP/v0.6.0" ASS3M_TEST_V070="$RUNNER_TEMP/v0.7.0"
+          mkdir "$ASS3M_TEST_V010" "$ASS3M_TEST_V060" "$ASS3M_TEST_V070"
+          git archive d229a93a7bde3cf72cb90da896dc0ed250873b34 | tar -x -C "$ASS3M_TEST_V010"
+          git archive d32961980e603f3a66b7ae410559cd780582e5d2 | tar -x -C "$ASS3M_TEST_V060"
+          git archive a069ae4e126f791fca72182c43319e7b3a8dd3b6 | tar -x -C "$ASS3M_TEST_V070"
+          python3 tests/verify_ass3m.py
 
       - name: Test Tracker worker
         run: node --test tests/tracker.test.mjs
@@ -60,7 +67,7 @@ jobs:
         run: node --test tests/agents.test.mjs
 
       - name: Test Tracker setup
-        run: node --test tests/setup.test.mjs
+        run: ASS3M_TEST_V070="$RUNNER_TEMP/v0.7.0" node --test tests/setup.test.mjs
 
       - name: Test Web UI
         run: node --test tests/ui.test.mjs
